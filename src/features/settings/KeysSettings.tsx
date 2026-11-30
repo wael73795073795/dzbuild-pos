@@ -194,7 +194,7 @@ export function KeysSettings() {
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-lg font-bold">{t("settings:keys.title")}</h2>
-        <Button type="button" variant="outline" size="sm" className="gap-2" onClick={resetAllKeys}>
+        <Button type="button" variant="outline" className="gap-2" onClick={resetAllKeys}>
           <RotateCcw aria-hidden className="size-4" />
           <span>{t("common:actions.reset")}</span>
         </Button>
@@ -214,7 +214,6 @@ export function KeysSettings() {
               </span>
               <Button
                 type="button"
-                size="sm"
                 variant={isRecording ? "secondary" : "outline"}
                 onClick={() => {
                   setRecordingNew(false);
@@ -225,7 +224,6 @@ export function KeysSettings() {
               </Button>
               <Button
                 type="button"
-                size="sm"
                 variant={isDisabled ? "ghost" : "outline"}
                 onClick={() => toggleActionEnabled(action)}
               >
