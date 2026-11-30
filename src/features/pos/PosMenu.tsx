@@ -109,7 +109,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            size="sm"
             className="gap-2"
             disabled={logout.isPending}
             onClick={() => logout.mutate()}
