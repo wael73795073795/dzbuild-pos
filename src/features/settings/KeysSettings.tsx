@@ -3,21 +3,46 @@ import { useTranslation } from "react-i18next";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { hotkeyOf, type Hotkey } from "@/lib/hotkeys";
 import { useTillKeyMap } from "@/lib/ipc/privacy";
-import { readCustomKeyMap, TILL_ACTIONS, type TillAction } from "@/lib/key-map";
 
 export interface CustomShortcutEntry {
   id: string;
   label: string;
   target: string;
   targetKind: "page" | "action" | "element";
-  key: Hotkey;
+  key: string;
   enabled: boolean;
 }
 
+const DEFAULT_TILL_ACTIONS: readonly string[] = [
+  "new_sale",
+  "hold_sale",
+  "recall_held",
+  "price_check",
+  "open_item",
+  "discount",
+  "customer",
+  "payment",
+  "open_drawer",
+  "menu",
+  "help",
+];
+
 const CUSTOM_SHORTCUTS_STORAGE_KEY = "dzpos.custom.shortcuts.v1";
+const CUSTOM_KEY_MAP_STORAGE_KEY = "dzpos.custom.keymap.v1";
 const DISABLED_ACTIONS_STORAGE_KEY = "dzpos.disabled.actions.v1";
+
+function formatKeyFromEvent(event: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  const k = event.key;
+  if (!k || ["Control", "Alt", "Shift", "Meta"].includes(k)) return "";
+  const normalized = k.length === 1 ? k.toUpperCase() : k;
+  if (!parts.includes(normalized)) parts.push(normalized);
+  return parts.join("+");
+}
 
 function loadSavedShortcuts(): CustomShortcutEntry[] {
   try {
@@ -41,6 +66,22 @@ function loadSavedShortcuts(): CustomShortcutEntry[] {
   }
 }
 
+function loadSavedKeyMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_KEY_MAP_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) out[k] = v.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function loadDisabledActions(): Set<string> {
   try {
     const raw = window.localStorage.getItem(DISABLED_ACTIONS_STORAGE_KEY);
@@ -55,18 +96,16 @@ function loadDisabledActions(): Set<string> {
 export function KeysSettings() {
   const { t } = useTranslation();
   const { data: tillMap } = useTillKeyMap();
-  const [customKeyMap, setCustomKeyMap] = useState<Partial<Record<TillAction, Hotkey>>>(() =>
-    readCustomKeyMap(),
-  );
+  const [customKeyMap, setCustomKeyMap] = useState<Record<string, string>>(() => loadSavedKeyMap());
   const [disabledActions, setDisabledActions] = useState<Set<string>>(() => loadDisabledActions());
   const [shortcuts, setShortcuts] = useState<CustomShortcutEntry[]>(() => loadSavedShortcuts());
-  const [recordingAction, setRecordingAction] = useState<TillAction | null>(null);
+  const [recordingAction, setRecordingAction] = useState<string | null>(null);
   const [recordingNew, setRecordingNew] = useState(false);
 
   const [newLabel, setNewLabel] = useState("");
   const [newTarget, setNewTarget] = useState("");
   const [newTargetKind, setNewTargetKind] = useState<CustomShortcutEntry["targetKind"]>("page");
-  const [newKey, setNewKey] = useState<Hotkey | "">("");
+  const [newKey, setNewKey] = useState("");
 
   useEffect(() => {
     window.localStorage.setItem(CUSTOM_SHORTCUTS_STORAGE_KEY, JSON.stringify(shortcuts));
@@ -79,6 +118,7 @@ export function KeysSettings() {
   }, [disabledActions]);
 
   useEffect(() => {
+    window.localStorage.setItem(CUSTOM_KEY_MAP_STORAGE_KEY, JSON.stringify(customKeyMap));
     window.dispatchEvent(new CustomEvent("dzpos:key-map-updated"));
   }, [customKeyMap]);
 
@@ -87,7 +127,7 @@ export function KeysSettings() {
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      const captured = hotkeyOf(event);
+      const captured = formatKeyFromEvent(event);
       if (!captured) return;
       if (recordingAction) {
         setCustomKeyMap((prev) => ({ ...prev, [recordingAction]: captured }));
@@ -101,18 +141,26 @@ export function KeysSettings() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [recordingAction, recordingNew]);
 
-  const effectiveKeyFor = (action: TillAction): string => {
+  const actionsList: string[] = Array.from(
+    new Set([
+      ...DEFAULT_TILL_ACTIONS,
+      ...((tillMap ?? []).map((entry) => String(entry[0]))),
+      ...Object.keys(customKeyMap),
+    ]),
+  );
+
+  const effectiveKeyFor = (action: string): string => {
     const custom = customKeyMap[action];
-    if (custom) return String(custom);
-    const backend = (tillMap ?? []).find(([act]) => act === action)?.[1];
+    if (custom) return custom;
+    const backend = (tillMap ?? []).find((entry) => String(entry[0]) === action)?.[1];
     return backend ? String(backend) : "";
   };
 
-  const toggleActionEnabled = (action: TillAction) => {
+  const toggleActionEnabled = (action: string) => {
     setDisabledActions((prev) => {
       const next = new Set(prev);
-      if (next.has(String(action))) next.delete(String(action));
-      else next.add(String(action));
+      if (next.has(action)) next.delete(action);
+      else next.add(action);
       return next;
     });
   };
@@ -153,13 +201,13 @@ export function KeysSettings() {
       </div>
 
       <div className="divide-y divide-line rounded-card border border-line bg-surface">
-        {(TILL_ACTIONS ?? []).map((action) => {
-          const isDisabled = disabledActions.has(String(action));
+        {actionsList.map((action) => {
+          const isDisabled = disabledActions.has(action);
           const isRecording = recordingAction === action;
           return (
-            <div key={String(action)} className="flex items-center justify-between gap-3 px-4 py-3">
+            <div key={action} className="flex items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold">{String(action)}</p>
+                <p className="truncate font-semibold">{action}</p>
               </div>
               <span className="rounded bg-surface-2 px-2.5 py-1 font-mono text-xs">
                 {isRecording ? "..." : effectiveKeyFor(action) || "-"}
@@ -167,7 +215,7 @@ export function KeysSettings() {
               <Button
                 type="button"
                 size="sm"
-                variant={isRecording ? "default" : "outline"}
+                variant={isRecording ? "secondary" : "outline"}
                 onClick={() => {
                   setRecordingNew(false);
                   setRecordingAction(isRecording ? null : action);
@@ -213,14 +261,14 @@ export function KeysSettings() {
           <div className="flex gap-2">
             <Button
               type="button"
-              variant={recordingNew ? "default" : "outline"}
+              variant={recordingNew ? "secondary" : "outline"}
               className="flex-1"
               onClick={() => {
                 setRecordingAction(null);
                 setRecordingNew((v) => !v);
               }}
             >
-              {recordingNew ? "..." : newKey ? String(newKey) : t("common:actions.recordKey")}
+              {recordingNew ? "..." : newKey || t("common:actions.recordKey")}
             </Button>
             <Button type="button" onClick={handleAddShortcut} disabled={!newLabel.trim() || !newTarget.trim() || !newKey}>
               <Plus aria-hidden className="size-4" />
@@ -239,7 +287,7 @@ export function KeysSettings() {
                 {item.targetKind}: {item.target}
               </p>
             </div>
-            <span className="rounded bg-surface-2 px-2 py-0.5 font-mono text-xs">{String(item.key)}</span>
+            <span className="rounded bg-surface-2 px-2 py-0.5 font-mono text-xs">{item.key}</span>
             <Button
               type="button"
               size="icon"
