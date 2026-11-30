@@ -38,10 +38,6 @@ import { cn } from "@/lib/utils";
 import { useCart } from "./cart-store";
 import type { PosContext } from "./PosDialogs";
 
-/** Full-screen unified Escape menu:
- * - Top bar: user avatar, name, role, and logout button.
- * - Right column: till menu actions (excluding cancel sale and back office).
- * - Left area (after divider): large grid icons from the navigation rail (`visibleItems`). */
 export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -101,7 +97,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       aria-label={t("pos:menu.title")}
       className="fixed inset-0 z-50 flex flex-col bg-bg text-ink"
     >
-      {/* Top Bar: User Avatar, Name, Role, Logout & Close */}
       <header className="flex min-h-16 shrink-0 items-center justify-between gap-4 border-b border-line bg-surface px-5">
         <div className="flex items-center gap-3">
           <Avatar name={ctx.session.displayName} userId={currentUserId} />
@@ -134,9 +129,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         </div>
       </header>
 
-      {/* Main Split Content: Right Till Menu | Divider | Left Large Rail Icons */}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* Right Column: Till Menu Items (without Cancel Sale & Back Office) */}
         <aside
           aria-label={t("pos:menu.title")}
           className="flex w-full shrink-0 flex-col gap-2.5 overflow-y-auto border-b border-line bg-surface p-4 md:w-80 md:border-b-0 md:border-s lg:w-96"
@@ -330,7 +323,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
           </Button>
         </aside>
 
-        {/* Left Workspace: Large Grid Icons from Navigation Rail */}
         <section
           aria-label={t("nav:mainMenu")}
           className="min-h-0 flex-1 overflow-y-auto bg-bg p-6"
