@@ -6,9 +6,10 @@ import { HelpHotkey } from "@/features/help/HelpHotkey";
 import { LicenseBanner } from "@/features/license/LicenseBanner";
 import type { CustomShortcutEntry } from "@/features/settings/KeysSettings";
 import { UpdateReadyDialog } from "@/features/updates/UpdateReadyDialog";
+import { hotkeyOf, type Hotkey } from "@/lib/hotkeys";
 import { useTillKeyMap } from "@/lib/ipc/privacy";
 import type { Session } from "@/lib/ipc/types";
-import { hotkeyOf, isTillKey, readCustomKeyMap, type TillAction } from "@/lib/key-map";
+import { readCustomKeyMap, type TillAction } from "@/lib/key-map";
 import { BackupAlerts } from "./BackupAlerts";
 import { DemoRibbon } from "./DemoRibbon";
 import { LanBanner } from "./LanBanner";
@@ -37,16 +38,17 @@ function readCustomShortcutsList(): CustomShortcutEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is CustomShortcutEntry =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as CustomShortcutEntry).id === "string" &&
-        typeof (item as CustomShortcutEntry).label === "string" &&
-        typeof (item as CustomShortcutEntry).target === "string" &&
-        typeof (item as CustomShortcutEntry).key === "string" &&
-        isTillKey((item as CustomShortcutEntry).key),
-    );
+    return parsed.filter((item): item is CustomShortcutEntry => {
+      if (!item || typeof item !== "object") return false;
+      const entry = item as unknown as Record<string, unknown>;
+      return (
+        typeof entry.id === "string" &&
+        typeof entry.label === "string" &&
+        typeof entry.target === "string" &&
+        typeof entry.key === "string" &&
+        entry.key.trim().length > 0
+      );
+    });
   } catch {
     return [];
   }
@@ -64,7 +66,7 @@ function ShellCustomShortcuts() {
   const navigate = useNavigate();
   const { data: tillMap } = useTillKeyMap();
   const [shortcuts, setShortcuts] = useState<CustomShortcutEntry[]>(() => readCustomShortcutsList());
-  const [customKeyMap, setCustomKeyMap] = useState<Partial<Record<TillAction, string>>>(() =>
+  const [customKeyMap, setCustomKeyMap] = useState<Partial<Record<TillAction, Hotkey>>>(() =>
     readCustomKeyMap(),
   );
 
@@ -98,7 +100,7 @@ function ShellCustomShortcuts() {
         event.key === "Escape" || /^F([1-9]|1[0-2])$/.test(event.key) || event.ctrlKey || event.altKey;
       if (inEditable && !isFunctionOrEsc) return;
 
-      const matchedCustom = shortcuts.find((item) => item.key === pressedKey);
+      const matchedCustom = shortcuts.find((item) => String(item.key) === String(pressedKey));
       if (matchedCustom) {
         const route = resolveRouteTarget(matchedCustom.target);
         if (route) {
@@ -116,7 +118,7 @@ function ShellCustomShortcuts() {
       }
 
       const mappedAction = (
-        Object.entries(customKeyMap) as Array<[TillAction, string | undefined]>
+        Object.entries(customKeyMap) as Array<[TillAction, Hotkey | undefined]>
       ).find(([, key]) => key === pressedKey)?.[0];
       const backendAction = (tillMap ?? []).find(([, key]) => key === pressedKey)?.[0];
       const actionName = mappedAction ?? backendAction;
@@ -156,16 +158,13 @@ export function AppShell({ session }: { session: Session }) {
         <UpdateReadyDialog session={session} />
         <HelpHotkey />
         <ShellCustomShortcuts />
-        {/* back to the top on every page change, and the floating "back to top" button */}
         <MainScroll />
-        {/* focusable (tabIndex -1) for the skip link and the "back to top" button, never in the Tab order */}
         <main
           id="main"
           tabIndex={-1}
           className="min-h-0 flex-1 overflow-y-auto pb-[var(--osk-inset,0px)] outline-none"
         >
           <div className="max-w-[1280px] px-6 py-6">
-            {/* A back-office screen loads its chunk on first use: the rail and the top bar stay. */}
             <Suspense fallback={<Splash inline />}>
               <Outlet />
             </Suspense>
