@@ -1,11 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Barcode,
-  BookmarkCheck,
   Calculator,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Columns2,
   Copy,
   Delete,
   Equal,
@@ -18,16 +17,14 @@ import {
   Move,
   Pause,
   Percent,
-  RotateCcw,
-  Rows2,
+  Pin,
+  PinOff,
   Scale,
   ShieldCheck,
   Tag,
   Trash2,
   Undo2,
   User,
-  Volume2,
-  VolumeX,
   Wallet,
   X,
 } from "lucide-react";
@@ -100,7 +97,6 @@ interface Notice {
 
 type PosZoneId = "receipt" | "actions" | "products";
 type DockOrientation = "vertical" | "horizontal";
-type CustomSlotId = "slot1" | "slot2";
 
 type PosModeId =
   | "v_default"
@@ -109,12 +105,6 @@ type PosModeId =
   | "v_products_left"
   | "v_receipt_right"
   | "v_actions_left"
-  | "h_top_receipt_left"
-  | "h_top_products_left"
-  | "h_bottom_receipt_left"
-  | "h_bottom_products_left"
-  | "h_receipt_top_products_bottom"
-  | "h_products_top_receipt_bottom"
   | "free_mode";
 
 interface PosPresetDefinition {
@@ -132,12 +122,6 @@ const POS_MODES: PosPresetDefinition[] = [
   { id: "v_products_left", label: "4. المنتجات يسار", orientation: "vertical", order: ["products", "actions", "receipt"], leftWidth: 460 },
   { id: "v_receipt_right", label: "5. الإيصال يمين", orientation: "vertical", order: ["actions", "products", "receipt"], leftWidth: 460 },
   { id: "v_actions_left", label: "6. مفاتيح يسار", orientation: "vertical", order: ["actions", "receipt", "products"], leftWidth: 460 },
-  { id: "h_top_receipt_left", label: "7. أفقي: إيصال يسار", orientation: "horizontal", order: ["actions", "receipt", "products"], leftWidth: 500 },
-  { id: "h_top_products_left", label: "8. أفقي: منتجات يسار", orientation: "horizontal", order: ["actions", "products", "receipt"], leftWidth: 500 },
-  { id: "h_bottom_receipt_left", label: "9. أفقي سفلي: إيصال يسار", orientation: "horizontal", order: ["receipt", "products", "actions"], leftWidth: 500 },
-  { id: "h_bottom_products_left", label: "10. أفقي سفلي: منتجات يسار", orientation: "horizontal", order: ["products", "receipt", "actions"], leftWidth: 500 },
-  { id: "h_receipt_top_products_bottom", label: "11. إيصال علوي / منتجات سفلي", orientation: "horizontal", order: ["receipt", "actions", "products"], leftWidth: 520 },
-  { id: "h_products_top_receipt_bottom", label: "12. منتجات علوي / إيصال سفلي", orientation: "horizontal", order: ["products", "receipt", "actions"], leftWidth: 520 },
   { id: "free_mode", label: "الوضع الحر", orientation: "vertical", order: ["receipt", "actions", "products"], leftWidth: 500 },
 ];
 
@@ -153,6 +137,7 @@ interface PosZoneState {
 
 interface PosLayoutConfig {
   mode: PosModeId;
+  freeModePinned: boolean;
   order: [PosZoneId, PosZoneId, PosZoneId];
   toolbarOrientation: DockOrientation;
   zones: Record<PosZoneId, PosZoneState>;
@@ -164,9 +149,7 @@ const VOUCHER_MODULES: Module[] = ["gift_vouchers", "loyalty", "orders", "repair
 const DEPARTMENTS_KEY = "dzpos.till.departments";
 const SPLIT_WIDTH_KEY = "dzpos.till.splitWidth";
 const RAIL_COLLAPSED_KEY = "dzpos.till.railCollapsed";
-const POS_LAYOUT_KEY = "dzpos.till.layout.v4";
-const CUSTOM_SLOTS_KEY = "dzpos.till.customLayouts.v1";
-const SOUND_CHIME_KEY = "dzpos.till.softChime.v1";
+const POS_LAYOUT_KEY = "dzpos.till.layout.v5";
 
 const DEFAULT_NO_BARCODE_NAME = "صنف بدون باركود";
 const NO_BARCODE_LOOKUP_CODE = "0000000000000";
@@ -177,16 +160,17 @@ const MAX_LEFT_WIDTH = 920;
 const MIN_RIGHT_WIDTH = 300;
 
 const POS_3D_BTN =
-  "border border-line/90 shadow-[0_3px_0_0_rgba(15,23,42,0.22),0_4px_10px_-2px_rgba(15,23,42,0.18)] transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0.5 active:shadow-[0_1px_0_0_rgba(15,23,42,0.2)]";
+  "border border-line/90 shadow-[0_2px_0_0_rgba(15,23,42,0.2)] transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0.5";
 
 const POS_3D_PRIMARY =
-  "border border-amber-500/80 bg-amber-400 text-slate-950 shadow-[0_4px_0_0_rgb(180,83,9),0_8px_16px_-4px_rgba(245,158,11,0.45)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0.5 active:shadow-[0_1px_0_0_rgb(180,83,9)]";
+  "border border-amber-500/80 bg-amber-400 text-slate-950 shadow-[0_3px_0_0_rgb(180,83,9)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-amber-300 active:translate-y-0.5";
 
 const POS_3D_PANEL =
-  "rounded-xl border border-line bg-surface shadow-[0_6px_18px_-4px_rgba(15,23,42,0.16),inset_0_1px_0_0_rgba(255,255,255,0.12)]";
+  "rounded-xl border border-line bg-surface shadow-[0_4px_14px_-4px_rgba(15,23,42,0.16)]";
 
 const DEFAULT_POS_LAYOUT: PosLayoutConfig = {
   mode: "v_default",
+  freeModePinned: false,
   order: ["receipt", "actions", "products"],
   toolbarOrientation: "vertical",
   zones: {
@@ -195,61 +179,6 @@ const DEFAULT_POS_LAYOUT: PosLayoutConfig = {
     products: { compact: false, hidden: false, fullscreen: false, offsetX: 0, offsetY: 0, width: null, height: null },
   },
 };
-
-function readSoftChimeEnabled(): boolean {
-  try {
-    return window.localStorage.getItem(SOUND_CHIME_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
-function writeSoftChimeEnabled(enabled: boolean): void {
-  try {
-    window.localStorage.setItem(SOUND_CHIME_KEY, enabled ? "1" : "0");
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function playSoftChime(kind: "add" | "error", enabled: boolean): void {
-  if (!enabled) return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = kind === "add" ? "sine" : "triangle";
-    const now = ctx.currentTime;
-    if (kind === "add") {
-      osc.frequency.setValueAtTime(660, now);
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
-      gain.gain.setValueAtTime(0.045, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.095);
-    } else {
-      osc.frequency.setValueAtTime(290, now);
-      osc.frequency.linearRampToValueAtTime(210, now + 0.14);
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.16);
-    }
-    osc.onended = () => {
-      void ctx.close().catch(() => undefined);
-    };
-  } catch {
-    // ignore audio errors
-  }
-}
 
 function readPosLayout(): PosLayoutConfig {
   try {
@@ -289,6 +218,7 @@ function readPosLayout(): PosLayoutConfig {
 
     return {
       mode,
+      freeModePinned: Boolean(parsed.freeModePinned),
       order,
       toolbarOrientation,
       zones: {
@@ -305,24 +235,6 @@ function readPosLayout(): PosLayoutConfig {
 function savePosLayout(layout: PosLayoutConfig): void {
   try {
     window.localStorage.setItem(POS_LAYOUT_KEY, JSON.stringify(layout));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function readCustomSlots(): Partial<Record<CustomSlotId, PosLayoutConfig>> {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_SLOTS_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Partial<Record<CustomSlotId, PosLayoutConfig>>;
-  } catch {
-    return {};
-  }
-}
-
-function writeCustomSlots(slots: Partial<Record<CustomSlotId, PosLayoutConfig>>): void {
-  try {
-    window.localStorage.setItem(CUSTOM_SLOTS_KEY, JSON.stringify(slots));
   } catch {
     // ignore storage errors
   }
@@ -981,6 +893,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   const quickPaying = useRef(false);
   const [quickBusy, setQuickBusy] = useState(false);
   const [isVoiding, setIsVoiding] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const lines = useCart((s) => s.lines);
   const priced = usePricedLines(lines, preview);
   const selected = useCart((s) => s.selected);
@@ -995,20 +908,12 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   const [departmentsOn, setDepartmentsOn] = useState(rememberedDepartments);
   const departments = departmentsOn && modules.includes("department_keys");
 
-  const [softChimeEnabled, setSoftChimeEnabled] = useState<boolean>(readSoftChimeEnabled);
-  const toggleSoftChime = useCallback(() => {
-    setSoftChimeEnabled((prev) => {
-      const next = !prev;
-      writeSoftChimeEnabled(next);
-      toast.info(next ? "تم تفعيل التنبيه الصوتي الخفيف" : "تم إيقاف التنبيه الصوتي الخفيف");
-      return next;
-    });
-  }, []);
-
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const [leftWidth, setLeftWidth] = useState<number>(rememberedSplitWidth);
   const [railCollapsed, setRailCollapsed] = useState<boolean>(rememberedRailCollapsed);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
 
   const [posLayout, setPosLayout] = useState<PosLayoutConfig>(() => {
     const loaded = readPosLayout();
@@ -1024,15 +929,28 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     };
   });
   const [activeDragZone, setActiveDragZone] = useState<PosZoneId | null>(null);
-  const [lastPresetMode, setLastPresetMode] = useState<PosModeId>(() =>
-    posLayout.mode !== "free_mode" ? posLayout.mode : "v_default",
-  );
   const [dockNotice, setDockNotice] = useState<string | null>(null);
-  const [customSlots, setCustomSlots] = useState<Partial<Record<CustomSlotId, PosLayoutConfig>>>(
-    readCustomSlots,
-  );
 
   const isFreeMode = posLayout.mode === "free_mode";
+  const isFreeModeLocked = isFreeMode && posLayout.freeModePinned;
+
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onPointerDown = (e: globalThis.PointerEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModeMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modeMenuOpen]);
 
   const updatePosLayout = useCallback((updater: (prev: PosLayoutConfig) => PosLayoutConfig) => {
     setPosLayout((prev) => {
@@ -1051,16 +969,15 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
   const selectMode = useCallback(
     (modeId: PosModeId) => {
-      if (modeId !== "free_mode") {
-        setLastPresetMode(modeId);
-      }
       const preset = POS_MODES.find((m) => m.id === modeId) ?? POS_MODES[0]!;
       const nextLeft = clampLeftWidth(preset.leftWidth ?? DEFAULT_LEFT_WIDTH);
       setLeftWidth(nextLeft);
       rememberSplitWidth(nextLeft);
+      setModeMenuOpen(false);
 
       updatePosLayout((prev) => ({
         mode: preset.id,
+        freeModePinned: preset.id === "free_mode" ? prev.freeModePinned : false,
         order: [...preset.order] as [PosZoneId, PosZoneId, PosZoneId],
         toolbarOrientation: preset.orientation,
         zones: {
@@ -1100,126 +1017,13 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     [clampLeftWidth, railCollapsed, updatePosLayout],
   );
 
-  const resetFreeModeDimensions = useCallback(() => {
-    const nextLeft = clampLeftWidth(DEFAULT_LEFT_WIDTH);
-    setLeftWidth(nextLeft);
-    rememberSplitWidth(nextLeft);
-    updatePosLayout((prev) => ({
-      ...prev,
-      zones: {
-        receipt: {
-          ...prev.zones.receipt,
-          offsetX: 0,
-          offsetY: 0,
-          width: null,
-          height: null,
-          fullscreen: false,
-          compact: false,
-          hidden: false,
-        },
-        actions: {
-          ...prev.zones.actions,
-          offsetX: 0,
-          offsetY: 0,
-          width: null,
-          height: prev.toolbarOrientation === "horizontal" ? 72 : null,
-          fullscreen: false,
-          hidden: false,
-        },
-        products: {
-          ...prev.zones.products,
-          offsetX: 0,
-          offsetY: 0,
-          width: null,
-          height: null,
-          fullscreen: false,
-          compact: false,
-          hidden: false,
-        },
-      },
-    }));
-    toast.success("تم تصفير مقاسات ومواقع الوضع الحر");
-  }, [clampLeftWidth, updatePosLayout]);
-
-  const toggleOrientationQuick = useCallback(() => {
+  const togglePinFreeMode = useCallback(() => {
     updatePosLayout((prev) => {
-      const nextOrientation: DockOrientation =
-        prev.toolbarOrientation === "vertical" ? "horizontal" : "vertical";
-      return {
-        ...prev,
-        toolbarOrientation: nextOrientation,
-        zones: {
-          ...prev.zones,
-          actions: {
-            ...prev.zones.actions,
-            compact: nextOrientation === "vertical" ? railCollapsed : false,
-            height: nextOrientation === "horizontal" ? 72 : null,
-          },
-        },
-      };
+      const nextPinned = !prev.freeModePinned;
+      toast.success(nextPinned ? "تم تثبيت الوضع الحر" : "تم إلغاء تثبيت الوضع الحر");
+      return { ...prev, freeModePinned: nextPinned };
     });
-  }, [railCollapsed, updatePosLayout]);
-
-  const saveCustomSlot = useCallback(
-    (slotId: CustomSlotId) => {
-      const snapshot: PosLayoutConfig = {
-        mode: posLayout.mode,
-        order: [...posLayout.order] as [PosZoneId, PosZoneId, PosZoneId],
-        toolbarOrientation: posLayout.toolbarOrientation,
-        zones: {
-          receipt: { ...posLayout.zones.receipt },
-          actions: { ...posLayout.zones.actions },
-          products: { ...posLayout.zones.products },
-        },
-      };
-      setCustomSlots((prev) => {
-        const next = { ...prev, [slotId]: snapshot };
-        writeCustomSlots(next);
-        return next;
-      });
-      toast.success(slotId === "slot1" ? "تم حفظ التخطيط المخصص 1" : "تم حفظ التخطيط المخصص 2");
-    },
-    [posLayout],
-  );
-
-  const loadCustomSlot = useCallback(
-    (slotId: CustomSlotId) => {
-      const saved = customSlots[slotId];
-      if (!saved) {
-        toast.info(
-          slotId === "slot1"
-            ? "التخطيط 1 غير محفوظ بعد — اضغط حفظ 1 لحفظ تنسيقك الحالي"
-            : "التخطيط 2 غير محفوظ بعد — اضغط حفظ 2 لحفظ تنسيقك الحالي",
-        );
-        return;
-      }
-      const restored: PosLayoutConfig = {
-        mode: saved.mode,
-        order: [...saved.order] as [PosZoneId, PosZoneId, PosZoneId],
-        toolbarOrientation: saved.toolbarOrientation,
-        zones: {
-          receipt: { ...saved.zones.receipt },
-          actions: { ...saved.zones.actions },
-          products: { ...saved.zones.products },
-        },
-      };
-      setPosLayout(restored);
-      savePosLayout(restored);
-      if (restored.zones.receipt.width) {
-        setLeftWidth(clampLeftWidth(restored.zones.receipt.width));
-      }
-      toast.success(slotId === "slot1" ? "تم تحميل التخطيط المخصص 1" : "تم تحميل التخطيط المخصص 2");
-    },
-    [clampLeftWidth, customSlots],
-  );
-
-  const toggleFreeMode = useCallback(() => {
-    if (isFreeMode) {
-      selectMode(lastPresetMode || "v_default");
-    } else {
-      selectMode("free_mode");
-    }
-  }, [isFreeMode, lastPresetMode, selectMode]);
+  }, [updatePosLayout]);
 
   const toggleZoneCompact = useCallback(
     (zoneId: PosZoneId) => {
@@ -1296,14 +1100,14 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           : safeZoneId === "actions"
             ? "المفاتيح"
             : "المنتجات والباركود";
-      setDockNotice(`تم إنزال "${label}" للأسفل — الاختصارات والباركود ما زالا نشطين`);
+      setDockNotice(`تم إنزال "${label}" للأسفل`);
     },
     [updatePosLayout],
   );
 
   useEffect(() => {
     if (!dockNotice) return;
-    const t = window.setTimeout(() => setDockNotice(null), 4000);
+    const t = window.setTimeout(() => setDockNotice(null), 3500);
     return () => window.clearTimeout(t);
   }, [dockNotice]);
 
@@ -1339,7 +1143,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
   const startZoneDrag = useCallback(
     (zoneId: PosZoneId, e: PointerEvent<HTMLElement>) => {
-      if (!isFreeMode) return;
+      if (!isFreeMode || isFreeModeLocked) return;
       const safeZoneId: PosZoneId = zoneId ?? "receipt";
       if ((e.target as HTMLElement).closest("button, input, select, textarea")) return;
       e.preventDefault();
@@ -1381,7 +1185,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     },
-    [isFreeMode, posLayout.zones, updatePosLayout],
+    [isFreeMode, isFreeModeLocked, posLayout.zones, updatePosLayout],
   );
 
   const startEdgeResize = useCallback(
@@ -1391,7 +1195,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       e: PointerEvent<HTMLElement>,
     ) => {
       const safeId: PosZoneId = zoneId ?? "receipt";
-      if (!isFreeMode) return;
+      if (!isFreeMode || isFreeModeLocked) return;
       e.preventDefault();
       e.stopPropagation();
       setActiveDragZone(safeId);
@@ -1454,7 +1258,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     },
-    [isFreeMode, posLayout.zones, updatePosLayout],
+    [isFreeMode, isFreeModeLocked, posLayout.zones, updatePosLayout],
   );
 
   const [calcOpen, setCalcOpen] = useState(false);
@@ -1480,6 +1284,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   const [category, setCategory] = useState<string | null>(null);
   const [weighing, setWeighing] = useState<Weighing | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  const quickBarcodeRef = useRef<HTMLInputElement>(null);
   const docLang = company.data?.defaultDocLang ?? session.lang;
   const empty = lines.length === 0;
 
@@ -1514,8 +1319,17 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   }, [docLang, empty]);
 
   useEffect(() => {
-    if (dialog === null && !anySubModal && !approval.pending) scanRef.current?.focus();
-  }, [anySubModal, approval.pending, dialog]);
+    if (dialog === null && !anySubModal && !approval.pending) {
+      if (posLayout.zones.products.hidden) {
+        window.setTimeout(() => {
+          quickBarcodeRef.current?.focus();
+          quickBarcodeRef.current?.select();
+        }, 40);
+      } else {
+        scanRef.current?.focus();
+      }
+    }
+  }, [anySubModal, approval.pending, dialog, posLayout.zones.products.hidden]);
 
   useEffect(() => {
     if (returnNumber || pickup || fulfil) void navigate(location.pathname, { replace: true, state: null });
@@ -1545,7 +1359,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           return;
         }
         beep("error");
-        playSoftChime("error", softChimeEnabled);
         notify("error", t("pos:scan.variantParent"));
         return;
       }
@@ -1562,11 +1375,10 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         separate,
       });
       beep("ok");
-      playSoftChime("add", softChimeEnabled);
       setNotice(null);
       if (modules.includes("serials")) void askSerials(product.id).catch(() => undefined);
     },
-    [askSerials, lang, modules, notify, softChimeEnabled, t],
+    [askSerials, lang, modules, notify, t],
   );
 
   const handleQuickPriceSubmit = useCallback(
@@ -1599,7 +1411,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
               },
             );
             beep("ok");
-            playSoftChime("add", softChimeEnabled);
             setNotice(null);
             return;
           }
@@ -1628,10 +1439,9 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         },
       );
       beep("ok");
-      playSoftChime("add", softChimeEnabled);
       setNotice(null);
     },
-    [defaultTaxRateId, findByCode, lang, softChimeEnabled, units],
+    [defaultTaxRateId, findByCode, lang, units],
   );
 
   const handleQuickWeightSubmit = useCallback(
@@ -1641,7 +1451,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           ? Math.round(weightValue * 1_000)
           : Math.round(weightValue);
       if (qtyThousandths <= 0) {
-        playSoftChime("error", softChimeEnabled);
         toast.error("الوزن غير صالح");
         return;
       }
@@ -1650,18 +1459,16 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         const hit = await findByCode.mutateAsync(barcode);
         if (!hit) {
           beep("error");
-          playSoftChime("error", softChimeEnabled);
           toast.error(`لم يتم العثور على باركود: ${barcode}`);
           return;
         }
         addProduct(hit.product, qtyThousandths, 3, false);
       } catch (error) {
         beep("error");
-        playSoftChime("error", softChimeEnabled);
         toast.error(errorText(error));
       }
     },
-    [addProduct, errorText, findByCode, softChimeEnabled],
+    [addProduct, errorText, findByCode],
   );
 
   const addHit = useCallback(
@@ -1712,7 +1519,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         } else if (packCode) {
           if (packCode.customerId) useCart.getState().setCustomer(packCode.customerId);
           beep("ok");
-          playSoftChime("add", softChimeEnabled);
           notify("info", packCode.notice);
         } else if (lan.isTill && lan.online) {
           const hits = await searchHost.mutateAsync({
@@ -1726,17 +1532,14 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
             syncNow.mutate();
           } else {
             beep("error");
-            playSoftChime("error", softChimeEnabled);
             notify("error", t("sync:lan.shell.notFoundAnywhere"));
           }
         } else {
           beep("error");
-          playSoftChime("error", softChimeEnabled);
           notify("error", t("pos:scan.notFound", { code }));
         }
       } catch (error) {
         beep("error");
-        playSoftChime("error", softChimeEnabled);
         notify("error", errorText(error));
       }
     },
@@ -1750,7 +1553,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       modules,
       notify,
       searchHost,
-      softChimeEnabled,
       syncNow,
       t,
     ],
@@ -1760,7 +1562,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     if (approval.pending || anySubModal) return;
     if (quickPaying.current) {
       beep("error");
-      playSoftChime("error", softChimeEnabled);
       return;
     }
     if (dialog === null) {
@@ -1770,7 +1571,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       void lookup(code);
     } else {
       beep("error");
-      playSoftChime("error", softChimeEnabled);
       toast.warning(t("pos:scan.closeDialog"));
     }
   };
@@ -1813,21 +1613,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     [errorText, notify, recordEvent, runApproved],
   );
 
-  useEffect(() => {
-    if (dialog !== null || anySubModal || approval.pending || quickBusy || isVoiding) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Delete") return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      const currentSelected = useCart.getState().selected;
-      if (currentSelected === null || !useCart.getState().lines[currentSelected]) return;
-      event.preventDefault();
-      void voidLine(currentSelected);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [anySubModal, approval.pending, dialog, isVoiding, quickBusy, voidLine]);
-
   const reduceQty = useCallback(
     async (index: number, qty: number): Promise<boolean> => {
       const state = useCart.getState();
@@ -1853,9 +1638,10 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
   const cancelSale = useCallback(async () => {
     const state = useCart.getState();
-    if (state.lines.length === 0 || journaling.current) return;
+    if (state.lines.length === 0 || journaling.current || isCancelling) return;
     const event = { kind: "cart_cancelled", cart: toCart(state) } as const;
     journaling.current = true;
+    setIsCancelling(true);
     try {
       await runApproved(() => recordEvent.mutateAsync(event));
       useCart.getState().clear(docLang);
@@ -1864,8 +1650,9 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       if (!isApprovalCancelled(error)) notify("error", errorText(error));
     } finally {
       journaling.current = false;
+      setIsCancelling(false);
     }
-  }, [docLang, errorText, notify, recordEvent, runApproved, t]);
+  }, [docLang, errorText, isCancelling, notify, recordEvent, runApproved, t]);
 
   const recallCart = recall.mutateAsync;
   const recallHeld = useCallback(
@@ -1949,12 +1736,44 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     }
   };
 
-  const pay = () => {
+  const pay = useCallback(() => {
     if (useCart.getState().lines.length === 0 || preview.error || quickPaying.current) return;
     const steps = modules.some((m) => CHECKOUT_MODULES.includes(m));
     if (steps) setDialog({ kind: "pack", view: { kind: "checkout" } });
     else void takePayment();
-  };
+  }, [modules, preview.error, takePayment]);
+
+  // Delete (حذف الصنف) + Ctrl+6 (إلغاء عملية البيع) + Ctrl+7 (الوزن السريع) + Ctrl+8 (البيع السريع)
+  useEffect(() => {
+    if (dialog !== null || anySubModal || approval.pending || quickBusy || isVoiding || isCancelling) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const inInput = Boolean(target?.closest("input, textarea, select, [contenteditable='true']"));
+
+      if (event.key === "Delete" && !inInput) {
+        const currentSelected = useCart.getState().selected;
+        if (currentSelected === null || !useCart.getState().lines[currentSelected]) return;
+        event.preventDefault();
+        void voidLine(currentSelected);
+        return;
+      }
+
+      if (event.ctrlKey && !event.shiftKey && !event.altKey) {
+        if (event.key === "6") {
+          event.preventDefault();
+          void cancelSale();
+        } else if (event.key === "7") {
+          event.preventDefault();
+          setQuickWeightOpen(true);
+        } else if (event.key === "8") {
+          event.preventDefault();
+          pay();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, pay, quickBusy, voidLine]);
 
   const toggleDepartments = () => {
     rememberDepartments(!departments);
@@ -2052,7 +1871,10 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     const target = event.target as HTMLElement;
     if (target.closest("input, textarea, select, [contenteditable='true']")) return;
     window.setTimeout(() => {
-      if (!document.querySelector("[role='dialog']")) scanRef.current?.focus();
+      if (!document.querySelector("[role='dialog']")) {
+        if (posLayout.zones.products.hidden) quickBarcodeRef.current?.focus();
+        else scanRef.current?.focus();
+      }
     }, 0);
   };
 
@@ -2123,22 +1945,27 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           type="button"
           variant="secondary"
           className={posBtnClass}
-          title="سعر سريع"
-          onClick={() => setQuickPriceOpen(true)}
+          title="وزن سريع (Ctrl+7)"
+          onClick={() => setQuickWeightOpen(true)}
+          shortcut="Ctrl+7"
+          shortcutLabel="Ctrl+7"
         >
-          <Tag aria-hidden />
-          <span>سعر سريع</span>
+          <Scale aria-hidden />
+          <span>وزن سريع</span>
         </Button>
 
         <Button
           type="button"
           variant="secondary"
           className={posBtnClass}
-          title="وزن سريع"
-          onClick={() => setQuickWeightOpen(true)}
+          title="البيع السريع (Ctrl+8)"
+          onClick={pay}
+          disabled={lines.length === 0 || Boolean(preview.error) || quickBusy}
+          shortcut="Ctrl+8"
+          shortcutLabel="Ctrl+8"
         >
-          <Barcode aria-hidden />
-          <span>وزن سريع</span>
+          <Tag aria-hidden />
+          <span>البيع السريع</span>
         </Button>
 
         <div
@@ -2290,8 +2117,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       <div
         onPointerDown={(e) => startZoneDrag(safeId, e)}
         className={cn(
-          "flex shrink-0 items-center justify-start gap-2 border-b border-line bg-surface-2/90 px-2.5 py-1.5 text-xs shadow-[inset_0_1px_0_0_rgba(255,255,255,0.1)]",
-          isFreeMode && "cursor-move select-none",
+          "flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2/90 px-2.5 py-1 text-xs",
+          isFreeMode && !isFreeModeLocked && "cursor-move select-none",
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -2336,7 +2163,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           <button
             type="button"
             onClick={() => minimizeZoneToDock(safeId)}
-            title="إنزال إلى شريط المهام السفلي"
+            title="إنزال إلى الشريط السفلي"
             aria-label={`إنزال ${zoneMeta[safeId].title} للأسفل`}
             className={cn(
               "inline-flex size-6 items-center justify-center rounded-md bg-surface text-ink-2 hover:text-danger",
@@ -2352,37 +2179,32 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
   const renderResizeHandles = (zoneId: PosZoneId) => {
     const safeId: PosZoneId = zoneId ?? "receipt";
-    if (!isFreeMode || posLayout.zones[safeId].fullscreen) return null;
+    if (!isFreeMode || isFreeModeLocked || posLayout.zones[safeId].fullscreen) return null;
     return (
       <>
         <div
           onPointerDown={(e) => startEdgeResize(safeId, "top", e)}
           title="تمديد من الأعلى"
-          aria-label={`تمديد ${zoneMeta[safeId].title} من الأعلى`}
           className="absolute inset-x-2 top-0 z-20 h-1.5 cursor-ns-resize hover:bg-brand/50"
         />
         <div
           onPointerDown={(e) => startEdgeResize(safeId, "bottom", e)}
           title="تمديد من الأسفل"
-          aria-label={`تمديد ${zoneMeta[safeId].title} من الأسفل`}
           className="absolute inset-x-2 bottom-0 z-20 h-1.5 cursor-ns-resize hover:bg-brand/50"
         />
         <div
           onPointerDown={(e) => startEdgeResize(safeId, "left", e)}
           title="تمديد من اليسار"
-          aria-label={`تمديد ${zoneMeta[safeId].title} من اليسار`}
           className="absolute inset-y-2 left-0 z-20 w-1.5 cursor-ew-resize hover:bg-brand/50"
         />
         <div
           onPointerDown={(e) => startEdgeResize(safeId, "right", e)}
           title="تمديد من اليمين"
-          aria-label={`تمديد ${zoneMeta[safeId].title} من اليمين`}
           className="absolute inset-y-2 right-0 z-20 w-1.5 cursor-ew-resize hover:bg-brand/50"
         />
         <div
           onPointerDown={(e) => startEdgeResize(safeId, "corner", e)}
           title="تمديد حر من الزاوية"
-          aria-label={`تمديد ${zoneMeta[safeId].title}`}
           className="absolute bottom-1 end-1 z-20 flex size-4 cursor-nwse-resize items-end justify-end rounded-sm bg-surface-2/90 p-0.5 text-ink-2 hover:bg-brand hover:text-brand-ink"
         >
           <span className="block size-2 border-b-2 border-e-2 border-current" />
@@ -2473,17 +2295,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                   })
                   .catch(() => undefined)
               }
-              payButton={
-                <Button
-                  className={cn("min-h-14 w-full text-2xl font-extrabold", POS_3D_PRIMARY)}
-                  disabled={lines.length === 0 || Boolean(preview.error) || quickBusy}
-                  onClick={pay}
-                  shortcut="F12"
-                  shortcutLabel="F12"
-                >
-                  {t("payments:pay")}
-                </Button>
-              }
+              payButton={undefined}
               banner={
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -2492,11 +2304,23 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     title="آلة حاسبة"
                     aria-label="آلة حاسبة"
                     className={cn(
-                      "inline-flex size-8 items-center justify-center rounded-lg bg-surface-2 text-ink hover:bg-brand-soft hover:text-brand",
+                      "inline-flex size-7 items-center justify-center rounded-lg bg-surface-2 text-ink hover:bg-brand-soft hover:text-brand",
                       POS_3D_BTN,
                     )}
                   >
-                    <Calculator aria-hidden className="size-4" />
+                    <Calculator aria-hidden className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickPriceOpen(true)}
+                    title="سعر سريع"
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1 rounded-lg bg-surface-2 px-2 text-xs font-bold text-ink hover:text-brand",
+                      POS_3D_BTN,
+                    )}
+                  >
+                    <Tag aria-hidden className="size-3.5" />
+                    <span>سعر سريع</span>
                   </button>
                   {withTables ? (
                     <Button variant="outline" className={POS_3D_BTN} onClick={() => void navigate("/pos/floor")}>
@@ -2591,7 +2415,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         dir="rtl"
         style={customStyle}
         className={cn(
-          "relative flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-auto p-4",
+          "relative flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-auto p-3",
           POS_3D_PANEL,
           "bg-surface/60",
           productsHiddenVisually && "hidden",
@@ -2600,7 +2424,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           z.compact && !z.fullscreen && "max-h-48",
         )}
       >
-        <div className="-mx-4 -mt-4 mb-1">{renderZoneHeader("products")}</div>
+        <div className="-mx-3 -mt-3">{renderZoneHeader("products")}</div>
         <ScanField
           inputRef={scanRef}
           value={text}
@@ -2625,56 +2449,80 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           onMove={(delta) => useCart.getState().move(delta)}
         />
 
-        {selectedLine ? (
+        {lines.length > 0 ? (
           <div
             className={cn(
-              "flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-2/90 px-3 py-2",
+              "flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-2/90 px-3 py-1.5",
               POS_3D_BTN,
             )}
           >
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-semibold">{selectedLine.display.name}</span>
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-sm font-semibold text-ink-2">
-                <bdi dir="ltr">
-                  {formatQty(selectedLine.line.qty, lang)} {selectedLine.display.unitCode}
-                </bdi>
+            {selectedLine ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="truncate font-semibold">{selectedLine.display.name}</span>
+                <span className="rounded-full bg-surface px-2.5 py-0.5 text-sm font-semibold text-ink-2">
+                  <bdi dir="ltr">
+                    {formatQty(selectedLine.line.qty, lang)} {selectedLine.display.unitCode}
+                  </bdi>
+                </span>
+                <span className="rounded-full bg-surface px-2.5 py-0.5 text-sm font-bold text-ink">
+                  <Amount value={selectedSubtotal} />
+                </span>
+              </div>
+            ) : (
+              <span className="text-sm font-semibold text-ink-2">
+                أصناف الفاتورة: {lines.length}
               </span>
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-sm font-bold text-ink">
-                <Amount value={selectedSubtotal} />
-              </span>
-            </div>
+            )}
+
             <div className="flex items-center gap-2">
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold",
-                  needsOwnerApproval ? "bg-warning-soft text-warning" : "bg-info-soft text-info",
-                )}
-              >
-                {needsOwnerApproval ? (
-                  <>
-                    <KeyRound aria-hidden className="h-3.5 w-3.5" />
-                    موافقة المالك
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck aria-hidden className="h-3.5 w-3.5" />
-                    صلاحية مفعلة
-                  </>
-                )}
-              </span>
+              {selectedLine ? (
+                <>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                      needsOwnerApproval ? "bg-warning-soft text-warning" : "bg-info-soft text-info",
+                    )}
+                  >
+                    {needsOwnerApproval ? (
+                      <>
+                        <KeyRound aria-hidden className="h-3.5 w-3.5" />
+                        موافقة المالك
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck aria-hidden className="h-3.5 w-3.5" />
+                        صلاحية مفعلة
+                      </>
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    className={POS_3D_BTN}
+                    disabled={approval.pending || quickBusy || isVoiding}
+                    onClick={() => {
+                      if (selected !== null) void voidLine(selected);
+                    }}
+                    shortcut="Delete"
+                    shortcutLabel="Delete"
+                  >
+                    {isVoiding ? <Loader2 aria-hidden className="animate-spin" /> : <Trash2 aria-hidden />}
+                    حذف
+                  </Button>
+                </>
+              ) : null}
+
               <Button
                 type="button"
                 variant="danger"
                 className={POS_3D_BTN}
-                disabled={approval.pending || quickBusy || isVoiding}
-                onClick={() => {
-                  if (selected !== null) void voidLine(selected);
-                }}
-                shortcut="Delete"
-                shortcutLabel="Delete"
+                disabled={approval.pending || quickBusy || isCancelling}
+                onClick={() => void cancelSale()}
+                shortcut="Ctrl+6"
+                shortcutLabel="Ctrl+6"
               >
-                {isVoiding ? <Loader2 aria-hidden className="animate-spin" /> : <Trash2 aria-hidden />}
-                حذف
+                {isCancelling ? <Loader2 aria-hidden className="animate-spin" /> : <X aria-hidden />}
+                إلغاء عملية البيع
               </Button>
             </div>
           </div>
@@ -2684,14 +2532,14 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           <p
             role={notice.tone === "error" ? "alert" : "status"}
             className={cn(
-              "rounded-lg p-3 font-semibold",
+              "rounded-lg p-2.5 font-semibold",
               notice.tone === "error" ? "bg-danger-soft text-danger" : "bg-info-soft text-info",
             )}
           >
             {notice.text}
           </p>
         ) : lastScan ? (
-          <p className="flex items-center justify-between rounded-lg bg-surface p-3 text-lg shadow-xs">
+          <p className="flex items-center justify-between rounded-lg bg-surface px-3 py-2 text-base shadow-xs">
             <span>{t("pos:lastScan", { name: lastScan.name })}</span>
             <Amount value={lastScan.price} className="font-bold" />
           </p>
@@ -2730,6 +2578,9 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     );
   };
 
+  const currentModeLabel =
+    POS_MODES.find((m) => m.id === posLayout.mode)?.label ?? "1. افتراضي (رأسي)";
+
   return (
     <div
       className={cn(
@@ -2749,160 +2600,77 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
       <div
         dir="rtl"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-2/90 px-3 py-1.5 text-xs shadow-[0_2px_8px_-2px_rgba(15,23,42,0.14)]"
+        className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-2/90 px-2.5 text-xs"
       >
-        <div
-          role="radiogroup"
-          aria-label="أوضاع الشاشة"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {POS_MODES.map((m) => {
-            const checked = posLayout.mode === m.id;
-            return (
-              <label
-                key={m.id}
-                className={cn(
-                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-bold select-none",
-                  POS_3D_BTN,
-                  checked
-                    ? "border-amber-500 bg-amber-400 text-slate-950"
-                    : "bg-surface text-ink-2 hover:text-ink",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="pos-screen-mode"
-                  value={m.id}
-                  checked={checked}
-                  onChange={() => selectMode(m.id)}
-                  className="size-3.5 accent-slate-950 cursor-pointer"
-                />
-                <span>{m.label}</span>
-              </label>
-            );
-          })}
-        </div>
+        <div className="flex items-center gap-2">
+          <div ref={modeMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setModeMenuOpen((prev) => !prev)}
+              aria-expanded={modeMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex h-6 items-center gap-1.5 rounded bg-surface px-2 font-bold text-ink hover:bg-brand-soft hover:text-brand"
+            >
+              <span>أوضاع الشاشة</span>
+              <span className="text-[11px] font-normal text-ink-2">({currentModeLabel})</span>
+              <ChevronDown aria-hidden className="size-3.5" />
+            </button>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+            {modeMenuOpen ? (
+              <div
+                role="menu"
+                aria-label="أوضاع الشاشة"
+                className="absolute start-0 top-full z-40 mt-1 min-w-[210px] rounded-lg border border-line bg-surface p-1 shadow-xl"
+              >
+                {POS_MODES.map((m) => {
+                  const active = posLayout.mode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => selectMode(m.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-start text-xs font-bold",
+                        active
+                          ? "bg-amber-400 text-slate-950"
+                          : "text-ink hover:bg-surface-2",
+                      )}
+                    >
+                      <span>{m.label}</span>
+                      {active ? <span>✓</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
           {isFreeMode ? (
             <button
               type="button"
-              onClick={resetFreeModeDimensions}
-              title="تصفير مقاسات ومواقع الوضع الحر"
+              onClick={togglePinFreeMode}
               className={cn(
-                "inline-flex h-7 items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 font-bold text-amber-500 hover:bg-amber-500/25",
-                POS_3D_BTN,
+                "inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-bold",
+                isFreeModeLocked
+                  ? "bg-emerald-500/20 text-emerald-500"
+                  : "bg-amber-400 text-slate-950",
               )}
             >
-              <RotateCcw aria-hidden className="size-3.5" />
-              <span>تصفير مقاسات الوضع الحر</span>
+              {isFreeModeLocked ? (
+                <>
+                  <PinOff aria-hidden className="size-3" />
+                  <span>إلغاء تثبيت الوضع الحر</span>
+                </>
+              ) : (
+                <>
+                  <Pin aria-hidden className="size-3" />
+                  <span>تثبيت الوضع الحر</span>
+                </>
+              )}
             </button>
           ) : null}
-
-          <button
-            type="button"
-            onClick={toggleOrientationQuick}
-            title="تبديل سريع بين الرأسي والأفقي"
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg bg-surface px-2.5 font-bold text-ink hover:text-brand",
-              POS_3D_BTN,
-            )}
-          >
-            {isHorizontalToolbar ? (
-              <Columns2 aria-hidden className="size-3.5" />
-            ) : (
-              <Rows2 aria-hidden className="size-3.5" />
-            )}
-            <span>{isHorizontalToolbar ? "تحويل رأسي" : "تحويل أفقي"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => (customSlots.slot1 ? loadCustomSlot("slot1") : saveCustomSlot("slot1"))}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              saveCustomSlot("slot1");
-            }}
-            title={customSlots.slot1 ? "تحميل تخطيط 1 (كليك يمين للحفظ)" : "حفظ التخطيط 1"}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg px-2 font-bold",
-              POS_3D_BTN,
-              customSlots.slot1
-                ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-500"
-                : "bg-surface text-ink-2 hover:text-ink",
-            )}
-          >
-            <BookmarkCheck aria-hidden className="size-3.5" />
-            <span>{customSlots.slot1 ? "تخطيط 1" : "حفظ 1"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => (customSlots.slot2 ? loadCustomSlot("slot2") : saveCustomSlot("slot2"))}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              saveCustomSlot("slot2");
-            }}
-            title={customSlots.slot2 ? "تحميل تخطيط 2 (كليك يمين للحفظ)" : "حفظ التخطيط 2"}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg px-2 font-bold",
-              POS_3D_BTN,
-              customSlots.slot2
-                ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-500"
-                : "bg-surface text-ink-2 hover:text-ink",
-            )}
-          >
-            <BookmarkCheck aria-hidden className="size-3.5" />
-            <span>{customSlots.slot2 ? "تخطيط 2" : "حفظ 2"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleSoftChime}
-            title="تنبيه صوتي خفيف اختياري عند تأكيد الإضافة أو خطأ الباركود"
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg px-2 font-bold",
-              POS_3D_BTN,
-              softChimeEnabled
-                ? "border-sky-500/60 bg-sky-500/15 text-sky-500"
-                : "bg-surface text-ink-2 hover:text-ink",
-            )}
-          >
-            {softChimeEnabled ? (
-              <Volume2 aria-hidden className="size-3.5" />
-            ) : (
-              <VolumeX aria-hidden className="size-3.5" />
-            )}
-            <span>صوت خفيف</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleFreeMode}
-            title="تبديل سريع بين الوضع الحر والوضع السابق"
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg px-2.5 font-bold",
-              POS_3D_BTN,
-              isFreeMode
-                ? "border-amber-500 bg-amber-400 text-slate-950"
-                : "bg-surface text-ink hover:text-brand",
-            )}
-          >
-            <Move aria-hidden className="size-3.5" />
-            <span>{isFreeMode ? "رجوع للوضع السابق" : "تبديل للوضع الحر"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => selectMode("v_default")}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-lg bg-surface px-2.5 font-bold text-ink hover:text-brand",
-              POS_3D_BTN,
-            )}
-          >
-            <RotateCcw aria-hidden className="size-3.5" />
-            <span>استعادة</span>
-          </button>
         </div>
       </div>
 
@@ -2924,14 +2692,13 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           {dockedZones.length > 0 ? (
             <div
               dir="rtl"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2/95 px-3 py-1.5 text-xs shadow-[0_-2px_10px_-2px_rgba(15,23,42,0.18)]"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-2/95 px-2.5 py-1 text-xs"
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-bold text-ink-2">شريط المهام السفلي:</span>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {dockNotice ? (
                   <span
                     role="status"
-                    className="rounded-md bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-500"
+                    className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-500"
                   >
                     {dockNotice}
                   </span>
@@ -2939,7 +2706,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                 {posLayout.zones.receipt.hidden ? (
                   <span
                     role="status"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 font-bold text-amber-500"
+                    className="inline-flex h-7 items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 font-bold text-amber-500"
                   >
                     <span>الإيصال: {lines.length} صنف</span>
                     <span>•</span>
@@ -2952,7 +2719,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     type="button"
                     onClick={() => restoreZoneFromDock(zoneId)}
                     className={cn(
-                      "inline-flex h-8 items-center gap-1.5 rounded-lg bg-surface px-3 font-bold text-ink hover:bg-brand hover:text-brand-ink",
+                      "inline-flex h-7 items-center gap-1.5 rounded bg-surface px-2.5 font-bold text-ink hover:bg-brand hover:text-brand-ink",
                       POS_3D_BTN,
                     )}
                   >
@@ -2962,14 +2729,10 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     </span>
                   </button>
                 ))}
-              </div>
 
-              {posLayout.zones.products.hidden ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-semibold text-emerald-500">
-                    ● ماسح الباركود والمنتجات نشط بالخلفية
-                  </span>
+                {posLayout.zones.products.hidden ? (
                   <input
+                    ref={quickBarcodeRef}
                     type="text"
                     dir="ltr"
                     value={text}
@@ -2981,10 +2744,10 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                       }
                     }}
                     placeholder="باركود سريع (Enter)..."
-                    className="h-7 w-44 rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink focus:border-brand focus:outline-none"
+                    className="h-7 w-44 rounded border border-line bg-surface px-2 text-xs font-semibold text-ink focus:border-brand focus:outline-none"
                   />
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
           ) : null}
         </div>
