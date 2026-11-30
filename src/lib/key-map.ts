@@ -1,14 +1,13 @@
 import type { TFunction } from "i18next";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTillKeyMap } from "@/lib/ipc/privacy";
 import type { Hotkey } from "./hotkeys";
 
-export const CUSTOM_KEY_MAP_STORAGE_KEY = "dzpos.key_map.custom.v1";
-export const CUSTOM_KEY_MAP_EVENT = "dzpos:key-map-updated";
-export const DISABLED_KEYS_STORAGE_KEY = "dzpos.key_map.disabled.v1";
-
 /**
- * الاختصارات الأساسية والإضافية لنقطة البيع.
+ * UX-017: the till's actions and their default keys, in the order of the backend's
+ * `till::DEFAULT_KEYS` (core Task 17; `key-map.test.ts` compares the two), as M1b, M2 and the
+ * packs bind them. F11 stays M4's scale panel and is not remappable. The sale screen reads its
+ * keys through `useKeyMap`, Settings › Raccourcis its presses through `hotkeyOf`: one rule.
  */
 export const DEFAULT_KEYS = {
   help: "F1",
@@ -23,167 +22,56 @@ export const DEFAULT_KEYS = {
   repeat_last: "F10",
   checkout: "F12",
   menu: "Escape",
-  floor: "",
-  gift_voucher: "",
-  flexy: "",
-  department_keys: "",
-  serial: "",
-} as const satisfies Record<string, string>;
+  floor: "Ctrl+1",
+  flexy: "Ctrl+2",
+  gift_voucher: "Ctrl+3",
+  serial: "Ctrl+4",
+  department_keys: "Ctrl+5",
+} as const satisfies Record<string, Hotkey>;
 
 export type TillAction = keyof typeof DEFAULT_KEYS;
 
-/** قبول أي اختصار غير فارغ للاختصارات الحرة والمخصصة. */
-export function isTillKey(key: string): key is Hotkey {
-  return typeof key === "string" && key.trim().length > 0;
+/** A key the till binds: F1–F12 but F11, Esc, Ctrl+0…Ctrl+9 (the backend's own rule). */
+function isTillKey(key: string): key is Hotkey {
+  return /^(F([1-9]|10|12)|Escape|Ctrl\+[0-9])$/.test(key);
 }
 
-export function readCustomKeyMap(): Partial<Record<TillAction, Hotkey>> {
-  try {
-    const raw = globalThis.localStorage?.getItem(CUSTOM_KEY_MAP_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Partial<Record<TillAction, Hotkey>> = {};
-    for (const [action, key] of Object.entries(parsed as Record<string, unknown>)) {
-      if (action in DEFAULT_KEYS && typeof key === "string" && isTillKey(key)) {
-        out[action as TillAction] = key.trim();
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function writeCustomKeyMap(nextMap: Record<TillAction, Hotkey>): void {
-  try {
-    const overrides: Partial<Record<TillAction, Hotkey>> = {};
-    for (const action of Object.keys(DEFAULT_KEYS) as TillAction[]) {
-      const val = nextMap[action];
-      if (val && isTillKey(val) && val.trim() !== DEFAULT_KEYS[action]) {
-        overrides[action] = val.trim();
-      }
-    }
-    globalThis.localStorage?.setItem(CUSTOM_KEY_MAP_STORAGE_KEY, JSON.stringify(overrides));
-    globalThis.dispatchEvent(new CustomEvent(CUSTOM_KEY_MAP_EVENT, { detail: overrides }));
-  } catch {
-    // تجاهل أخطاء التخزين المحلي
-  }
-}
-
-export function readDisabledKeys(): Partial<Record<TillAction, boolean>> {
-  try {
-    const raw = globalThis.localStorage?.getItem(DISABLED_KEYS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Partial<Record<TillAction, boolean>> = {};
-    for (const [action, disabled] of Object.entries(parsed as Record<string, unknown>)) {
-      if (action in DEFAULT_KEYS && typeof disabled === "boolean") {
-        out[action as TillAction] = disabled;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function writeDisabledKeys(disabledMap: Partial<Record<TillAction, boolean>>): void {
-  try {
-    globalThis.localStorage?.setItem(DISABLED_KEYS_STORAGE_KEY, JSON.stringify(disabledMap));
-    globalThis.dispatchEvent(new CustomEvent(CUSTOM_KEY_MAP_EVENT, { detail: disabledMap }));
-  } catch {
-    // تجاهل أخطاء التخزين المحلي
-  }
-}
-
-/** الاختصارات الفعالة الحالية بعد دمج التخصيصات وحالة التفعيل. */
+/** The till's keys: the defaults overridden by `till.key_map` (UX-017); the defaults while the
+ * map is not answered. */
 export function useKeyMap(): Record<TillAction, Hotkey> {
   const { data } = useTillKeyMap();
-  const [customOverrides, setCustomOverrides] = useState<Partial<Record<TillAction, Hotkey>>>(() =>
-    readCustomKeyMap(),
-  );
-  const [disabledMap, setDisabledMap] = useState<Partial<Record<TillAction, boolean>>>(() =>
-    readDisabledKeys(),
-  );
-
-  useEffect(() => {
-    const sync = () => {
-      setCustomOverrides(readCustomKeyMap());
-      setDisabledMap(readDisabledKeys());
-    };
-    window.addEventListener(CUSTOM_KEY_MAP_EVENT, sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener(CUSTOM_KEY_MAP_EVENT, sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
-
   return useMemo(() => {
-    const map = { ...DEFAULT_KEYS } as Record<TillAction, Hotkey>;
+    const map: Record<TillAction, Hotkey> = { ...DEFAULT_KEYS };
     for (const [action, key] of data ?? []) {
-      if (action in map && isTillKey(key)) map[action as TillAction] = key.trim();
-    }
-    for (const [action, key] of Object.entries(customOverrides)) {
-      if (action in map && key && isTillKey(key)) {
-        map[action as TillAction] = key.trim();
-      }
-    }
-    for (const action of Object.keys(DEFAULT_KEYS) as TillAction[]) {
-      if (disabledMap[action]) {
-        map[action] = "";
-      }
+      if (action in map && isTillKey(key)) map[action as TillAction] = key;
     }
     return map;
-  }, [customOverrides, data, disabledMap]);
+  }, [data]);
 }
 
-/** قيمة `aria-keyshortcuts` للاختصار. */
+/** `aria-keyshortcuts` of a key: "F12", "Escape", "Control+5". */
 export function ariaKey(key: Hotkey): string {
-  if (!key) return "";
-  if (key.startsWith("Ctrl+")) return `Control+${key.slice(5)}`;
-  return key;
+  return key.startsWith("Ctrl+") ? `Control+${key.slice(5)}` : key;
 }
 
-/** عرض اسم المفتاح في الواجهة. */
+/** The keycap of a key in the UI language ("Échap", "Ctrl+5"). */
 export function keyLabel(key: Hotkey, t: TFunction): string {
-  if (!key) return "متوقف";
-  if (key.startsWith("Ctrl+")) {
-    return t("common:keys.ctrlDigit", { digit: key.slice(5), defaultValue: key });
-  }
-  if (key.startsWith("Alt+")) {
-    return key;
-  }
-  return t(`common:keys.${key.toLowerCase()}`, { defaultValue: key });
+  return key.startsWith("Ctrl+")
+    ? t("common:keys.ctrlDigit", { digit: key.slice(5) })
+    : t(`common:keys.${key.toLowerCase()}`);
 }
 
-/** التقاط اختصار من لوحة المفاتيح. */
-export function hotkeyOf(event: KeyboardEvent): Hotkey | null {
-  if (event.metaKey) return null;
-  if (event.ctrlKey && event.altKey) return null;
-  if (event.shiftKey) return null;
-
+/** The key a press stands for at the till: F1–F12 but F11 (M4's scale panel), Ctrl + a digit
+ * (the digit of the key's position, so AZERTY's Ctrl+& is Ctrl+1), or Escape; `null` for any
+ * other press. The backend accepts the same keys (`key_map_invalid` otherwise). */
+export function hotkeyOf(event: KeyboardEvent): string | null {
+  if (event.altKey || event.metaKey) return null;
   if (event.ctrlKey) {
-    const digit = /^\d$/.test(event.key)
-      ? event.key
-      : /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
-    const candidate = digit === undefined ? null : `Ctrl+${digit}`;
-    return candidate && isTillKey(candidate) ? candidate : null;
+    if (event.shiftKey) return null;
+    const digit = /^\d$/.test(event.key) ? event.key : /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
+    return digit === undefined ? null : `Ctrl+${digit}`;
   }
-
-  if (event.altKey) {
-    const digit = /^\d$/.test(event.key)
-      ? event.key
-      : /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
-    const candidate = digit === undefined ? null : `Alt+${digit}`;
-    return candidate && isTillKey(candidate) ? candidate : null;
-  }
-
+  if (event.shiftKey) return null;
   if (event.key === "Escape") return "Escape";
-  if (/^F([1-9]|1[0-2])$/.test(event.key) && isTillKey(event.key)) {
-    return event.key as Hotkey;
-  }
-  return null;
+  return /^F([1-9]|1[02])$/.test(event.key) ? event.key : null;
 }
