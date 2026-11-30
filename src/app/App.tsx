@@ -1,46 +1,47 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { Suspense, lazy, useEffect, useState } from "react";
-import { I18nextProvider } from "react-i18next";
-import { MemoryRouter, useNavigate } from "react-router";
-import { Toaster } from "sonner";
-import { OnScreenKeyboard } from "@/components/osk/OnScreenKeyboard";
+import { Suspense, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Outlet, useNavigate } from "react-router";
 import { Splash } from "@/components/splash";
-import { LoginScreen } from "@/features/auth/LoginScreen";
+import { HelpHotkey } from "@/features/help/HelpHotkey";
+import { LicenseBanner } from "@/features/license/LicenseBanner";
 import type { CustomShortcutEntry } from "@/features/settings/KeysSettings";
-import { formatShortcutFromEvent } from "@/lib/hotkeys";
-import { i18n, loadBackOffice } from "@/lib/i18n";
-import { useAppReady, useStartupError } from "@/lib/ipc/app";
-import { useSession } from "@/lib/ipc/auth";
-import { toAppError } from "@/lib/ipc/client";
-import { useApplyDisplay } from "@/lib/ipc/display";
-import { useLicenseStatus } from "@/lib/ipc/license";
-import { useThemePreference } from "@/lib/ipc/settings";
-import { useSetupStatus } from "@/lib/ipc/setup";
-import { createQueryClient } from "@/lib/query";
-import { applyTheme } from "@/lib/theme";
-import { useLang } from "@/lib/use-language";
-import { ClosingOverlay } from "./ClosingOverlay";
-import { HostCloseGuard } from "./HostCloseGuard";
-import { AppRoutes } from "./routes";
-import { StartupNotices } from "./StartupNotices";
-
-// Off the till's route (NFR-010, finding 28): the first-run wizard and the fatal screen are chunks
-// of their own, read when they show. The wizard's activity templates and scale step speak the
-// packs' texts, which are the back office's: it waits for them.
-const SetupWizard = lazy(() =>
-  Promise.all([import("@/features/setup/SetupWizard"), loadBackOffice()]).then(([m]) => ({
-    default: m.SetupWizard,
-  })),
-);
-const FatalScreen = lazy(() => import("./FatalScreen").then((m) => ({ default: m.FatalScreen })));
-// M9: a chunk of its own too, read only on a new install without a licence.
-const ActivationScreen = lazy(() =>
-  Promise.all([import("@/features/license/ActivationScreen"), loadBackOffice()]).then(([m]) => ({
-    default: m.ActivationScreen,
-  })),
-);
+import { UpdateReadyDialog } from "@/features/updates/UpdateReadyDialog";
+import { useTillKeyMap } from "@/lib/ipc/privacy";
+import type { Session } from "@/lib/ipc/types";
+import { BackupAlerts } from "./BackupAlerts";
+import { DemoRibbon } from "./DemoRibbon";
+import { LanBanner } from "./LanBanner";
+import { NavRail } from "./NavRail";
+import { MainScroll } from "./ScrollToTop";
+import { TopBar } from "./TopBar";
 
 const CUSTOM_SHORTCUTS_STORAGE_KEY = "dzpos.custom.shortcuts.v1";
+const CUSTOM_KEY_MAP_STORAGE_KEY = "dzpos.custom.keymap.v1";
+
+const ROUTE_ALIASES: Record<string, string> = {
+  pos: "/pos",
+  sale: "/pos",
+  sales: "/sales",
+  settings: "/settings",
+  products: "/catalog/products",
+  categories: "/catalog/categories",
+  customers: "/customers",
+  suppliers: "/suppliers",
+  inventory: "/inventory",
+  reports: "/reports",
+};
+
+export function formatShortcutFromEvent(event: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  const key = event.key;
+  if (!key || ["Control", "Alt", "Shift", "Meta"].includes(key)) return "";
+  const normalized = key.length === 1 ? key.toUpperCase() : key;
+  if (!parts.includes(normalized)) parts.push(normalized);
+  return parts.join("+");
+}
 
 function readCustomShortcutsList(): CustomShortcutEntry[] {
   try {
@@ -48,98 +49,69 @@ function readCustomShortcutsList(): CustomShortcutEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is CustomShortcutEntry =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          typeof (item as CustomShortcutEntry).id === "string" &&
-          typeof (item as CustomShortcutEntry).label === "string" &&
-          typeof (item as CustomShortcutEntry).target === "string" &&
-          typeof (item as CustomShortcutEntry).key === "string" &&
-          (item as CustomShortcutEntry).key.trim().length > 0 &&
-          (item as CustomShortcutEntry).target.trim().length > 0 &&
-          (item as CustomShortcutEntry).enabled !== false,
-      )
-      .map((item) => ({
-        ...item,
-        key: item.key.trim(),
-        target: item.target.trim(),
-        enabled: true,
-      }));
+    return parsed.filter((item): item is CustomShortcutEntry => {
+      if (!item || typeof item !== "object") return false;
+      const entry = item as Record<string, unknown>;
+      return (
+        typeof entry.id === "string" &&
+        typeof entry.label === "string" &&
+        typeof entry.target === "string" &&
+        typeof entry.key === "string" &&
+        entry.key.trim().length > 0
+      );
+    });
   } catch {
     return [];
   }
 }
 
-function findMatchingDomElement(target: string, label: string): HTMLElement | null {
-  const cleanTarget = target.trim();
-  const cleanLabel = label.trim();
-
-  if (
-    cleanTarget.startsWith("#") ||
-    cleanTarget.includes("[") ||
-    cleanTarget.includes(">") ||
-    cleanTarget.includes(".")
-  ) {
-    try {
-      const matched = document.querySelector<HTMLElement>(cleanTarget);
-      if (matched) return matched;
-    } catch {
-      // Ignore invalid selector syntax
+function readStoredKeyMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_KEY_MAP_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim()) result[k] = v.trim();
     }
+    return result;
+  } catch {
+    return {};
   }
-
-  const byAttr = document.querySelector<HTMLElement>(
-    `[data-shortcut-target="${CSS.escape(cleanTarget)}"], [data-testid="${CSS.escape(cleanTarget)}"]`,
-  );
-  if (byAttr) return byAttr;
-
-  const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      "button, a, [role='button'], [role='tab'], [role='menuitem']",
-    ),
-  );
-
-  const normalizedTarget = cleanTarget.toLowerCase();
-  const normalizedLabel = cleanLabel.toLowerCase();
-
-  for (const el of candidates) {
-    const aria = (el.getAttribute("aria-label") || "").trim().toLowerCase();
-    const title = (el.getAttribute("title") || "").trim().toLowerCase();
-    const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (
-      (normalizedTarget &&
-        (aria === normalizedTarget || title === normalizedTarget || text === normalizedTarget)) ||
-      (normalizedLabel &&
-        (aria === normalizedLabel || title === normalizedLabel || text === normalizedLabel))
-    ) {
-      return el;
-    }
-  }
-
-  return null;
 }
 
-/** Runs user-defined custom shortcuts globally with exact target matching. */
-function CustomShortcutsRunner() {
+function resolveRouteTarget(rawTarget: string): string | null {
+  const trimmed = rawTarget.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/")) return trimmed;
+  const normalized = trimmed.toLowerCase();
+  return ROUTE_ALIASES[normalized] ?? null;
+}
+
+function AppCustomShortcuts() {
   const navigate = useNavigate();
+  const { data: tillMap } = useTillKeyMap();
   const [shortcuts, setShortcuts] = useState<CustomShortcutEntry[]>(() => readCustomShortcutsList());
+  const [customKeyMap, setCustomKeyMap] = useState<Record<string, string>>(() => readStoredKeyMap());
 
   useEffect(() => {
     const syncShortcuts = () => setShortcuts(readCustomShortcutsList());
-    syncShortcuts();
+    const syncKeyMap = () => setCustomKeyMap(readStoredKeyMap());
     window.addEventListener("dzpos:custom-shortcuts-updated", syncShortcuts);
+    window.addEventListener("dzpos:key-map-updated", syncKeyMap);
     window.addEventListener("storage", syncShortcuts);
+    window.addEventListener("storage", syncKeyMap);
     return () => {
       window.removeEventListener("dzpos:custom-shortcuts-updated", syncShortcuts);
+      window.removeEventListener("dzpos:key-map-updated", syncKeyMap);
       window.removeEventListener("storage", syncShortcuts);
+      window.removeEventListener("storage", syncKeyMap);
     };
   }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
       const pressedKey = formatShortcutFromEvent(event);
       if (!pressedKey) return;
 
@@ -149,136 +121,85 @@ function CustomShortcutsRunner() {
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
-      const hasModifier = event.ctrlKey || event.altKey || event.shiftKey;
-      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(pressedKey);
-      if (inEditable && !hasModifier && !isFunctionKey) return;
+      const isFunctionOrEsc =
+        event.key === "Escape" || /^F([1-9]|1[0-2])$/.test(event.key) || event.ctrlKey || event.altKey;
+      if (inEditable && !isFunctionOrEsc) return;
 
       const matchedCustom = shortcuts.find(
-        (item) => item.enabled !== false && item.key.trim().toLowerCase() === pressedKey.toLowerCase(),
+        (item) => item.enabled !== false && item.key.toLowerCase() === pressedKey.toLowerCase(),
       );
-      if (!matchedCustom) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      const rawTarget = matchedCustom.target.trim();
-      if (
-        matchedCustom.targetKind === "page" ||
-        (rawTarget.startsWith("/") && !rawTarget.includes(" ") && !rawTarget.includes(">"))
-      ) {
-        void navigate(rawTarget);
+      if (matchedCustom) {
+        const route = resolveRouteTarget(matchedCustom.target);
+        if (route) {
+          event.preventDefault();
+          void navigate(route);
+          return;
+        }
+        event.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent("dzpos:custom-shortcut", {
+            detail: { target: matchedCustom.target, label: matchedCustom.label, key: pressedKey },
+          }),
+        );
         return;
       }
 
-      const domTarget = findMatchingDomElement(rawTarget, matchedCustom.label);
-      if (domTarget) {
-        domTarget.click();
-        return;
+      const mappedAction = Object.entries(customKeyMap).find(
+        ([, key]) => key.toLowerCase() === pressedKey.toLowerCase(),
+      )?.[0];
+      const backendAction = (tillMap ?? []).find(
+        ([, key]) => String(key).toLowerCase() === pressedKey.toLowerCase(),
+      )?.[0];
+      const actionName = mappedAction ?? (backendAction ? String(backendAction) : undefined);
+      if (actionName && actionName in ROUTE_ALIASES) {
+        const route = ROUTE_ALIASES[actionName];
+        if (route) {
+          event.preventDefault();
+          void navigate(route);
+        }
       }
-
-      window.dispatchEvent(
-        new CustomEvent("dzpos:custom-shortcut", {
-          detail: {
-            id: matchedCustom.id,
-            target: matchedCustom.target,
-            label: matchedCustom.label,
-            key: pressedKey,
-          },
-        }),
-      );
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [navigate, shortcuts]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [customKeyMap, navigate, shortcuts, tillMap]);
 
   return null;
 }
 
-export function App() {
-  const [client] = useState(createQueryClient);
+export function App({ session }: { session: Session }) {
+  const { t } = useTranslation();
   return (
-    <QueryClientProvider client={client}>
-      <I18nextProvider i18n={i18n}>
-        <Suspense fallback={<Splash />}>
-          <Root />
-        </Suspense>
-        <StartupNotices />
-        <HostCloseGuard />
-        <ClosingOverlay />
-        <AppToaster />
-        <OnScreenKeyboard />
-      </I18nextProvider>
-    </QueryClientProvider>
+    <div className="flex h-dvh bg-bg text-ink">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-50 focus:rounded-control focus:bg-surface focus:p-2"
+      >
+        {t("nav:skipToContent")}
+      </a>
+      <NavRail session={session} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <DemoRibbon />
+        <LicenseBanner />
+        <TopBar session={session} />
+        <BackupAlerts session={session} />
+        <LanBanner />
+        <UpdateReadyDialog session={session} />
+        <HelpHotkey />
+        <AppCustomShortcuts />
+        <MainScroll />
+        <main
+          id="main"
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto pb-[var(--osk-inset,0px)] outline-none"
+        >
+          <div className="max-w-[1280px] px-6 py-6">
+            <Suspense fallback={<Splash inline />}>
+              <Outlet />
+            </Suspense>
+          </div>
+        </main>
+      </div>
+    </div>
   );
-}
-
-/** Toasts at the bottom-end corner, 4 s (spec §10.4). They stay pressable while a modal dialog
- * holds the page (a failed receipt's "Réimprimer" arrives under the sale-done dialog). */
-function AppToaster() {
-  const rtl = useLang() === "ar";
-  return (
-    <Toaster
-      dir={rtl ? "rtl" : "ltr"}
-      position={rtl ? "bottom-left" : "bottom-right"}
-      duration={4_000}
-      className="pointer-events-auto"
-      style={{ pointerEvents: "auto" }}
-    />
-  );
-}
-
-function Root() {
-  const startup = useStartupError();
-  const ready = startup.isSuccess && startup.data === null;
-  const setup = useSetupStatus(ready);
-  // M9: a new install without a valid licence opens on the activation screen. The webview
-  // is not the boundary: a failed status call leaves the app as it was.
-  const license = useLicenseStatus(ready);
-  const session = useSession(setup.data?.completed === true);
-  const theme = useThemePreference(ready);
-  useEffect(() => applyTheme(theme), [theme]);
-  // This PC's light mode and text size, from the first paint on (the login and the wizard too).
-  useApplyDisplay();
-  // NFR-003: the cold start ends when the activation, setup, login or sale screen is up.
-  useAppReady(
-    ready && setup.isSuccess && (setup.data.completed ? session.isSuccess : !license.isPending),
-  );
-
-  if (startup.isPending) return <Splash />;
-  if (startup.isError) {
-    return <FatalScreen failure={{ error: toAppError(startup.error), dataDir: "" }} />;
-  }
-  if (startup.data) return <FatalScreen failure={startup.data} />;
-  if (setup.isPending) return <Splash />;
-  if (setup.isError) {
-    return <FatalScreen failure={{ error: toAppError(setup.error), dataDir: "" }} />;
-  }
-  if (!setup.data.completed) {
-    if (license.isPending) return <Splash />;
-    if (license.data && !license.data.canWrite) return <ActivationScreen status={license.data} />;
-    return <SetupWizard />;
-  }
-  if (session.isPending) return <Splash />;
-  if (!session.data) return <LoginScreen />;
-  return (
-    <MemoryRouter>
-      <CustomShortcutsRunner />
-      {import.meta.env.VITE_E2E === "1" ? <E2eNavigator /> : null}
-      <AppRoutes session={session.data} />
-    </MemoryRouter>
-  );
-}
-
-/** E2E only (`VITE_E2E=1`): the specs move the in-memory router without a reload, which would
- * restart the fake shop. */
-function E2eNavigator() {
-  const navigate = useNavigate();
-  useEffect(() => {
-    window.__dzposNavigate = (to) => void navigate(to);
-    return () => {
-      delete window.__dzposNavigate;
-    };
-  }, [navigate]);
-  return null;
 }
