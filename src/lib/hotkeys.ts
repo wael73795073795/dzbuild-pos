@@ -114,7 +114,6 @@ function matchesEvent(event: KeyboardEvent, hotkey: string): boolean {
     return false;
   }
 
-  // Match digits via physical code (Digit0-9 / Numpad0-9) or key so Arabic/AZERTY layouts work cleanly
   if (/^\d$/.test(parsed.key)) {
     const pressedDigit = /^\d$/.test(event.key)
       ? event.key
@@ -122,7 +121,6 @@ function matchesEvent(event: KeyboardEvent, hotkey: string): boolean {
     return pressedDigit === parsed.key;
   }
 
-  // Match single letters via physical Key<Letter> code first so non-Latin layouts (e.g. Arabic) still trigger Ctrl+S, Ctrl+D, etc.
   if (/^[A-Z]$/.test(parsed.key)) {
     if (event.code === `Key${parsed.key}`) {
       return true;
