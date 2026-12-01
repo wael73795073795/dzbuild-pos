@@ -18,6 +18,17 @@ import { TopBar } from "./TopBar";
 const CUSTOM_SHORTCUTS_STORAGE_KEY = "dzpos.custom.shortcuts.v1";
 const CUSTOM_KEY_MAP_STORAGE_KEY = "dzpos.custom.keymap.v1";
 
+const DEFAULT_SESSION = {
+  userId: "",
+  username: "",
+  displayName: "",
+  role: "cashier",
+  roleId: "",
+  roleNameAr: "",
+  roleNameFr: "",
+  permissions: [],
+} as unknown as Session;
+
 const ROUTE_ALIASES: Record<string, string> = {
   pos: "/pos",
   sale: "/pos",
@@ -167,8 +178,9 @@ function AppCustomShortcuts() {
   return null;
 }
 
-export function App({ session }: { session: Session }) {
+export function App({ session }: { session?: Session } = {}) {
   const { t } = useTranslation();
+  const activeSession = session ?? DEFAULT_SESSION;
   return (
     <div className="flex h-dvh bg-bg text-ink">
       <a
@@ -177,14 +189,14 @@ export function App({ session }: { session: Session }) {
       >
         {t("nav:skipToContent")}
       </a>
-      <NavRail session={session} />
+      <NavRail session={activeSession} />
       <div className="flex min-w-0 flex-1 flex-col">
         <DemoRibbon />
         <LicenseBanner />
-        <TopBar session={session} />
-        <BackupAlerts session={session} />
+        <TopBar session={activeSession} />
+        <BackupAlerts session={activeSession} />
         <LanBanner />
-        <UpdateReadyDialog session={session} />
+        <UpdateReadyDialog session={activeSession} />
         <HelpHotkey />
         <AppCustomShortcuts />
         <MainScroll />
@@ -203,4 +215,3 @@ export function App({ session }: { session: Session }) {
     </div>
   );
 }
-
