@@ -19,7 +19,7 @@ interface ErrorBoundaryState {
 }
 
 class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
-  override state: ErrorBoundaryState = { error: null };
+  state: ErrorBoundaryState = { error: null };
 
   static override getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
