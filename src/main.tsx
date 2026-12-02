@@ -8,50 +8,52 @@ import "@fontsource/cairo/arabic-400.css";
 import "@fontsource/cairo/arabic-600.css";
 import "@fontsource/cairo/arabic-700.css";
 import "./styles/index.css";
-import { Component, type ErrorInfo, type ReactNode, StrictMode } from "react";
+import { type ReactNode, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { initialSetupLang } from "./features/setup/setup-lang";
 import { rememberedUiLang, setLanguage } from "./lib/i18n";
 
-interface ErrorBoundaryState {
-  error: Error | null;
-}
+function SafeAppWrapper({ children }: { children: ReactNode }) {
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
-class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null };
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => {
+      const msg = event.error instanceof Error ? `${event.error.message}\n${event.error.stack ?? ""}` : event.message;
+      setRuntimeError(msg || "Unknown runtime error");
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg = reason instanceof Error ? `${reason.message}\n${reason.stack ?? ""}` : String(reason);
+      setRuntimeError(msg || "Unhandled promise rejection");
+    };
 
-  static override getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { error };
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
+    };
+  }, []);
+
+  if (runtimeError) {
+    return (
+      <div
+        style={{
+          padding: 24,
+          fontFamily: "sans-serif",
+          color: "#fff",
+          background: "#18181b",
+          minHeight: "100vh",
+        }}
+      >
+        <h2 style={{ marginBottom: 12 }}>Runtime Error</h2>
+        <pre style={{ whiteSpace: "pre-wrap", color: "#fca5a5" }}>{runtimeError}</pre>
+      </div>
+    );
   }
 
-  override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("Root render error:", error, info);
-  }
-
-  override render() {
-    if (this.state.error) {
-      return (
-        <div
-          style={{
-            padding: 24,
-            fontFamily: "sans-serif",
-            color: "#fff",
-            background: "#18181b",
-            minHeight: "100vh",
-          }}
-        >
-          <h2 style={{ marginBottom: 12 }}>Runtime Error</h2>
-          <pre style={{ whiteSpace: "pre-wrap", color: "#fca5a5" }}>
-            {this.state.error.message}
-            {"\n"}
-            {this.state.error.stack ?? ""}
-          </pre>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
+  return <>{children}</>;
 }
 
 // The E2E suite's fake backend, before the first command; Vite drops it from real builds.
@@ -72,9 +74,9 @@ const container = document.getElementById("root");
 if (container) {
   createRoot(container).render(
     <StrictMode>
-      <RootErrorBoundary>
+      <SafeAppWrapper>
         <App />
-      </RootErrorBoundary>
+      </SafeAppWrapper>
     </StrictMode>,
   );
 }
