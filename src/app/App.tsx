@@ -100,9 +100,31 @@ function resolveRouteTarget(rawTarget: string): string | null {
   return ROUTE_ALIASES[normalized] ?? null;
 }
 
+function safeNavigate(navigateFn: ReturnType<typeof useNavigate> | null, route: string) {
+  if (!navigateFn) return;
+  try {
+    void navigateFn(route);
+  } catch (err) {
+    console.error("Shortcut navigation error:", err);
+  }
+}
+
 function AppCustomShortcuts() {
-  const navigate = useNavigate();
-  const { data: tillMap } = useTillKeyMap();
+  let navigate: ReturnType<typeof useNavigate> | null = null;
+  try {
+    navigate = useNavigate();
+  } catch {
+    navigate = null;
+  }
+
+  let tillMap: unknown = [];
+  try {
+    const result = useTillKeyMap();
+    tillMap = result?.data ?? [];
+  } catch {
+    tillMap = [];
+  }
+
   const [shortcuts, setShortcuts] = useState<CustomShortcutEntry[]>(() => readCustomShortcutsList());
   const [customKeyMap, setCustomKeyMap] = useState<Record<string, string>>(() => readStoredKeyMap());
 
@@ -143,7 +165,7 @@ function AppCustomShortcuts() {
         const route = resolveRouteTarget(matchedCustom.target);
         if (route) {
           event.preventDefault();
-          void navigate(route);
+          safeNavigate(navigate, route);
           return;
         }
         event.preventDefault();
@@ -158,15 +180,16 @@ function AppCustomShortcuts() {
       const mappedAction = Object.entries(customKeyMap).find(
         ([, key]) => key.toLowerCase() === pressedKey.toLowerCase(),
       )?.[0];
-      const backendAction = (tillMap ?? []).find(
-        ([, key]) => String(key).toLowerCase() === pressedKey.toLowerCase(),
+      const safeTillMap = Array.isArray(tillMap) ? tillMap : [];
+      const backendAction = safeTillMap.find(
+        (entry) => Array.isArray(entry) && String(entry[1]).toLowerCase() === pressedKey.toLowerCase(),
       )?.[0];
       const actionName = mappedAction ?? (backendAction ? String(backendAction) : undefined);
       if (actionName && actionName in ROUTE_ALIASES) {
         const route = ROUTE_ALIASES[actionName];
         if (route) {
           event.preventDefault();
-          void navigate(route);
+          safeNavigate(navigate, route);
         }
       }
     };
