@@ -6,8 +6,6 @@ import { Toaster } from "sonner";
 import { OnScreenKeyboard } from "@/components/osk/OnScreenKeyboard";
 import { Splash } from "@/components/splash";
 import { LoginScreen } from "@/features/auth/LoginScreen";
-import type { CustomShortcutEntry } from "@/features/settings/KeysSettings";
-import { formatShortcutFromEvent } from "@/lib/hotkeys";
 import { i18n, loadBackOffice } from "@/lib/i18n";
 import { useAppReady, useStartupError } from "@/lib/ipc/app";
 import { useSession } from "@/lib/ipc/auth";
@@ -39,161 +37,6 @@ const ActivationScreen = lazy(() =>
     default: m.ActivationScreen,
   })),
 );
-
-const CUSTOM_SHORTCUTS_STORAGE_KEY = "dzpos.custom.shortcuts.v1";
-
-function readCustomShortcutsList(): CustomShortcutEntry[] {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_SHORTCUTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is CustomShortcutEntry =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          typeof (item as CustomShortcutEntry).id === "string" &&
-          typeof (item as CustomShortcutEntry).label === "string" &&
-          typeof (item as CustomShortcutEntry).target === "string" &&
-          typeof (item as CustomShortcutEntry).key === "string" &&
-          (item as CustomShortcutEntry).key.trim().length > 0 &&
-          (item as CustomShortcutEntry).target.trim().length > 0 &&
-          (item as CustomShortcutEntry).enabled !== false,
-      )
-      .map((item) => ({
-        ...item,
-        key: item.key.trim(),
-        target: item.target.trim(),
-        enabled: true,
-      }));
-  } catch {
-    return [];
-  }
-}
-
-function findMatchingDomElement(target: string, label: string): HTMLElement | null {
-  const cleanTarget = target.trim();
-  const cleanLabel = label.trim();
-
-  if (
-    cleanTarget.startsWith("#") ||
-    cleanTarget.includes("[") ||
-    cleanTarget.includes(">") ||
-    cleanTarget.includes(".")
-  ) {
-    try {
-      const matched = document.querySelector<HTMLElement>(cleanTarget);
-      if (matched) return matched;
-    } catch {
-      // Ignore invalid selector syntax
-    }
-  }
-
-  const byAttr = document.querySelector<HTMLElement>(
-    `[data-shortcut-target="${CSS.escape(cleanTarget)}"], [data-testid="${CSS.escape(cleanTarget)}"]`,
-  );
-  if (byAttr) return byAttr;
-
-  const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      "button, a, [role='button'], [role='tab'], [role='menuitem']",
-    ),
-  );
-
-  const normalizedTarget = cleanTarget.toLowerCase();
-  const normalizedLabel = cleanLabel.toLowerCase();
-
-  for (const el of candidates) {
-    const aria = (el.getAttribute("aria-label") || "").trim().toLowerCase();
-    const title = (el.getAttribute("title") || "").trim().toLowerCase();
-    const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (
-      (normalizedTarget &&
-        (aria === normalizedTarget || title === normalizedTarget || text === normalizedTarget)) ||
-      (normalizedLabel &&
-        (aria === normalizedLabel || title === normalizedLabel || text === normalizedLabel))
-    ) {
-      return el;
-    }
-  }
-
-  return null;
-}
-
-/** Runs user-defined custom shortcuts globally with exact target matching. */
-function CustomShortcutsRunner() {
-  const navigate = useNavigate();
-  const [shortcuts, setShortcuts] = useState<CustomShortcutEntry[]>(() => readCustomShortcutsList());
-
-  useEffect(() => {
-    const syncShortcuts = () => setShortcuts(readCustomShortcutsList());
-    syncShortcuts();
-    window.addEventListener("dzpos:custom-shortcuts-updated", syncShortcuts);
-    window.addEventListener("storage", syncShortcuts);
-    return () => {
-      window.removeEventListener("dzpos:custom-shortcuts-updated", syncShortcuts);
-      window.removeEventListener("storage", syncShortcuts);
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      const pressedKey = formatShortcutFromEvent(event);
-      if (!pressedKey) return;
-
-      const target = event.target as HTMLElement | null;
-      const inEditable =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.tagName === "SELECT" ||
-        target?.isContentEditable;
-      const hasModifier = event.ctrlKey || event.altKey || event.shiftKey;
-      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(pressedKey);
-      if (inEditable && !hasModifier && !isFunctionKey) return;
-
-      const matchedCustom = shortcuts.find(
-        (item) => item.enabled !== false && item.key.trim().toLowerCase() === pressedKey.toLowerCase(),
-      );
-      if (!matchedCustom) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      const rawTarget = matchedCustom.target.trim();
-      if (
-        matchedCustom.targetKind === "page" ||
-        (rawTarget.startsWith("/") && !rawTarget.includes(" ") && !rawTarget.includes(">"))
-      ) {
-        void navigate(rawTarget);
-        return;
-      }
-
-      const domTarget = findMatchingDomElement(rawTarget, matchedCustom.label);
-      if (domTarget) {
-        domTarget.click();
-        return;
-      }
-
-      window.dispatchEvent(
-        new CustomEvent("dzpos:custom-shortcut", {
-          detail: {
-            id: matchedCustom.id,
-            target: matchedCustom.target,
-            label: matchedCustom.label,
-            key: pressedKey,
-          },
-        }),
-      );
-    };
-
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [navigate, shortcuts]);
-
-  return null;
-}
 
 export function App() {
   const [client] = useState(createQueryClient);
@@ -263,7 +106,6 @@ function Root() {
   if (!session.data) return <LoginScreen />;
   return (
     <MemoryRouter>
-      <CustomShortcutsRunner />
       {import.meta.env.VITE_E2E === "1" ? <E2eNavigator /> : null}
       <AppRoutes session={session.data} />
     </MemoryRouter>
