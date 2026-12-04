@@ -20,11 +20,11 @@ import {
   Pin,
   PinOff,
   Scale,
+  Search,
   ShieldCheck,
   Tag,
   Trash2,
   Undo2,
-  User,
   Wallet,
   X,
 } from "lucide-react";
@@ -1743,7 +1743,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     else void takePayment();
   }, [modules, preview.error, takePayment]);
 
-  // Delete (حذف الصنف) + Ctrl+6 (إلغاء عملية البيع) + Ctrl+7 (الوزن السريع) + Ctrl+8 (البيع السريع)
+  // Delete (حذف الصنف) + Ctrl+6 (إلغاء عملية البيع) + Ctrl+7 (الوزن السريع) + Ctrl+8 (السعر السريع)
   useEffect(() => {
     if (dialog !== null || anySubModal || approval.pending || quickBusy || isVoiding || isCancelling) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1767,13 +1767,13 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           setQuickWeightOpen(true);
         } else if (event.key === "8") {
           event.preventDefault();
-          pay();
+          setQuickPriceOpen(true);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, pay, quickBusy, voidLine]);
+  }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, quickBusy, voidLine]);
 
   const toggleDepartments = () => {
     rememberDepartments(!departments);
@@ -1905,6 +1905,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       : cn("min-h-12 w-full flex-col gap-0.5", actionsCompact ? "px-1 [&_span]:sr-only" : "px-1.5"),
   );
 
+  const priceCheckShortcutKey: Hotkey = keys.price_check ?? "F4";
+
   const actionsContent = (
     <div
       className={cn(
@@ -1958,14 +1960,13 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           type="button"
           variant="secondary"
           className={posBtnClass}
-          title="البيع السريع (Ctrl+8)"
-          onClick={pay}
-          disabled={lines.length === 0 || Boolean(preview.error) || quickBusy}
+          title="سعر سريع (Ctrl+8)"
+          onClick={() => setQuickPriceOpen(true)}
           shortcut="Ctrl+8"
           shortcutLabel="Ctrl+8"
         >
           <Tag aria-hidden />
-          <span>البيع السريع</span>
+          <span>سعر سريع</span>
         </Button>
 
         <div
@@ -1976,12 +1977,13 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
         <Button
           className={posBtnClass}
-          title={t("pos:actions.customer")}
-          onClick={() => setDialog({ kind: "customer" })}
-          {...cap("customer")}
+          title="الاستعلام عن سعر (F4)"
+          onClick={() => setDialog({ kind: "price" })}
+          shortcut={ariaKey(priceCheckShortcutKey)}
+          shortcutLabel={keyLabel(priceCheckShortcutKey, t)}
         >
-          <User aria-hidden />
-          <span>{t("pos:actions.customer")}</span>
+          <Search aria-hidden />
+          <span>الاستعلام عن سعر</span>
         </Button>
 
         <Button
@@ -2309,18 +2311,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     )}
                   >
                     <Calculator aria-hidden className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickPriceOpen(true)}
-                    title="سعر سريع"
-                    className={cn(
-                      "inline-flex h-7 items-center gap-1 rounded-lg bg-surface-2 px-2 text-xs font-bold text-ink hover:text-brand",
-                      POS_3D_BTN,
-                    )}
-                  >
-                    <Tag aria-hidden className="size-3.5" />
-                    <span>سعر سريع</span>
                   </button>
                   {withTables ? (
                     <Button variant="outline" className={POS_3D_BTN} onClick={() => void navigate("/pos/floor")}>
