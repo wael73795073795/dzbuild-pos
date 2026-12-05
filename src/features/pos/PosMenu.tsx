@@ -5,46 +5,84 @@ import { visibleItems } from "@/app/nav";
 import { LanguageToggle } from "@/components/language-toggle";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
-import { useCloudStatus } from "@/lib/ipc/cloud";
-import { usePriceLevels } from "@/lib/ipc/catalog";
 import { useLogout } from "@/lib/ipc/auth";
+import { usePriceLevels } from "@/lib/ipc/catalog";
+import { useCloudStatus } from "@/lib/ipc/cloud";
 import { usePackState } from "@/lib/ipc/pack-state";
 import type { Permission } from "@/lib/ipc/types";
 import { ariaKey, keyLabel } from "@/lib/key-map";
 import { localizedName } from "@/lib/names";
 import { useLang } from "@/lib/use-language";
-import { cn } from "@/lib/utils";
 import { useCart } from "./cart-store";
 import type { PosContext } from "./PosDialogs";
 
-const ICON_COLOR_CLASSES: readonly string[] = [
-  "text-sky-400 group-hover:text-sky-300",
-  "text-emerald-400 group-hover:text-emerald-300",
-  "text-amber-400 group-hover:text-amber-300",
-  "text-violet-400 group-hover:text-violet-300",
-  "text-rose-400 group-hover:text-rose-300",
-  "text-cyan-400 group-hover:text-cyan-300",
-  "text-lime-400 group-hover:text-lime-300",
-  "text-fuchsia-400 group-hover:text-fuchsia-300",
-  "text-orange-400 group-hover:text-orange-300",
-  "text-teal-400 group-hover:text-teal-300",
-  "text-indigo-400 group-hover:text-indigo-300",
-  "text-pink-400 group-hover:text-pink-300",
-];
+interface CardPalette {
+  iconBg: string;
+  iconColor: string;
+  cardStyle: string;
+}
 
-const CARD_ACCENT_CLASSES: readonly string[] = [
-  "hover:border-sky-400/50 hover:bg-sky-500/10",
-  "hover:border-emerald-400/50 hover:bg-emerald-500/10",
-  "hover:border-amber-400/50 hover:bg-amber-500/10",
-  "hover:border-violet-400/50 hover:bg-violet-500/10",
-  "hover:border-rose-400/50 hover:bg-rose-500/10",
-  "hover:border-cyan-400/50 hover:bg-cyan-500/10",
-  "hover:border-lime-400/50 hover:bg-lime-500/10",
-  "hover:border-fuchsia-400/50 hover:bg-fuchsia-500/10",
-  "hover:border-orange-400/50 hover:bg-orange-500/10",
-  "hover:border-teal-400/50 hover:bg-teal-500/10",
-  "hover:border-indigo-400/50 hover:bg-indigo-500/10",
-  "hover:border-pink-400/50 hover:bg-pink-500/10",
+const CARD_PALETTES: readonly CardPalette[] = [
+  {
+    iconBg: "rgba(56, 189, 248, 0.22)",
+    iconColor: "#38bdf8",
+    cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))",
+  },
+  {
+    iconBg: "rgba(52, 211, 153, 0.22)",
+    iconColor: "#34d399",
+    cardStyle: "linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.04))",
+  },
+  {
+    iconBg: "rgba(251, 191, 36, 0.22)",
+    iconColor: "#fbbf24",
+    cardStyle: "linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(245, 158, 11, 0.04))",
+  },
+  {
+    iconBg: "rgba(167, 139, 250, 0.22)",
+    iconColor: "#a78bfa",
+    cardStyle: "linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(139, 92, 246, 0.04))",
+  },
+  {
+    iconBg: "rgba(251, 113, 133, 0.22)",
+    iconColor: "#fb7185",
+    cardStyle: "linear-gradient(135deg, rgba(244, 63, 94, 0.16), rgba(244, 63, 94, 0.04))",
+  },
+  {
+    iconBg: "rgba(34, 211, 238, 0.22)",
+    iconColor: "#22d3ee",
+    cardStyle: "linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(6, 182, 212, 0.04))",
+  },
+  {
+    iconBg: "rgba(163, 230, 53, 0.22)",
+    iconColor: "#a3e635",
+    cardStyle: "linear-gradient(135deg, rgba(132, 204, 22, 0.16), rgba(132, 204, 22, 0.04))",
+  },
+  {
+    iconBg: "rgba(232, 121, 249, 0.22)",
+    iconColor: "#e879f9",
+    cardStyle: "linear-gradient(135deg, rgba(217, 70, 239, 0.16), rgba(217, 70, 239, 0.04))",
+  },
+  {
+    iconBg: "rgba(251, 146, 60, 0.22)",
+    iconColor: "#fb923c",
+    cardStyle: "linear-gradient(135deg, rgba(249, 115, 22, 0.16), rgba(249, 115, 22, 0.04))",
+  },
+  {
+    iconBg: "rgba(45, 212, 191, 0.22)",
+    iconColor: "#2dd4bf",
+    cardStyle: "linear-gradient(135deg, rgba(20, 184, 166, 0.16), rgba(20, 184, 166, 0.04))",
+  },
+  {
+    iconBg: "rgba(129, 140, 248, 0.22)",
+    iconColor: "#818cf8",
+    cardStyle: "linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.04))",
+  },
+  {
+    iconBg: "rgba(244, 114, 182, 0.22)",
+    iconColor: "#f472b6",
+    cardStyle: "linear-gradient(135deg, rgba(236, 72, 153, 0.16), rgba(236, 72, 153, 0.04))",
+  },
 ];
 
 /** Esc: everything the F-keys do not cover (SAL-018, SAL-041, PRC-005, UX-004 document language,
@@ -95,17 +133,17 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       role="dialog"
       aria-modal="true"
       aria-label={t("pos:menu.title")}
+      style={{ direction: "ltr" }}
       className="fixed inset-0 z-50 flex h-dvh w-screen overflow-hidden bg-bg/95 text-ink backdrop-blur-sm"
     >
-      {/* Left/remaining area: enlarged colored control/management icons for direct navigation */}
+      {/* Physical Left side: enlarged colored control/management icons */}
       <section
+        dir={lang === "ar" ? "rtl" : "ltr"}
         aria-label={t("nav:mainMenu")}
         className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-bg p-6"
       >
         <div className="mb-5 flex items-center justify-between border-b border-line pb-3">
-          <div>
-            <h2 className="text-lg font-bold text-ink">{t("nav:mainMenu")}</h2>
-          </div>
+          <h2 className="text-lg font-bold text-ink">{t("nav:mainMenu")}</h2>
           <Button variant="ghost" onClick={onClose} aria-label={t("common:close")}>
             ✕
           </Button>
@@ -114,8 +152,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {railShortcuts.map((entry, idx) => {
             const label = t(entry.labelKey);
-            const iconColor = ICON_COLOR_CLASSES[idx % ICON_COLOR_CLASSES.length];
-            const cardAccent = CARD_ACCENT_CLASSES[idx % CARD_ACCENT_CLASSES.length];
+            const palette = CARD_PALETTES[idx % CARD_PALETTES.length];
             const badge = entry.path === "/orders" && unseenOrders > 0;
             return (
               <button
@@ -123,17 +160,27 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
                 type="button"
                 onClick={() => go(entry.path)}
                 title={label}
-                className={cn(
-                  "group relative flex min-h-28 flex-col items-center justify-center gap-3 rounded-control border border-line bg-surface p-4 text-center shadow-sm transition",
-                  cardAccent,
-                )}
+                style={{
+                  backgroundImage: palette.cardStyle,
+                  borderColor: `${palette.iconColor}55`,
+                }}
+                className="group relative flex min-h-32 flex-col items-center justify-center gap-3 rounded-control border bg-surface p-4 text-center shadow-sm transition-transform hover:scale-[1.03]"
               >
-                <Suspense fallback={<span aria-hidden className="size-10" />}>
-                  <entry.icon
-                    aria-hidden
-                    className={cn("size-10 transition-transform group-hover:scale-110", iconColor)}
-                  />
-                </Suspense>
+                <span
+                  style={{
+                    backgroundColor: palette.iconBg,
+                    color: palette.iconColor,
+                  }}
+                  className="flex size-14 items-center justify-center rounded-2xl transition-transform group-hover:scale-110"
+                >
+                  <Suspense fallback={<span aria-hidden className="size-8" />}>
+                    <entry.icon
+                      aria-hidden
+                      style={{ color: palette.iconColor }}
+                      className="size-8"
+                    />
+                  </Suspense>
+                </span>
                 <span className="text-sm font-bold leading-snug text-ink">{label}</span>
                 {badge ? (
                   <span className="absolute end-2.5 top-2.5 min-w-6 rounded-full bg-danger px-2 py-0.5 text-xs font-bold text-surface tabular-nums">
@@ -152,8 +199,11 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         className="w-1 shrink-0 bg-gradient-to-b from-brand/50 via-line to-brand/50"
       />
 
-      {/* Right column: POS menu options */}
-      <aside className="flex w-96 max-w-[42vw] shrink-0 flex-col overflow-y-auto bg-surface p-5 shadow-2xl">
+      {/* Physical Right side: POS menu options */}
+      <aside
+        dir={lang === "ar" ? "rtl" : "ltr"}
+        className="flex w-96 max-w-[42vw] shrink-0 flex-col overflow-y-auto bg-surface p-5 shadow-2xl"
+      >
         <div className="mb-4 flex items-center justify-between border-b border-line pb-3">
           <h1 className="text-lg font-bold text-ink">{t("pos:menu.title")}</h1>
           <Button variant="ghost" onClick={onClose} aria-label={t("common:close")}>
