@@ -85,6 +85,12 @@ const CARD_PALETTES: readonly CardPalette[] = [
   },
 ];
 
+const FALLBACK_PALETTE: CardPalette = CARD_PALETTES[0] ?? {
+  iconBg: "rgba(56, 189, 248, 0.22)",
+  iconColor: "#38bdf8",
+  cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))",
+};
+
 /** Esc: everything the F-keys do not cover (SAL-018, SAL-041, PRC-005, UX-004 document language,
  * SAL-046 a quote loaded at the till). */
 export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void }) {
@@ -152,7 +158,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {railShortcuts.map((entry, idx) => {
             const label = t(entry.labelKey);
-            const palette = CARD_PALETTES[idx % CARD_PALETTES.length];
+            const palette = CARD_PALETTES[idx % CARD_PALETTES.length] ?? FALLBACK_PALETTE;
             const badge = entry.path === "/orders" && unseenOrders > 0;
             return (
               <button
