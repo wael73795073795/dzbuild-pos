@@ -41,8 +41,10 @@ function syncBulkPosAvailability(productIds: readonly string[], availableAtTill:
 
 /**
  * PRD-066/070: one change on every selected product — the category, the VAT rate, whether it is
- * sold at the till, the minimum stock. A field left at "Ne pas changer" is sent as `null` and the
- * backend keeps each product's own value. Prices change in `BulkPriceDialog` (with its preview).
+ * shown in the POS grid, the minimum stock. When changing POS visibility ("yes" / "no"), we only
+ * update the POS grid visibility store (`dzpos.products.pos_availability.v1`) and keep
+ * `availableAtTill: null` in `BulkEdit` so products remain sellable at the till without being
+ * blocked or showing the "not available at POS" warning.
  */
 export function BulkEditDialog({ productIds, onClose }: { productIds: string[]; onClose: () => void }) {
   const { t } = useTranslation();
@@ -62,6 +64,21 @@ export function BulkEditDialog({ productIds, onClose }: { productIds: string[]; 
     const min = minStock.trim() === "" ? null : parseQtyOrZero(minStock, 3);
     setInvalidMin(minStock.trim() !== "" && min === null);
     if (minStock.trim() !== "" && min === null) return;
+
+    const hasBackendChanges = categoryId !== "" || taxRateId !== "" || min !== null;
+    const applyGridVisibility = () => {
+      if (till === "yes" || till === "no") {
+        syncBulkPosAvailability(productIds, till === "yes");
+      }
+      toast.success(t("products:bulkEdit.saved", { count: productIds.length }));
+      onClose();
+    };
+
+    if (!hasBackendChanges) {
+      applyGridVisibility();
+      return;
+    }
+
     const edits: BulkEdit[] = productIds.map((productId) => ({
       productId,
       sellPrice: null,
@@ -69,15 +86,11 @@ export function BulkEditDialog({ productIds, onClose }: { productIds: string[]; 
       minStock: min,
       categoryId: categoryId === "" ? null : categoryId,
       taxRateId: taxRateId === "" ? null : taxRateId,
-      availableAtTill: till === "" ? null : till === "yes",
+      availableAtTill: null,
     }));
     edit.mutate(edits, {
-      onSuccess: (count) => {
-        if (till === "yes" || till === "no") {
-          syncBulkPosAvailability(productIds, till === "yes");
-        }
-        toast.success(t("products:bulkEdit.saved", { count }));
-        onClose();
+      onSuccess: () => {
+        applyGridVisibility();
       },
     });
   };
