@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, Download, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Download, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -22,7 +22,9 @@ import {
   deleteAttendanceRecord,
   exportAttendanceToExcelCsv,
   formatMinutesAsHoursText,
+  formatReadableDateArabic,
   getEmployeeDailyHours,
+  inspectAttendanceDate,
   readAllAttendanceRecords,
   setEmployeeDailyHours,
   time24hToDecimalAndMeridiem,
@@ -129,6 +131,27 @@ export function StaffPage({ userId }: { userId: string }) {
       </div>
     );
   }
+
+  const isManager = session.data.permissions.includes("settings.users");
+  if (!isManager) {
+    return (
+      <div className="flex flex-col gap-4">
+        {back}
+        <Card className="border-danger/40 bg-danger-soft/20">
+          <div className="flex items-center gap-3 text-danger">
+            <Lock aria-hidden className="size-6 shrink-0" />
+            <div>
+              <h1 className="text-xl font-bold">غير مسموح — صلاحية المدير مطلوبة</h1>
+              <p className="text-sm text-ink-2">
+                ملفات الموظفين والرواتب والجداول الشهرية التفصيلية مقصورة على المدير أو من يملك صلاحية إدارة المستخدمين.
+              </p>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   const employee = staff.data.find((p) => p.userId === userId);
   if (!employee) {
     return (
@@ -162,9 +185,21 @@ function EmployeeFile({
   const { t } = useTranslation();
   const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
+  const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
   const [dailyHours, setDailyHours] = useState<number>(() => getEmployeeDailyHours(employee.userId));
   const owes = employee.owed > 0;
+
+  if (!isManager) {
+    return (
+      <div className="flex flex-col gap-4">
+        {back}
+        <Card className="border-danger/40 bg-danger-soft/20">
+          <p className="font-bold text-danger">غير مسموح: هذه الصفحة مخصصة للمدير فقط.</p>
+        </Card>
+      </div>
+    );
+  }
 
   const handleDailyHoursChange = (nextHours: number) => {
     setEmployeeDailyHours(employee.userId, nextHours);
@@ -199,24 +234,19 @@ function EmployeeFile({
               </Button>
             </>
           ) : null}
-          {can("settings.users") ? (
-            <Button variant="outline" disabled={!owes} onClick={() => setOpen("deduct")}>
-              {t("staff:advance.deduct")}
-            </Button>
-          ) : null}
+          <Button variant="outline" disabled={!owes} onClick={() => setOpen("deduct")}>
+            {t("staff:advance.deduct")}
+          </Button>
         </div>
       </header>
-      {can("settings.users") ? (
-        <ProfileCard
-          employee={employee}
-          dailyHours={dailyHours}
-          onDailyHoursChange={handleDailyHoursChange}
-        />
-      ) : null}
-      {can("settings.users") ? (
-        <AttendanceSheetCard employee={employee} dailyHours={dailyHours} />
-      ) : null}
-      {can("settings.users") ? <Ledger userId={employee.userId} /> : null}
+
+      <ProfileCard
+        employee={employee}
+        dailyHours={dailyHours}
+        onDailyHoursChange={handleDailyHoursChange}
+      />
+      <AttendanceSheetCard employee={employee} dailyHours={dailyHours} />
+      <Ledger userId={employee.userId} />
       {can("reports.cash") ? <Shifts userId={employee.userId} /> : null}
       {open === "advance" ? <AdvanceDialog employee={employee} onClose={() => setOpen(null)} /> : null}
       {open === "repay" ? <RepayDialog employee={employee} onClose={() => setOpen(null)} /> : null}
@@ -420,6 +450,7 @@ function AttendanceSheetCard({
   const [records, setRecords] = useState(() => readAllAttendanceRecords());
 
   const [dateInput, setDateInput] = useState<string>(() => todayDateString());
+  const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
   const [checkInDec, setCheckInDec] = useState<string>("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
   const [checkOutDec, setCheckOutDec] = useState<string>("");
@@ -427,6 +458,11 @@ function AttendanceSheetCard({
   const [advanceInput, setAdvanceInput] = useState<string>("");
   const [deductionInput, setDeductionInput] = useState<string>("");
   const [noteInput, setNoteInput] = useState<string>("");
+
+  const dateCheck = useMemo(
+    () => inspectAttendanceDate(dateInput, dateConfirmed),
+    [dateConfirmed, dateInput],
+  );
 
   const rates = useMemo(
     () => calculateMonthRates(employee.monthlySalary, dailyHours, selectedMonth),
@@ -448,6 +484,7 @@ function AttendanceSheetCard({
   const handleLoadExistingDay = (dateStr: string) => {
     setDateInput(dateStr);
     const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
+    setDateConfirmed(existing ? existing.dateConfirmed !== false : dateStr === todayDateString());
     if (existing) {
       const inParsed = time24hToDecimalAndMeridiem(existing.checkIn24);
       const outParsed = time24hToDecimalAndMeridiem(existing.checkOut24);
@@ -463,8 +500,12 @@ function AttendanceSheetCard({
 
   const handleSaveDay = (e: FormEvent) => {
     e.preventDefault();
-    if (!dateInput) {
-      toast.error("اختر التاريخ أولاً");
+    if (!dateInput || !dateCheck.validFormat) {
+      toast.error(dateCheck.warningMessage ?? "اختر تاريخاً صحيحاً أولاً");
+      return;
+    }
+    if (!dateCheck.isTrusted) {
+      toast.error("يرجى تأكيد صحة التاريخ أولاً قبل حفظ اليومية");
       return;
     }
 
@@ -503,6 +544,7 @@ function AttendanceSheetCard({
     const updated = upsertAttendanceRecord({
       userId: employee.userId,
       date: dateInput,
+      dateConfirmed: true,
       checkIn24,
       checkOut24,
       advanceAmount: adv,
@@ -513,7 +555,7 @@ function AttendanceSheetCard({
     if (dateInput.slice(0, 7) !== selectedMonth) {
       setSelectedMonth(dateInput.slice(0, 7));
     }
-    toast.success("تم حفظ يومية الموظف وتحديث الرصيد التراكمي");
+    toast.success("تم تأكيد التاريخ وحفظ يومية الموظف وتحديث الرصيد التراكمي");
   };
 
   const handleDeleteRow = (recordId: string) => {
@@ -593,75 +635,129 @@ function AttendanceSheetCard({
 
       <form
         onSubmit={handleSaveDay}
-        className="mt-4 grid gap-3 rounded-control border border-line bg-surface-2/60 p-3 sm:grid-cols-2 lg:grid-cols-6"
+        className="mt-4 flex flex-col gap-3 rounded-control border border-line bg-surface-2/60 p-3"
       >
-        <Field id="att-date" label="التاريخ">
-          <Input
-            id="att-date"
-            type="date"
-            dir="ltr"
-            value={dateInput}
-            onChange={(e) => handleLoadExistingDay(e.target.value)}
-          />
-        </Field>
-
-        <Field id="att-in" label="الحضور (مثال: 8.30 أو 8.2)">
-          <div className="flex gap-1">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <Field id="att-date" label="التاريخ">
             <Input
-              id="att-in"
+              id="att-date"
+              type="date"
               dir="ltr"
-              inputMode="decimal"
-              placeholder="8.30"
-              value={checkInDec}
-              onChange={(e) => setCheckInDec(e.target.value)}
+              value={dateInput}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDateInput(next);
+                setDateConfirmed(next === todayDateString());
+              }}
             />
-            <NativeSelect
-              aria-label="فترة الحضور"
-              value={checkInMeridiem}
-              onChange={(e) => setCheckInMeridiem(e.target.value as Meridiem)}
-              className="w-20"
-            >
-              <option value="AM">ص</option>
-              <option value="PM">م</option>
-            </NativeSelect>
+          </Field>
+
+          <Field id="att-in" label="الحضور (مثال: 8.30 أو 8.2)">
+            <div className="flex gap-1">
+              <Input
+                id="att-in"
+                dir="ltr"
+                inputMode="decimal"
+                placeholder="8.30"
+                value={checkInDec}
+                onChange={(e) => setCheckInDec(e.target.value)}
+              />
+              <NativeSelect
+                aria-label="فترة الحضور"
+                value={checkInMeridiem}
+                onChange={(e) => setCheckInMeridiem(e.target.value as Meridiem)}
+                className="w-20"
+              >
+                <option value="AM">ص</option>
+                <option value="PM">م</option>
+              </NativeSelect>
+            </div>
+          </Field>
+
+          <Field id="att-out" label="الانصراف (مثال: 8.30 أو 8.2)">
+            <div className="flex gap-1">
+              <Input
+                id="att-out"
+                dir="ltr"
+                inputMode="decimal"
+                placeholder="8.30"
+                value={checkOutDec}
+                onChange={(e) => setCheckOutDec(e.target.value)}
+              />
+              <NativeSelect
+                aria-label="فترة الانصراف"
+                value={checkOutMeridiem}
+                onChange={(e) => setCheckOutMeridiem(e.target.value as Meridiem)}
+                className="w-20"
+              >
+                <option value="AM">ص</option>
+                <option value="PM">م</option>
+              </NativeSelect>
+            </div>
+          </Field>
+
+          <Field id="att-adv" label="سلفة اليوم">
+            <NumericInput id="att-adv" value={advanceInput} onValueChange={setAdvanceInput} />
+          </Field>
+
+          <Field id="att-ded" label="خصم اليوم">
+            <NumericInput id="att-ded" value={deductionInput} onValueChange={setDeductionInput} />
+          </Field>
+
+          <div className="flex items-end">
+            <Button type="submit" variant="primary" className="w-full" disabled={!dateCheck.isTrusted}>
+              <Plus aria-hidden />
+              حفظ اليوم
+            </Button>
           </div>
-        </Field>
+        </div>
 
-        <Field id="att-out" label="الانصراف (مثال: 8.30 أو 8.2)">
-          <div className="flex gap-1">
-            <Input
-              id="att-out"
-              dir="ltr"
-              inputMode="decimal"
-              placeholder="8.30"
-              value={checkOutDec}
-              onChange={(e) => setCheckOutDec(e.target.value)}
-            />
-            <NativeSelect
-              aria-label="فترة الانصراف"
-              value={checkOutMeridiem}
-              onChange={(e) => setCheckOutMeridiem(e.target.value as Meridiem)}
-              className="w-20"
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+              <CalendarCheck aria-hidden className="size-4 text-emerald-600" />
+              <span>{formatReadableDateArabic(dateInput)}</span>
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 font-bold ${
+                dateCheck.isTrusted
+                  ? "bg-emerald-500/15 text-emerald-600"
+                  : "bg-amber-500/20 text-amber-600"
+              }`}
             >
-              <option value="AM">ص</option>
-              <option value="PM">م</option>
-            </NativeSelect>
+              {dateCheck.isTrusted ? "التاريخ مؤكد ومعتمد" : "تنبيه: التاريخ يحتاج تأكيداً"}
+            </span>
+            {dateCheck.warningMessage ? (
+              <span className="inline-flex items-center gap-1 font-semibold text-amber-600">
+                <ShieldAlert aria-hidden className="size-4 text-amber-500" />
+                <span>{dateCheck.warningMessage}</span>
+              </span>
+            ) : null}
           </div>
-        </Field>
 
-        <Field id="att-adv" label="سلفة اليوم">
-          <NumericInput id="att-adv" value={advanceInput} onValueChange={setAdvanceInput} />
-        </Field>
-
-        <Field id="att-ded" label="خصم اليوم">
-          <NumericInput id="att-ded" value={deductionInput} onValueChange={setDeductionInput} />
-        </Field>
-
-        <div className="flex items-end">
-          <Button type="submit" variant="primary" className="w-full">
-            <Plus aria-hidden />
-            حفظ اليوم
-          </Button>
+          {!dateCheck.isToday && dateCheck.validFormat ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex cursor-pointer items-center gap-1.5 font-bold text-ink">
+                <input
+                  type="checkbox"
+                  checked={dateConfirmed}
+                  onChange={(e) => setDateConfirmed(e.target.checked)}
+                />
+                <span>أؤكد أن التاريخ صحيح ويُعتمد عليه</span>
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const nowStr = todayDateString();
+                  setDateInput(nowStr);
+                  setDateConfirmed(true);
+                }}
+              >
+                ضبط على تاريخ اليوم ({todayDateString()})
+              </Button>
+            </div>
+          ) : null}
         </div>
       </form>
 
@@ -674,6 +770,9 @@ function AttendanceSheetCard({
               <tr className="h-10">
                 <th scope="col" className="px-2 text-start font-semibold">
                   التاريخ
+                </th>
+                <th scope="col" className="px-2 text-start font-semibold">
+                  تأكيد التاريخ
                 </th>
                 <th scope="col" className="px-2 text-start font-semibold">
                   الحضور (24س)
@@ -707,6 +806,7 @@ function AttendanceSheetCard({
             <tbody>
               {summary.rows.map((row) => {
                 const isOwedToEmp = row.runningBalance >= 0;
+                const isConfirmedRow = row.record.dateConfirmed !== false;
                 return (
                   <tr
                     key={row.record.id}
@@ -715,6 +815,17 @@ function AttendanceSheetCard({
                   >
                     <td className="px-2 tabular-nums">
                       <bdi dir="ltr">{row.record.date}</bdi>
+                    </td>
+                    <td className="px-2">
+                      <span
+                        className={`inline-block rounded px-1.5 py-0.5 text-xs font-bold ${
+                          isConfirmedRow
+                            ? "bg-emerald-500/15 text-emerald-600"
+                            : "bg-amber-500/20 text-amber-600"
+                        }`}
+                      >
+                        {isConfirmedRow ? "مؤكد" : "غير مؤكد"}
+                      </span>
                     </td>
                     <td className="px-2 tabular-nums">
                       <bdi dir="ltr">{row.record.checkIn24 ?? "—"}</bdi>
@@ -775,7 +886,7 @@ function AttendanceSheetCard({
             </tbody>
             <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
               <tr className="h-11">
-                <td colSpan={3} className="px-2">
+                <td colSpan={4} className="px-2">
                   الإجمالي
                 </td>
                 <td className="px-2 text-end tabular-nums">
