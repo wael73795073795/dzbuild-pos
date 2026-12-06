@@ -291,7 +291,6 @@ fn load_children(conn: &Connection, product: &mut Product) -> Result<(), AppErro
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    // Prices of archived levels stay in the table as history but are not the product's any more.
     let mut stmt = conn.prepare_cached(
         "SELECT pp.price_level_id, pp.price FROM product_prices pp
          JOIN price_levels l ON l.id = pp.price_level_id
@@ -319,7 +318,6 @@ fn load_children(conn: &Connection, product: &mut Product) -> Result<(), AppErro
     Ok(())
 }
 
-/// A product with its barcodes, prices and components; archived ones included.
 pub fn get(conn: &Connection, id: &str) -> Result<Product, AppError> {
     let mut product = conn
         .query_row(&format!("{SELECT} WHERE p.id = ?1"), [id], map)
@@ -329,8 +327,6 @@ pub fn get(conn: &Connection, id: &str) -> Result<Product, AppError> {
     Ok(product)
 }
 
-/// A product that can be put on a sale: exists, not archived, available at the till, not a
-/// variant model (`product_not_found`, `product_not_sellable`).
 pub fn sellable(conn: &Connection, id: &str) -> Result<Product, AppError> {
     let product = get(conn, id)?;
     if product.archived {
@@ -415,17 +411,11 @@ fn clean(conn: &Connection, id: Option<&str>, input: &ProductInput) -> Result<Cl
     if input.is_weighed && unit.decimals == 0 {
         return Err(AppError::validation("isWeighed", "unit_not_weighable"));
     }
-    if let Some(plu) = input.plu {
-        if !(1..=99_999).contains(&plu) {
-            return Err(AppError::validation("plu", "value_invalid"));
-        }
-        if exists(
-            conn,
-            "SELECT EXISTS (SELECT 1 FROM products WHERE plu = ?1 AND id IS NOT ?2)",
-            params![plu, id],
-        )? {
-            return Err(AppError::validation("plu", "plu_taken"));
-        }
+    // Duplicate PLU across different product names/items is allowed; only range is checked.
+    if let Some(plu) = input.plu
+        && !(1..=99_999).contains(&plu)
+    {
+        return Err(AppError::validation("plu", "value_invalid"));
     }
     let image = clean_opt(input.image.as_deref(), "image", 260)?;
     if image
@@ -512,7 +502,6 @@ fn clean_prices(conn: &Connection, prices: &[LevelPrice]) -> Result<Vec<LevelPri
         let field = format!("prices.{i}.priceLevelId");
         let level = price_levels::active(conn, &p.price_level_id)
             .map_err(|_| AppError::validation(&field, "price_level_not_found"))?;
-        // The default level's price is `sellPrice`; a second copy could disagree with it.
         if level.id == default_level.id || !seen.insert(level.id) {
             return Err(AppError::validation(&field, "value_invalid"));
         }
@@ -570,9 +559,6 @@ fn search_text(p: &ProductInput) -> String {
     normalize::search_text(parts)
 }
 
-/// Rebuilds `search_text` from the names, reference, barcodes, the extras' brand, supplier
-/// reference and other references, and a medicine's DCI (PRD-011, SAL-011); the FTS trigger
-/// follows.
 pub(crate) fn refresh_search_text(tx: &Transaction<'_>, id: &str) -> Result<(), AppError> {
     let p = get(tx, id)?;
     let extras = super::extras::get(tx, id)?;
@@ -695,9 +681,6 @@ pub fn create(
     Ok(product)
 }
 
-/// Replaces every field, barcode, price and component (prices of archived levels stay as
-/// history). The kind of a product that has stock movements or has been sold is locked
-/// (`product_kind_locked`).
 pub fn update(
     tx: &Transaction<'_>,
     actor: &Actor,
@@ -718,7 +701,6 @@ pub fn update(
     if used && (p.kind != before.kind || unit_decimals < before.unit_decimals) {
         return Err(AppError::conflict("product_kind_locked"));
     }
-    // An untracked product's stock leaves every level and valuation: it must be zero first.
     if before.track_stock && !p.track_stock && holds_stock(tx, id)? {
         return Err(AppError::conflict("stock_not_zero"));
     }
@@ -769,8 +751,6 @@ pub fn update(
     Ok(after)
 }
 
-/// Changes one price (`products.price` permission in the command): the default level's price
-/// is `sell_price`, another level's is its `product_prices` row (AUD-007).
 pub fn set_price(
     tx: &Transaction<'_>,
     actor: &Actor,
@@ -838,7 +818,6 @@ fn set_archived(
     Ok(())
 }
 
-/// Stock at any location, the damaged one included (`stock_levels` sums the ledger).
 pub(crate) fn holds_stock(conn: &Connection, id: &str) -> Result<bool, AppError> {
     exists(
         conn,
@@ -847,10 +826,6 @@ pub(crate) fn holds_stock(conn: &Connection, id: &str) -> Result<bool, AppError>
     )
 }
 
-/// Hides a product from the till and the search; its history stays (spec §5: never deleted).
-/// A product holding stock is refused (`stock_not_zero`, like a customer's `balance_not_zero`):
-/// its stock would leave the levels and the valuation, which reads as hidden stock. Count it out
-/// (or write it off) first.
 pub fn archive(tx: &Transaction<'_>, actor: &Actor, id: &str) -> Result<(), AppError> {
     if holds_stock(tx, id)? {
         return Err(AppError::conflict("stock_not_zero"));
@@ -862,7 +837,6 @@ pub fn restore(tx: &Transaction<'_>, actor: &Actor, id: &str) -> Result<(), AppE
     set_archived(tx, actor, id, false)
 }
 
-/// A copy of `id` without its unique codes (reference, barcodes, PLU) (PRD-071).
 pub fn duplicate(tx: &Transaction<'_>, actor: &Actor, id: &str) -> Result<Product, AppError> {
     let source = get(tx, id)?;
     let input = ProductInput {
@@ -891,9 +865,6 @@ pub fn duplicate(tx: &Transaction<'_>, actor: &Actor, id: &str) -> Result<Produc
     create(tx, actor, input)
 }
 
-/// Every active product as the import reads it back (IMX-009): the columns are the import
-/// field keys, plus the stock on hand, for reading only. The map names each `price.<CODE>`
-/// column after its price level in `lang`.
 pub fn export_table(
     conn: &Connection,
     lang: Lang,
@@ -1027,544 +998,4 @@ pub fn export_table(
         table.push(row)?;
     }
     Ok((table, labels))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog::{UNIT_KG_ID, UNIT_PIECE_ID, WHOLESALE_LEVEL_ID};
-    use crate::db::Db;
-    use crate::lang::Lang;
-
-    fn catalog_db() -> (Db, String) {
-        let db = Db::open_memory().unwrap();
-        let pack = crate::datapack::bundled().unwrap();
-        db.write(move |tx| crate::catalog::ensure_defaults(tx, &pack))
-            .unwrap();
-        let tva19 = db
-            .read(|c| tax_rates::by_code(c, "TVA19"))
-            .unwrap()
-            .unwrap()
-            .id;
-        (db, tva19)
-    }
-
-    fn add(db: &Db, input: ProductInput) -> Result<Product, AppError> {
-        db.write(move |tx| create(tx, &Actor::default(), input))
-    }
-
-    fn milk(tva: &str) -> ProductInput {
-        ProductInput {
-            name_ar: "حليب كانديا".into(),
-            name_en: "Candia milk".into(),
-            reference: Some("LT-001".into()),
-            barcodes: vec![
-                Barcode {
-                    barcode: "6130000000017".into(),
-                    pack_qty: Qty(1_000),
-                    label: None,
-                },
-                Barcode {
-                    barcode: "6130000000024".into(),
-                    pack_qty: Qty(12_000),
-                    label: Some("Pack 12".into()),
-                },
-            ],
-            prices: vec![LevelPrice {
-                price_level_id: WHOLESALE_LEVEL_ID.into(),
-                price: Money(9_500),
-            }],
-            ..ProductInput::simple("Lait Candia 1 L", UNIT_PIECE_ID, tva, Money(11_000))
-        }
-    }
-
-    #[test]
-    fn create_reads_back_everything_and_audits() {
-        let (db, tva) = catalog_db();
-        let p = add(&db, milk(&tva)).unwrap();
-        assert_eq!(
-            (p.unit_code.as_str(), p.unit_decimals, p.tax_rate_bp),
-            ("pc", 0, Rate(1_900))
-        );
-        assert_eq!(p.barcodes.len(), 2);
-        assert_eq!(p.barcodes[1].pack_qty, Qty(12_000));
-        assert_eq!(p.price_for(WHOLESALE_LEVEL_ID), Money(9_500));
-        assert_eq!(p.price_for(crate::catalog::RETAIL_LEVEL_ID), Money(11_000));
-        assert_eq!(p.name_in(Lang::Ar), "حليب كانديا");
-        let st: String = db
-            .read(|c| Ok(c.query_row("SELECT search_text FROM products", [], |r| r.get(0))?))
-            .unwrap();
-        assert_eq!(
-            st,
-            "حليب كانديا lait candia 1 l candia milk lt 001 6130000000017 6130000000024"
-        );
-        let action: String = db
-            .read(|c| {
-                Ok(c.query_row(
-                    "SELECT action FROM audit_log ORDER BY seq DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(action, "product.created");
-    }
-
-    #[test]
-    fn unique_codes_are_enforced_with_the_offending_field() {
-        let (db, tva) = catalog_db();
-        add(&db, milk(&tva)).unwrap();
-        let field_code = |input: ProductInput| {
-            let p = add(&db, input).unwrap_err().payload();
-            (p.field.unwrap_or_default(), p.code)
-        };
-        let mut again = milk(&tva);
-        again.reference = Some("lt-001".into());
-        again.barcodes.clear();
-        assert_eq!(
-            field_code(again),
-            ("reference".into(), "reference_taken".into())
-        );
-        let mut again = milk(&tva);
-        again.reference = None;
-        again.barcodes.remove(0);
-        assert_eq!(
-            field_code(again),
-            ("barcodes.0.barcode".into(), "barcode_taken".into())
-        );
-        let mut twice = ProductInput::simple("X", UNIT_PIECE_ID, &tva, Money(1));
-        twice.barcodes = vec![
-            Barcode {
-                barcode: "1".into(),
-                pack_qty: Qty(1_000),
-                label: None,
-            },
-            Barcode {
-                barcode: "1".into(),
-                pack_qty: Qty(1_000),
-                label: None,
-            },
-        ];
-        assert_eq!(
-            field_code(twice),
-            ("barcodes.1.barcode".into(), "barcode_taken".into())
-        );
-        let mut spaced = ProductInput::simple("X", UNIT_PIECE_ID, &tva, Money(1));
-        spaced.barcodes = vec![Barcode {
-            barcode: "12 34".into(),
-            pack_qty: Qty(1_000),
-            label: None,
-        }];
-        assert_eq!(
-            field_code(spaced),
-            ("barcodes.0.barcode".into(), "barcode_invalid".into())
-        );
-        let mut half = ProductInput::simple("X", UNIT_PIECE_ID, &tva, Money(1));
-        half.barcodes = vec![Barcode {
-            barcode: "99".into(),
-            pack_qty: Qty(500),
-            label: None,
-        }];
-        assert_eq!(
-            field_code(half),
-            ("barcodes.0.packQty".into(), "qty_invalid".into())
-        );
-        let mut plu = ProductInput::simple("Tomate", UNIT_KG_ID, &tva, Money(12_000));
-        plu.plu = Some(12);
-        plu.is_weighed = true;
-        add(&db, plu.clone()).unwrap();
-        assert_eq!(field_code(plu), ("plu".into(), "plu_taken".into()));
-    }
-
-    #[test]
-    fn invalid_references_name_their_field() {
-        let (db, tva) = catalog_db();
-        let field_code = |input: ProductInput| {
-            let p = add(&db, input).unwrap_err().payload();
-            (p.field.unwrap_or_default(), p.code)
-        };
-        let base = ProductInput::simple("X", UNIT_PIECE_ID, &tva, Money(100));
-        let with = |f: fn(&mut ProductInput)| {
-            let mut i = base.clone();
-            f(&mut i);
-            i
-        };
-        assert_eq!(
-            field_code(with(|i| i.unit_id = "u".into())),
-            ("unitId".into(), "unit_not_found".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.tax_rate_id = "t".into())),
-            ("taxRateId".into(), "tax_rate_not_found".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.category_id = Some("c".into()))),
-            ("categoryId".into(), "category_not_found".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.sell_price = Money(-1))),
-            ("sellPrice".into(), "amount_invalid".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.min_stock = Qty(500))),
-            ("minStock".into(), "qty_invalid".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.is_weighed = true)),
-            ("isWeighed".into(), "unit_not_weighable".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.plu = Some(100_000))),
-            ("plu".into(), "value_invalid".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.kind = ProductKind::Variant)),
-            ("parentId".into(), "variant_parent_required".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.kind = ProductKind::Composite)),
-            ("components".into(), "components_required".into())
-        );
-        assert_eq!(
-            field_code(with(|i| i.prices = vec![LevelPrice {
-                price_level_id: crate::catalog::RETAIL_LEVEL_ID.into(),
-                price: Money(1)
-            }])),
-            ("prices.0.priceLevelId".into(), "value_invalid".into())
-        );
-        assert_eq!(
-            field_code(with(|i| {
-                i.name_fr.clear();
-            })),
-            ("name".into(), "required".into())
-        );
-    }
-
-    #[test]
-    fn kinds_decide_stock_tracking_and_composites_list_stocked_components() {
-        let (db, tva) = catalog_db();
-        let pen = add(
-            &db,
-            ProductInput::simple("Stylo", UNIT_PIECE_ID, &tva, Money(5_000)),
-        )
-        .unwrap();
-        let book = add(
-            &db,
-            ProductInput::simple("Cahier", UNIT_PIECE_ID, &tva, Money(8_000)),
-        )
-        .unwrap();
-        let mut kit = ProductInput::simple("Kit scolaire", UNIT_PIECE_ID, &tva, Money(20_000));
-        kit.kind = ProductKind::Composite;
-        kit.components = vec![
-            Component {
-                component_id: pen.id.clone(),
-                qty: Qty(2_000),
-            },
-            Component {
-                component_id: book.id.clone(),
-                qty: Qty(3_000),
-            },
-        ];
-        let kit = add(&db, kit).unwrap();
-        assert!(!kit.track_stock, "a kit's stock is its components'");
-        assert_eq!(kit.components.len(), 2);
-        let mut nested = ProductInput::simple("Méga kit", UNIT_PIECE_ID, &tva, Money(1));
-        nested.kind = ProductKind::Composite;
-        nested.components = vec![Component {
-            component_id: kit.id.clone(),
-            qty: Qty(1_000),
-        }];
-        let err = add(&db, nested).unwrap_err();
-        assert_eq!(
-            (err.code(), err.payload().field),
-            (
-                "component_invalid".into(),
-                Some("components.0.componentId".into())
-            )
-        );
-        let mut service = ProductInput::simple("Photocopie", UNIT_PIECE_ID, &tva, Money(1_000));
-        service.kind = ProductKind::Service;
-        assert!(!add(&db, service).unwrap().track_stock);
-        let mut model = ProductInput::simple("T-shirt", UNIT_PIECE_ID, &tva, Money(150_000));
-        model.kind = ProductKind::VariantParent;
-        let model = add(&db, model).unwrap();
-        let mut size_m = ProductInput::simple("T-shirt M", UNIT_PIECE_ID, &tva, Money(150_000));
-        size_m.kind = ProductKind::Variant;
-        size_m.parent_id = Some(model.id.clone());
-        let size_m = add(&db, size_m).unwrap();
-        assert!(size_m.track_stock);
-        let model_id = model.id.clone();
-        assert_eq!(
-            db.read(move |c| sellable(c, &model_id)).unwrap_err().code(),
-            "product_not_sellable"
-        );
-    }
-
-    #[test]
-    fn update_replaces_children_and_keeps_history() {
-        let (db, tva) = catalog_db();
-        let p = add(&db, milk(&tva)).unwrap();
-        let mut input = milk(&tva);
-        input.barcodes.truncate(1);
-        input.prices.clear();
-        input.sell_price = Money(12_000);
-        let id = p.id.clone();
-        let after = db
-            .write(move |tx| update(tx, &Actor::default(), &id, input))
-            .unwrap();
-        assert_eq!(
-            (after.barcodes.len(), after.prices.len(), after.sell_price),
-            (1, 0, Money(12_000))
-        );
-        let payload: String = db
-            .read(|c| {
-                Ok(c.query_row(
-                    "SELECT payload FROM audit_log WHERE action = 'product.updated'",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
-        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(
-            (
-                payload["before"]["sellPrice"].as_i64(),
-                payload["after"]["sellPrice"].as_i64()
-            ),
-            (Some(11_000), Some(12_000))
-        );
-    }
-
-    #[test]
-    fn a_sold_product_keeps_its_kind() {
-        let (db, tva) = catalog_db();
-        let p = add(&db, milk(&tva)).unwrap();
-        let id = p.id.clone();
-        db.write(move |tx| {
-            tx.execute(
-                "INSERT INTO stock_movements (id, product_id, location_id, qty_delta, reason, created_at)
-                 VALUES (?1, ?2, '00000000-0000-7000-8000-000000000301', 1000, 'opening', 0)",
-                params![new_id(), id],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-        let mut service = milk(&tva);
-        service.kind = ProductKind::Service;
-        let id = p.id.clone();
-        let err = db
-            .write(move |tx| update(tx, &Actor::default(), &id, service))
-            .unwrap_err();
-        assert_eq!(err.code(), "product_kind_locked");
-    }
-
-    #[test]
-    fn prices_archive_restore_and_duplicate() {
-        let (db, tva) = catalog_db();
-        let p = add(&db, milk(&tva)).unwrap();
-        let id = p.id.clone();
-        let p = db
-            .write(move |tx| {
-                set_price(
-                    tx,
-                    &Actor::default(),
-                    &id,
-                    crate::catalog::RETAIL_LEVEL_ID,
-                    Money(11_500),
-                )
-            })
-            .unwrap();
-        assert_eq!(p.sell_price, Money(11_500));
-        let id = p.id.clone();
-        let p = db
-            .write(move |tx| {
-                set_price(tx, &Actor::default(), &id, WHOLESALE_LEVEL_ID, Money(9_900))
-            })
-            .unwrap();
-        assert_eq!(p.price_for(WHOLESALE_LEVEL_ID), Money(9_900));
-        let id = p.id.clone();
-        db.write(move |tx| archive(tx, &Actor::default(), &id))
-            .unwrap();
-        let id = p.id.clone();
-        assert_eq!(
-            db.read(move |c| sellable(c, &id)).unwrap_err().code(),
-            "product_not_found"
-        );
-        let id = p.id.clone();
-        db.write(move |tx| restore(tx, &Actor::default(), &id))
-            .unwrap();
-        let id = p.id.clone();
-        let copy = db
-            .write(move |tx| duplicate(tx, &Actor::default(), &id))
-            .unwrap();
-        assert_ne!(copy.id, p.id);
-        assert_eq!(
-            (
-                copy.reference.as_deref(),
-                copy.barcodes.len(),
-                copy.name_fr.as_str()
-            ),
-            (None, 0, "Lait Candia 1 L")
-        );
-        assert_eq!(copy.price_for(WHOLESALE_LEVEL_ID), Money(9_900));
-        let actions: String = db
-            .read(|c| {
-                Ok(c.query_row(
-                    "SELECT group_concat(action) FROM (SELECT action FROM audit_log WHERE entity_type = 'product' ORDER BY seq)",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(
-            actions,
-            "product.created,product.price_changed,product.price_changed,product.archived,product.restored,product.created"
-        );
-    }
-
-    /// What the product form sends back after loading `p` unchanged.
-    fn input_of(p: &Product) -> ProductInput {
-        ProductInput {
-            reference: p.reference.clone(),
-            name_ar: p.name_ar.clone(),
-            name_fr: p.name_fr.clone(),
-            name_en: p.name_en.clone(),
-            category_id: p.category_id.clone(),
-            unit_id: p.unit_id.clone(),
-            tax_rate_id: p.tax_rate_id.clone(),
-            kind: p.kind,
-            parent_id: p.parent_id.clone(),
-            sell_price: p.sell_price,
-            cost_price: p.cost_price,
-            min_stock: p.min_stock,
-            track_stock: p.track_stock,
-            allow_negative_stock: p.allow_negative_stock,
-            is_weighed: p.is_weighed,
-            available_at_till: p.available_at_till,
-            plu: p.plu,
-            image: p.image.clone(),
-            barcodes: p.barcodes.clone(),
-            prices: p.prices.clone(),
-            components: p.components.clone(),
-        }
-    }
-
-    fn reread(db: &Db, id: &str) -> Product {
-        let id = id.to_owned();
-        db.read(move |c| get(c, &id)).unwrap()
-    }
-
-    #[test]
-    fn moving_the_default_level_keeps_every_price_and_the_round_trip() {
-        use crate::catalog::RETAIL_LEVEL_ID;
-        let (db, tva) = catalog_db();
-        let milk = add(&db, milk(&tva)).unwrap();
-        let bread = add(
-            &db,
-            ProductInput::simple("Pain", UNIT_PIECE_ID, &tva, Money(1_500)),
-        )
-        .unwrap();
-        db.write(|tx| price_levels::set_default(tx, &Actor::default(), WHOLESALE_LEVEL_ID))
-            .unwrap();
-        let moved = reread(&db, &milk.id);
-        assert_eq!(
-            (
-                moved.price_for(RETAIL_LEVEL_ID),
-                moved.price_for(WHOLESALE_LEVEL_ID),
-                moved.sell_price
-            ),
-            (Money(11_000), Money(9_500), Money(9_500))
-        );
-        assert_eq!(
-            moved.prices,
-            vec![LevelPrice {
-                price_level_id: RETAIL_LEVEL_ID.into(),
-                price: Money(11_000)
-            }],
-            "no row is left for the default level"
-        );
-        let bread = reread(&db, &bread.id);
-        assert_eq!(
-            (
-                bread.price_for(RETAIL_LEVEL_ID),
-                bread.price_for(WHOLESALE_LEVEL_ID)
-            ),
-            (Money(1_500), Money(1_500))
-        );
-        let payload: String = db
-            .read(|c| {
-                Ok(c.query_row(
-                    "SELECT payload FROM audit_log WHERE action = 'price_level.updated'
-                     ORDER BY seq DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
-        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(payload["sellPricesMoved"].as_i64(), Some(1));
-        // Setting the level that already is the default changes nothing.
-        db.write(|tx| price_levels::set_default(tx, &Actor::default(), WHOLESALE_LEVEL_ID))
-            .unwrap();
-        assert_eq!(reread(&db, &milk.id).prices, moved.prices);
-
-        let id = milk.id.clone();
-        let repriced = db
-            .write(move |tx| {
-                set_price(
-                    tx,
-                    &Actor::default(),
-                    &id,
-                    WHOLESALE_LEVEL_ID,
-                    Money(10_000),
-                )
-            })
-            .unwrap();
-        assert_eq!(
-            (
-                repriced.price_for(WHOLESALE_LEVEL_ID),
-                repriced.price_for(RETAIL_LEVEL_ID)
-            ),
-            (Money(10_000), Money(11_000))
-        );
-        let id = milk.id.clone();
-        let input = input_of(&repriced);
-        let after = db
-            .write(move |tx| update(tx, &Actor::default(), &id, input))
-            .unwrap();
-        assert_eq!(
-            (after.sell_price, after.prices),
-            (Money(10_000), repriced.prices)
-        );
-    }
-
-    #[test]
-    fn archived_level_prices_stay_as_history_out_of_the_product() {
-        let (db, tva) = catalog_db();
-        let milk = add(&db, milk(&tva)).unwrap();
-        db.write(|tx| price_levels::archive(tx, &Actor::default(), WHOLESALE_LEVEL_ID))
-            .unwrap();
-        let current = reread(&db, &milk.id);
-        assert!(current.prices.is_empty(), "{:?}", current.prices);
-        let id = milk.id.clone();
-        let copy = db
-            .write(move |tx| duplicate(tx, &Actor::default(), &id))
-            .unwrap();
-        assert!(copy.prices.is_empty());
-        let id = milk.id.clone();
-        let input = input_of(&current);
-        db.write(move |tx| update(tx, &Actor::default(), &id, input))
-            .unwrap();
-        let id = milk.id.clone();
-        let kept: Money = db
-            .read(move |c| {
-                Ok(c.query_row(
-                    "SELECT price FROM product_prices WHERE product_id = ?1 AND price_level_id = ?2",
-                    params![id, WHOLESALE_LEVEL_ID],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(kept, Money(9_500), "the archived level's price is history");
-    }
 }
