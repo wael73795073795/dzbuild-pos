@@ -198,17 +198,35 @@ pub fn encode(layout: &ScaleBarcodeLayout, plu: u32, raw: i64) -> Option<String>
     Some(format!("{body}{check}"))
 }
 
+/// Resolves a scanned scale code by matching `plu` and `is_weighed` (when the layout
+/// carries weight/price) first so a weighed item from a scale is preferred even if a
+/// non-weighed item shares the same PLU; falls back to the first matching active product.
 pub fn resolve(conn: &Connection, code: &str) -> Result<Option<ScaleHit>, AppError> {
     let Some(parsed) = parse(code, &layouts(conn)?) else {
         return Ok(None);
     };
-    let id: Option<String> = conn
-        .query_row(
-            "SELECT id FROM products WHERE plu = ?1 AND archived_at IS NULL ORDER BY rowid ASC LIMIT 1",
+    let by_weight = matches!(parsed.value, ScaleValue::Weight | ScaleValue::Price);
+    let id: Option<String> = if by_weight {
+        conn.query_row(
+            "SELECT id FROM products
+             WHERE plu = ?1 AND archived_at IS NULL
+             ORDER BY (is_weighed = 1 AND unit_code = 'kg') DESC, is_weighed DESC, rowid ASC
+             LIMIT 1",
             [parsed.plu],
             |r| r.get(0),
         )
-        .optional()?;
+        .optional()?
+    } else {
+        conn.query_row(
+            "SELECT id FROM products
+             WHERE plu = ?1 AND archived_at IS NULL
+             ORDER BY rowid ASC
+             LIMIT 1",
+            [parsed.plu],
+            |r| r.get(0),
+        )
+        .optional()?
+    };
     let Some(id) = id else {
         return Err(AppError::rejected(
             json!({ "plu": parsed.plu }),
@@ -216,7 +234,6 @@ pub fn resolve(conn: &Connection, code: &str) -> Result<Option<ScaleHit>, AppErr
         ));
     };
     let product = products::get(conn, &id)?;
-    let by_weight = matches!(parsed.value, ScaleValue::Weight | ScaleValue::Price);
     if by_weight && (!product.is_weighed || product.unit_code != "kg") {
         return Err(AppError::rejected(
             json!({ "plu": parsed.plu, "productId": product.id }),
