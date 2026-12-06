@@ -1,5 +1,6 @@
 //! Thin IPC wrappers (spec §4.2): validate → `state.require(...)` → pos-core → mapped errors.
 
+pub mod addons_cmd;
 pub mod app;
 pub mod audit;
 pub mod auth;
