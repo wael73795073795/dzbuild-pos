@@ -26,6 +26,9 @@ import { SessionFrame } from "./SessionFrame";
 function withTexts<T>(screen: Promise<T>): Promise<T> {
   return Promise.all([screen, loadBackOffice()]).then(([module]) => module);
 }
+const AddonsScreen = lazy(() =>
+  withTexts(import("@/features/addons/AddonsScreen")).then((m) => ({ default: m.AddonsScreen })),
+);
 const CashScreen = lazy(() =>
   withTexts(import("@/features/cash/CashScreen")).then((m) => ({ default: m.CashScreen })),
 );
@@ -284,6 +287,7 @@ export function AppRoutes({ session }: { session: Session }) {
             />
           ))}
           <Route path="dashboard" element={allow(["reports.sales"], <DashboardPage />)} />
+          <Route path="addons" element={<AddonsScreen />} />
           {/* each report kind checks its own permission; the catalogue offers the ones the role may run */}
           <Route path="reports" element={allow(REPORT_PERMISSIONS, <ReportsPage />)} />
           {/* static before `:kind` (react-router ranks it first anyway): the G50, registers and archive */}
@@ -392,6 +396,7 @@ export function AppRoutes({ session }: { session: Session }) {
             <Route path="data" element={guard("settings.data", <DataSettings />)} />
             <Route path="regulatory" element={guard("settings.company", <RegulatorySettings />)} />
             <Route path="audit" element={guard("audit.view", <AuditSettings />)} />
+            <Route path="addons" element={<AddonsScreen />} />
             <Route path="about" element={<AboutSettings session={session} />} />
             <Route path="*" element={<Navigate to="/settings/about" replace />} />
           </Route>
