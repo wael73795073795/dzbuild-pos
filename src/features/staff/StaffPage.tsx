@@ -1,5 +1,5 @@
-import { ArrowLeft } from "lucide-react";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { ArrowLeft, Calendar, Download, Plus, Trash2 } from "lucide-react";
+import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -12,6 +12,23 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import {
+  buildMonthlyAttendanceSheet,
+  type Meridiem,
+  calculateMonthRates,
+  currentMonthKey,
+  decimalAndMeridiemTo24h,
+  deleteAttendanceRecord,
+  exportAttendanceToExcelCsv,
+  formatMinutesAsHoursText,
+  getEmployeeDailyHours,
+  readAllAttendanceRecords,
+  setEmployeeDailyHours,
+  time24hToDecimalAndMeridiem,
+  todayDateString,
+  upsertAttendanceRecord,
+} from "@/lib/attendance";
 import { type DateRange, dayToMs, rangeOf, today } from "@/lib/dates";
 import { formatAmountInput, formatDZD, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
 import { useSession } from "@/lib/ipc/auth";
@@ -80,8 +97,6 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
   }
 }
 
-/** `/staff/:userId` (EMP lite): the employee's file, what they owe on their advances with its
- * ledger, the advance, repayment and deduction, and their shifts of a period. */
 export function StaffPage({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -106,7 +121,6 @@ export function StaffPage({ userId }: { userId: string }) {
       </div>
     );
   }
-  // the actions depend on the user: the page waits for the session too
   if (!staff.data || !session.data) {
     return (
       <div className="flex flex-col gap-4">
@@ -149,7 +163,14 @@ function EmployeeFile({
   const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const [open, setOpen] = useState<Open>(null);
+  const [dailyHours, setDailyHours] = useState<number>(() => getEmployeeDailyHours(employee.userId));
   const owes = employee.owed > 0;
+
+  const handleDailyHoursChange = (nextHours: number) => {
+    setEmployeeDailyHours(employee.userId, nextHours);
+    setDailyHours(nextHours);
+  };
+
   return (
     <div className="flex flex-col gap-6">
       {back}
@@ -185,7 +206,16 @@ function EmployeeFile({
           ) : null}
         </div>
       </header>
-      {can("settings.users") ? <ProfileCard employee={employee} /> : null}
+      {can("settings.users") ? (
+        <ProfileCard
+          employee={employee}
+          dailyHours={dailyHours}
+          onDailyHoursChange={handleDailyHoursChange}
+        />
+      ) : null}
+      {can("settings.users") ? (
+        <AttendanceSheetCard employee={employee} dailyHours={dailyHours} />
+      ) : null}
       {can("settings.users") ? <Ledger userId={employee.userId} /> : null}
       {can("reports.cash") ? <Shifts userId={employee.userId} /> : null}
       {open === "advance" ? <AdvanceDialog employee={employee} onClose={() => setOpen(null)} /> : null}
@@ -197,8 +227,15 @@ function EmployeeFile({
 
 const text = (value: string) => (value.trim() === "" ? null : value.trim());
 
-/** Phone, hire date, salary, commission rate, avatar and note (`staff_profile_set`). */
-function ProfileCard({ employee }: { employee: StaffProfile }) {
+function ProfileCard({
+  employee,
+  dailyHours,
+  onDailyHoursChange,
+}: {
+  employee: StaffProfile;
+  dailyHours: number;
+  onDailyHoursChange: (hours: number) => void;
+}) {
   const { t } = useTranslation();
   const lang = useLang();
   const errorText = useErrorText();
@@ -209,11 +246,15 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
   const [salary, setSalary] = useState(
     employee.monthlySalary === null ? "" : formatAmountInput(employee.monthlySalary, lang),
   );
+  const [hoursInput, setHoursInput] = useState(String(dailyHours));
   const [commission, setCommission] = useState(formatPercentInput(employee.commissionBp, lang));
   const [note, setNote] = useState(employee.note ?? "");
   const [tried, setTried] = useState(false);
+
   const salaryValue = salary.trim() === "" ? null : parseAmount(salary);
   const salaryOk = salary.trim() === "" || (salaryValue !== null && salaryValue >= 0);
+  const parsedHours = Number(hoursInput.replace(",", "."));
+  const hoursOk = Number.isFinite(parsedHours) && parsedHours > 0 && parsedHours <= 24;
   const commissionBp = parsePercentBp(commission.trim() === "" ? "0" : commission);
   const commissionOk = commissionBp !== null && commissionBp <= COMMISSION_MAX_BP;
 
@@ -236,7 +277,8 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setTried(true);
-    if (!salaryOk || commissionBp === null || !commissionOk) return;
+    if (!salaryOk || !hoursOk || commissionBp === null || !commissionOk) return;
+    onDailyHoursChange(parsedHours);
     save.mutate(
       {
         userId: employee.userId,
@@ -251,6 +293,7 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
       { onSuccess: () => toast.success(t("staff:profile.saved")) },
     );
   };
+
   return (
     <Card>
       <h2 className="text-xl font-bold">{t("staff:profile.title")}</h2>
@@ -284,7 +327,7 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
         </div>
       </div>
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <Field id="staff-phone" label={t("staff:profile.phone")}>
             <Input
               id="staff-phone"
@@ -310,6 +353,23 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
             error={tried && !salaryOk ? t("validation:amountFormat") : undefined}
           >
             <NumericInput id="staff-salary" value={salary} onValueChange={setSalary} />
+          </Field>
+          <Field
+            id="staff-daily-hours"
+            label="ساعات العمل اليومية"
+            hint="عدد الساعات المتفق عليها يومياً"
+            error={tried && !hoursOk ? "أدخل عدد ساعات صحيح (1 إلى 24)" : undefined}
+          >
+            <Input
+              id="staff-daily-hours"
+              dir="ltr"
+              type="number"
+              step="0.5"
+              min="0.5"
+              max="24"
+              value={hoursInput}
+              onChange={(event) => setHoursInput(event.target.value)}
+            />
           </Field>
           <Field
             id="staff-commission"
@@ -348,7 +408,413 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
   );
 }
 
-/** The advances ledger, newest first, each amount signed as it moves what is owed. */
+function AttendanceSheetCard({
+  employee,
+  dailyHours,
+}: {
+  employee: StaffProfile;
+  dailyHours: number;
+}) {
+  const lang = useLang();
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
+  const [records, setRecords] = useState(() => readAllAttendanceRecords());
+
+  const [dateInput, setDateInput] = useState<string>(() => todayDateString());
+  const [checkInDec, setCheckInDec] = useState<string>("");
+  const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
+  const [checkOutDec, setCheckOutDec] = useState<string>("");
+  const [checkOutMeridiem, setCheckOutMeridiem] = useState<Meridiem>("PM");
+  const [advanceInput, setAdvanceInput] = useState<string>("");
+  const [deductionInput, setDeductionInput] = useState<string>("");
+  const [noteInput, setNoteInput] = useState<string>("");
+
+  const rates = useMemo(
+    () => calculateMonthRates(employee.monthlySalary, dailyHours, selectedMonth),
+    [dailyHours, employee.monthlySalary, selectedMonth],
+  );
+
+  const summary = useMemo(
+    () =>
+      buildMonthlyAttendanceSheet({
+        userId: employee.userId,
+        monthKey: selectedMonth,
+        monthlySalary: employee.monthlySalary,
+        expectedDailyHours: dailyHours,
+        records,
+      }),
+    [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
+  );
+
+  const handleLoadExistingDay = (dateStr: string) => {
+    setDateInput(dateStr);
+    const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
+    if (existing) {
+      const inParsed = time24hToDecimalAndMeridiem(existing.checkIn24);
+      const outParsed = time24hToDecimalAndMeridiem(existing.checkOut24);
+      setCheckInDec(inParsed.decimalText);
+      setCheckInMeridiem(inParsed.meridiem);
+      setCheckOutDec(outParsed.decimalText);
+      setCheckOutMeridiem(outParsed.meridiem);
+      setAdvanceInput(existing.advanceAmount ? formatAmountInput(existing.advanceAmount, lang) : "");
+      setDeductionInput(existing.deductionAmount ? formatAmountInput(existing.deductionAmount, lang) : "");
+      setNoteInput(existing.note ?? "");
+    }
+  };
+
+  const handleSaveDay = (e: FormEvent) => {
+    e.preventDefault();
+    if (!dateInput) {
+      toast.error("اختر التاريخ أولاً");
+      return;
+    }
+
+    let checkIn24: string | null | undefined = undefined;
+    if (checkInDec.trim() !== "") {
+      const parsedIn = decimalAndMeridiemTo24h(checkInDec, checkInMeridiem);
+      if (!parsedIn) {
+        toast.error("صيغة وقت الحضور غير صحيحة (مثال: 8.30 أو 8.2)");
+        return;
+      }
+      checkIn24 = parsedIn;
+    }
+
+    let checkOut24: string | null | undefined = undefined;
+    if (checkOutDec.trim() !== "") {
+      const parsedOut = decimalAndMeridiemTo24h(checkOutDec, checkOutMeridiem);
+      if (!parsedOut) {
+        toast.error("صيغة وقت الانصراف غير صحيحة (مثال: 8.30 أو 8.2)");
+        return;
+      }
+      checkOut24 = parsedOut;
+    }
+
+    const adv = advanceInput.trim() === "" ? 0 : parseAmount(advanceInput);
+    if (adv === null || adv < 0) {
+      toast.error("قيمة السلفة غير صحيحة");
+      return;
+    }
+
+    const ded = deductionInput.trim() === "" ? 0 : parseAmount(deductionInput);
+    if (ded === null || ded < 0) {
+      toast.error("قيمة الخصم غير صحيحة");
+      return;
+    }
+
+    const updated = upsertAttendanceRecord({
+      userId: employee.userId,
+      date: dateInput,
+      checkIn24,
+      checkOut24,
+      advanceAmount: adv,
+      deductionAmount: ded,
+      note: noteInput.trim(),
+    });
+    setRecords(updated);
+    if (dateInput.slice(0, 7) !== selectedMonth) {
+      setSelectedMonth(dateInput.slice(0, 7));
+    }
+    toast.success("تم حفظ يومية الموظف وتحديث الرصيد التراكمي");
+  };
+
+  const handleDeleteRow = (recordId: string) => {
+    const updated = deleteAttendanceRecord(recordId);
+    setRecords(updated);
+    toast.success("تم حذف اليوم من السجل");
+  };
+
+  const handleExportExcel = () => {
+    exportAttendanceToExcelCsv({
+      employeeName: employee.displayName,
+      summary,
+      formatMoney: (val) => formatDZD(val, lang),
+    });
+    toast.success("تم تصدير كشف اليومية إلى ملف Excel (CSV)");
+  };
+
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Calendar aria-hidden className="size-5 text-brand" />
+          <h2 className="text-xl font-bold">الحضور والانصراف واليومية الشهرية</h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            <span>الشهر:</span>
+            <Input
+              type="month"
+              dir="ltr"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value || currentMonthKey())}
+              className="w-40"
+            />
+          </label>
+          <Button type="button" variant="outline" onClick={handleExportExcel}>
+            <Download aria-hidden />
+            تصدير Excel
+          </Button>
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-control border border-line bg-surface-2 p-3">
+          <div className="text-xs text-ink-2">أيام الشهر ({rates.monthKey})</div>
+          <div className="mt-1 text-lg font-bold">{rates.daysInMonth} يوم</div>
+        </div>
+        <div className="rounded-control border border-line bg-surface-2 p-3">
+          <div className="text-xs text-ink-2">الساعات اليومية المتفق عليها</div>
+          <div className="mt-1 text-lg font-bold">{rates.expectedDailyHours} ساعة</div>
+        </div>
+        <div className="rounded-control border border-line bg-surface-2 p-3">
+          <div className="text-xs text-ink-2">أجر اليوم</div>
+          <div className="mt-1 text-lg font-bold">
+            <Amount value={Math.round(rates.dailyRate)} />
+          </div>
+        </div>
+        <div className="rounded-control border border-line bg-surface-2 p-3">
+          <div className="text-xs text-ink-2">سعر الساعة</div>
+          <div className="mt-1 text-lg font-bold">
+            <Amount value={Math.round(rates.hourlyRate)} />
+          </div>
+        </div>
+        <div className="rounded-control border border-line bg-surface-2 p-3">
+          <div className="text-xs text-ink-2">الرصيد التراكمي للشهر</div>
+          <div
+            className={`mt-1 text-lg font-bold ${
+              summary.finalBalance >= 0 ? "text-emerald-600" : "text-danger"
+            }`}
+          >
+            {summary.finalBalance >= 0 ? "ليه: " : "عليه: "}
+            <Amount value={Math.abs(summary.finalBalance)} />
+          </div>
+        </div>
+      </div>
+
+      <form
+        onSubmit={handleSaveDay}
+        className="mt-4 grid gap-3 rounded-control border border-line bg-surface-2/60 p-3 sm:grid-cols-2 lg:grid-cols-6"
+      >
+        <Field id="att-date" label="التاريخ">
+          <Input
+            id="att-date"
+            type="date"
+            dir="ltr"
+            value={dateInput}
+            onChange={(e) => handleLoadExistingDay(e.target.value)}
+          />
+        </Field>
+
+        <Field id="att-in" label="الحضور (مثال: 8.30 أو 8.2)">
+          <div className="flex gap-1">
+            <Input
+              id="att-in"
+              dir="ltr"
+              inputMode="decimal"
+              placeholder="8.30"
+              value={checkInDec}
+              onChange={(e) => setCheckInDec(e.target.value)}
+            />
+            <NativeSelect
+              aria-label="فترة الحضور"
+              value={checkInMeridiem}
+              onChange={(e) => setCheckInMeridiem(e.target.value as Meridiem)}
+              className="w-20"
+            >
+              <option value="AM">ص</option>
+              <option value="PM">م</option>
+            </NativeSelect>
+          </div>
+        </Field>
+
+        <Field id="att-out" label="الانصراف (مثال: 8.30 أو 8.2)">
+          <div className="flex gap-1">
+            <Input
+              id="att-out"
+              dir="ltr"
+              inputMode="decimal"
+              placeholder="8.30"
+              value={checkOutDec}
+              onChange={(e) => setCheckOutDec(e.target.value)}
+            />
+            <NativeSelect
+              aria-label="فترة الانصراف"
+              value={checkOutMeridiem}
+              onChange={(e) => setCheckOutMeridiem(e.target.value as Meridiem)}
+              className="w-20"
+            >
+              <option value="AM">ص</option>
+              <option value="PM">م</option>
+            </NativeSelect>
+          </div>
+        </Field>
+
+        <Field id="att-adv" label="سلفة اليوم">
+          <NumericInput id="att-adv" value={advanceInput} onValueChange={setAdvanceInput} />
+        </Field>
+
+        <Field id="att-ded" label="خصم اليوم">
+          <NumericInput id="att-ded" value={deductionInput} onValueChange={setDeductionInput} />
+        </Field>
+
+        <div className="flex items-end">
+          <Button type="submit" variant="primary" className="w-full">
+            <Plus aria-hidden />
+            حفظ اليوم
+          </Button>
+        </div>
+      </form>
+
+      {summary.rows.length === 0 ? (
+        <p className="mt-4 text-ink-2">لا توجد سجلات حضور أو سلف أو خصومات في شهر {selectedMonth}.</p>
+      ) : (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead className="bg-surface-2 text-sm text-ink-2">
+              <tr className="h-10">
+                <th scope="col" className="px-2 text-start font-semibold">
+                  التاريخ
+                </th>
+                <th scope="col" className="px-2 text-start font-semibold">
+                  الحضور (24س)
+                </th>
+                <th scope="col" className="px-2 text-start font-semibold">
+                  الانصراف (24س)
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  الفعلي
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  الفرق
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  مستحق اليوم
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  السلف
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  الخصم
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  الرصيد التراكمي
+                </th>
+                <th scope="col" className="px-2 text-end font-semibold">
+                  حذف
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.rows.map((row) => {
+                const isOwedToEmp = row.runningBalance >= 0;
+                return (
+                  <tr
+                    key={row.record.id}
+                    className="h-10 cursor-pointer border-t border-line even:bg-surface-2 hover:bg-brand-soft/40"
+                    onClick={() => handleLoadExistingDay(row.record.date)}
+                  >
+                    <td className="px-2 tabular-nums">
+                      <bdi dir="ltr">{row.record.date}</bdi>
+                    </td>
+                    <td className="px-2 tabular-nums">
+                      <bdi dir="ltr">{row.record.checkIn24 ?? "—"}</bdi>
+                    </td>
+                    <td className="px-2 tabular-nums">
+                      <bdi dir="ltr">{row.record.checkOut24 ?? "—"}</bdi>
+                    </td>
+                    <td className="px-2 text-end tabular-nums">
+                      <bdi dir="ltr">{formatMinutesAsHoursText(row.workedMinutes)}</bdi>
+                    </td>
+                    <td
+                      className={`px-2 text-end tabular-nums ${
+                        row.diffMinutes > 0
+                          ? "text-emerald-600"
+                          : row.diffMinutes < 0
+                            ? "text-danger"
+                            : "text-ink-2"
+                      }`}
+                    >
+                      <bdi dir="ltr">{formatMinutesAsHoursText(row.diffMinutes)}</bdi>
+                    </td>
+                    <td className="px-2 text-end font-semibold">
+                      <Amount value={row.dayEarned} />
+                    </td>
+                    <td className="px-2 text-end">
+                      <Amount value={row.record.advanceAmount} />
+                    </td>
+                    <td className="px-2 text-end">
+                      <Amount value={row.record.deductionAmount} />
+                    </td>
+                    <td
+                      className={`px-2 text-end font-bold ${
+                        isOwedToEmp ? "text-emerald-600" : "text-danger"
+                      }`}
+                    >
+                      <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
+                      <Amount value={Math.abs(row.runningBalance)} />
+                    </td>
+                    <td
+                      className="px-2 text-end"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                      }}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="حذف اليوم"
+                        onClick={() => handleDeleteRow(row.record.id)}
+                      >
+                        <Trash2 aria-hidden className="size-4 text-danger" />
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
+              <tr className="h-11">
+                <td colSpan={3} className="px-2">
+                  الإجمالي
+                </td>
+                <td className="px-2 text-end tabular-nums">
+                  <bdi dir="ltr">{formatMinutesAsHoursText(summary.totalWorkedMinutes)}</bdi>
+                </td>
+                <td className="px-2 text-end tabular-nums">
+                  <bdi dir="ltr">
+                    {formatMinutesAsHoursText(
+                      summary.totalWorkedMinutes - summary.totalExpectedMinutes,
+                    )}
+                  </bdi>
+                </td>
+                <td className="px-2 text-end">
+                  <Amount value={summary.totalEarned} />
+                </td>
+                <td className="px-2 text-end">
+                  <Amount value={summary.totalAdvances} />
+                </td>
+                <td className="px-2 text-end">
+                  <Amount value={summary.totalDeductions} />
+                </td>
+                <td
+                  colSpan={2}
+                  className={`px-2 text-end ${
+                    summary.finalBalance >= 0 ? "text-emerald-600" : "text-danger"
+                  }`}
+                >
+                  <span>{summary.finalBalance >= 0 ? "صافي ليه: " : "صافي عليه: "}</span>
+                  <Amount value={Math.abs(summary.finalBalance)} />
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function Ledger({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -424,7 +890,6 @@ function Ledger({ userId }: { userId: string }) {
   );
 }
 
-/** The cash sessions of the period (`staff_shifts`), of `userId` or of everyone (`null`). */
 export function Shifts({ userId }: { userId: string | null }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<DateRange>(() => rangeOf("this_month", today()));
@@ -519,4 +984,3 @@ function ShiftTable({ from, to, userId }: { from: string; to: string; userId: st
     </div>
   );
 }
-
