@@ -1,5 +1,6 @@
 //! DZBuild POS desktop shell: thin Tauri commands over pos-core (spec §4).
 
+pub mod addons_manager;
 pub mod approvals;
 mod backups;
 mod bindings_split;
@@ -51,6 +52,10 @@ const BINDINGS_HEADER: &str = "// @ts-nocheck\n/* eslint-disable */\n// Generate
 macro_rules! app_commands {
     ($($handler:tt)+) => {
         $($handler)+![
+            commands::addons_cmd::addons_scan,
+            commands::addons_cmd::addons_set_enabled,
+            commands::addons_cmd::addons_update_settings,
+            commands::addons_cmd::addons_open_dir,
             commands::app::app_ping,
             commands::app::app_info,
             commands::app::app_data_dir,
@@ -628,6 +633,7 @@ fn builder_with_events() -> Builder<tauri::Wry> {
         .error_handling(ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()
         .events(collect_events![
+            addons_manager::AddonsChanged,
             printing::PrintFailed,
             commands::imports::ImportProgressEvent,
             print_host::PrintHostWake,
@@ -802,7 +808,9 @@ pub fn run() {
                 std::sync::Arc::new(updates::ShopSource::new(app.handle().clone(), pubkey)),
                 configured,
             )));
-            state::setup(app)
+            state::setup(app)?;
+            let _ = addons_manager::scan_and_refresh(app.handle(), true);
+            Ok(())
         })
         .build(tauri::generate_context!());
     match app {
