@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   type LucideIcon,
   Package,
+  Puzzle,
   ReceiptText,
   Settings,
   ShoppingCart,
@@ -91,6 +92,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   { path: "/documents", labelKey: "nav:documents", icon: FileText, anyOf: ARCHIVE_PERMISSIONS },
   { path: "/reports", labelKey: "nav:reports", icon: ChartColumn, anyOf: REPORT_PERMISSIONS },
+  { path: "/addons", labelKey: "nav:addons", icon: Puzzle, anyOf: [] },
   { path: "/settings", labelKey: "nav:settings", icon: Settings, anyOf: [] },
   { path: "/help", labelKey: "nav:help", icon: CircleHelp, anyOf: [] },
 ];
@@ -108,6 +110,7 @@ export const LIVE_MODULES: readonly string[] = [
   "/purchases",
   "/documents",
   "/reports",
+  "/addons",
   "/help",
 ];
 
