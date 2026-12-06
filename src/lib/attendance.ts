@@ -5,6 +5,10 @@ export interface DailyAttendanceRecord {
   userId: string;
   /** YYYY-MM-DD */
   date: string;
+  /** Whether the user explicitly confirmed this date is accurate and reliable */
+  dateConfirmed?: boolean;
+  /** Timestamp (ms) when date was verified/confirmed */
+  dateVerifiedAt?: number;
   /** 24h format HH:mm, or null if not entered */
   checkIn24: string | null;
   /** 24h format HH:mm, or null if not entered */
@@ -15,6 +19,16 @@ export interface DailyAttendanceRecord {
   deductionAmount: number;
   note?: string;
   updatedAt: number;
+}
+
+export interface DateCheckResult {
+  validFormat: boolean;
+  isToday: boolean;
+  isFuture: boolean;
+  isStaleOrFarPast: boolean;
+  /** True if the date has no warning or has been explicitly confirmed by the user */
+  isTrusted: boolean;
+  warningMessage: string | null;
 }
 
 export interface ComputedDayRow {
@@ -116,6 +130,94 @@ export function writeAllAttendanceRecords(records: DailyAttendanceRecord[]): voi
   }
 }
 
+export function todayDateString(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function formatReadableDateArabic(dateStr: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  try {
+    return dt.toLocaleDateString("ar-EG", {
+      weekday: "long",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  } catch {
+    return dateStr;
+  }
+}
+
+export function inspectAttendanceDate(
+  dateStr: string,
+  explicitlyConfirmed = false,
+  now = new Date(),
+): DateCheckResult {
+  const todayStr = todayDateString(now);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return {
+      validFormat: false,
+      isToday: false,
+      isFuture: false,
+      isStaleOrFarPast: false,
+      isTrusted: false,
+      warningMessage: "صيغة التاريخ غير صحيحة؛ تأكد من ضبط تاريخ الجهاز.",
+    };
+  }
+
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const parsedDate = new Date(y!, (m ?? 1) - 1, d ?? 1);
+  if (
+    Number.isNaN(parsedDate.getTime()) ||
+    parsedDate.getFullYear() !== y ||
+    parsedDate.getMonth() !== (m ?? 1) - 1 ||
+    parsedDate.getDate() !== d
+  ) {
+    return {
+      validFormat: false,
+      isToday: false,
+      isFuture: false,
+      isStaleOrFarPast: false,
+      isTrusted: false,
+      warningMessage: "التاريخ المدخل غير موجود في التقويم.",
+    };
+  }
+
+  const isToday = dateStr === todayStr;
+  const isFuture = dateStr > todayStr;
+
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((todayMidnight - parsedDate.getTime()) / (1000 * 60 * 60 * 24));
+  const isStaleOrFarPast = diffDays > 7 || (y !== undefined && y < 2024);
+
+  let warningMessage: string | null = null;
+  if (isFuture) {
+    warningMessage = `تنبيه: التاريخ (${dateStr}) تاريخ مستقبلي أكبر من تاريخ اليوم (${todayStr})؛ راجع تاريخ الجهاز أو أكّد صحته.`;
+  } else if (isStaleOrFarPast) {
+    warningMessage = `تنبيه: التاريخ (${dateStr}) قديم أو بعيد عن تاريخ اليوم (${todayStr})؛ قد يكون تاريخ الجهاز غير مضبوط.`;
+  } else if (!isToday) {
+    warningMessage = `التاريخ المختار (${dateStr}) يختلف عن تاريخ اليوم (${todayStr})؛ يُنصح بتأكيده قبل الاعتماد.`;
+  }
+
+  const needsExplicitConfirmation = isFuture || isStaleOrFarPast || !isToday;
+  const isTrusted = !needsExplicitConfirmation || explicitlyConfirmed;
+
+  return {
+    validFormat: true,
+    isToday,
+    isFuture,
+    isStaleOrFarPast,
+    isTrusted,
+    warningMessage,
+  };
+}
+
 export function parseDecimalClockInput(raw: string): { hours: number; minutes: number } | null {
   const cleaned = raw.trim().replace(",", ".");
   if (!cleaned) return null;
@@ -207,13 +309,6 @@ export function currentMonthKey(now = new Date()): string {
   return `${y}-${m}`;
 }
 
-export function todayDateString(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 export function calculateMonthRates(
   monthlySalary: number | null | undefined,
   expectedDailyHours: number,
@@ -250,12 +345,15 @@ export function upsertAttendanceRecord(
   const all = readAllAttendanceRecords();
   const idx = all.findIndex((r) => r.userId === patch.userId && r.date === patch.date);
   const now = Date.now();
+  const confirmed = patch.dateConfirmed ?? true;
 
   if (idx >= 0) {
     const existing = all[idx]!;
     const updated: DailyAttendanceRecord = {
       ...existing,
       ...patch,
+      dateConfirmed: confirmed,
+      dateVerifiedAt: confirmed ? (patch.dateVerifiedAt ?? now) : existing.dateVerifiedAt,
       checkIn24: patch.checkIn24 !== undefined ? patch.checkIn24 : existing.checkIn24,
       checkOut24: patch.checkOut24 !== undefined ? patch.checkOut24 : existing.checkOut24,
       advanceAmount:
@@ -275,6 +373,8 @@ export function upsertAttendanceRecord(
     id: `${patch.userId}_${patch.date}`,
     userId: patch.userId,
     date: patch.date,
+    dateConfirmed: confirmed,
+    dateVerifiedAt: confirmed ? now : undefined,
     checkIn24: patch.checkIn24 ?? null,
     checkOut24: patch.checkOut24 ?? null,
     advanceAmount: patch.advanceAmount ?? 0,
@@ -386,6 +486,7 @@ export function exportAttendanceToExcelCsv(params: {
   lines.push(
     [
       "التاريخ",
+      "حالة تأكيد التاريخ",
       "الحضور (24س)",
       "الانصراف (24س)",
       "الوقت الفعلي",
@@ -405,10 +506,12 @@ export function exportAttendanceToExcelCsv(params: {
       row.runningBalance >= 0
         ? `ليه ${formatMoney(row.runningBalance)}`
         : `عليه ${formatMoney(Math.abs(row.runningBalance))}`;
+    const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
 
     lines.push(
       [
         row.record.date,
+        dateStatus,
         row.record.checkIn24 ?? "-",
         row.record.checkOut24 ?? "-",
         formatMinutesAsHoursText(row.workedMinutes),
@@ -428,6 +531,7 @@ export function exportAttendanceToExcelCsv(params: {
   lines.push(
     [
       "الإجمالي",
+      "",
       "",
       "",
       formatMinutesAsHoursText(summary.totalWorkedMinutes),
