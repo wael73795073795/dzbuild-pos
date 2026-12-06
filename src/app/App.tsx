@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { OnScreenKeyboard } from "@/components/osk/OnScreenKeyboard";
 import { Splash } from "@/components/splash";
 import { LoginScreen } from "@/features/auth/LoginScreen";
+import { AddonsWatcher } from "@/lib/ipc/addons";
 import { i18n, loadBackOffice } from "@/lib/i18n";
 import { useAppReady, useStartupError } from "@/lib/ipc/app";
 import { useSession } from "@/lib/ipc/auth";
@@ -46,6 +47,7 @@ export function App() {
         <Suspense fallback={<Splash />}>
           <Root />
         </Suspense>
+        <AddonsWatcher />
         <StartupNotices />
         <HostCloseGuard />
         <ClosingOverlay />
