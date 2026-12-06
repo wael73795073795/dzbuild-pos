@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, Clock, UserCheck } from "lucide-react";
+import { CalendarCheck, ChevronDown, Clock, ShieldAlert, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStaff } from "@/lib/ipc/staff";
 import {
   decimalAndMeridiemTo24h,
+  formatReadableDateArabic,
+  inspectAttendanceDate,
   type Meridiem,
   todayDateString,
   upsertAttendanceRecord,
@@ -11,6 +13,12 @@ import {
 import { parseAmount } from "@/lib/numeric";
 import { cn } from "@/lib/utils";
 
+/**
+ * Quick POS attendance/advance/deduction dropdown:
+ * Stays accessible on SaleScreen without permission gating so cashiers can
+ * record daily attendance smoothly, while enforcing date verification/confirmation
+ * against wrong or unconfirmed dates.
+ */
 export function CashierAttendanceDropdown({
   onSaved,
 }: {
@@ -23,6 +31,8 @@ export function CashierAttendanceDropdown({
   const employees = useMemo(() => staff.data ?? [], [staff.data]);
   const [selectedUserId, setSelectedUserId] = useState<string>("");
 
+  const [entryDate, setEntryDate] = useState<string>(() => todayDateString());
+  const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
   const [checkInDec, setCheckInDec] = useState("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
   const [checkOutDec, setCheckOutDec] = useState("");
@@ -30,6 +40,12 @@ export function CashierAttendanceDropdown({
   const [advanceText, setAdvanceText] = useState("");
   const [deductionText, setDeductionText] = useState("");
   const [lastConvertedInfo, setLastConvertedInfo] = useState<string | null>(null);
+
+  const systemToday = todayDateString();
+  const dateCheck = useMemo(
+    () => inspectAttendanceDate(entryDate, dateConfirmed),
+    [entryDate, dateConfirmed],
+  );
 
   useEffect(() => {
     if (!selectedUserId && employees.length > 0) {
@@ -39,6 +55,10 @@ export function CashierAttendanceDropdown({
 
   useEffect(() => {
     if (!open) return;
+    const currentNow = todayDateString();
+    setEntryDate(currentNow);
+    setDateConfirmed(true);
+
     const onPointerDown = (e: globalThis.PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -55,6 +75,23 @@ export function CashierAttendanceDropdown({
     };
   }, [open]);
 
+  const handleDateChange = (nextDate: string) => {
+    setEntryDate(nextDate);
+    setDateConfirmed(nextDate === todayDateString());
+  };
+
+  const ensureDateIsVerified = (): boolean => {
+    if (!dateCheck.validFormat) {
+      toast.error(dateCheck.warningMessage ?? "التاريخ غير صحيح");
+      return false;
+    }
+    if (!dateCheck.isTrusted) {
+      toast.error("يجب تأكيد صحة التاريخ أولاً قبل الاعتماد أو الحفظ");
+      return false;
+    }
+    return true;
+  };
+
   const activeEmployee = employees.find((e) => e.userId === selectedUserId) ?? employees[0];
 
   const commitField = (
@@ -64,8 +101,7 @@ export function CashierAttendanceDropdown({
       toast.error("اختر موظفاً أولاً");
       return false;
     }
-
-    const dateStr = todayDateString();
+    if (!ensureDateIsVerified()) return false;
 
     if (field === "checkIn") {
       if (!checkInDec.trim()) return false;
@@ -76,10 +112,11 @@ export function CashierAttendanceDropdown({
       }
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
-        date: dateStr,
+        date: entryDate,
+        dateConfirmed: true,
         checkIn24: t24,
       });
-      setLastConvertedInfo(`حضور ${activeEmployee.displayName}: ${t24}`);
+      setLastConvertedInfo(`حضور ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل حضور ${activeEmployee.displayName} (${t24})`);
       onSaved?.();
       return true;
@@ -94,10 +131,11 @@ export function CashierAttendanceDropdown({
       }
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
-        date: dateStr,
+        date: entryDate,
+        dateConfirmed: true,
         checkOut24: t24,
       });
-      setLastConvertedInfo(`انصراف ${activeEmployee.displayName}: ${t24}`);
+      setLastConvertedInfo(`انصراف ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل انصراف ${activeEmployee.displayName} (${t24})`);
       onSaved?.();
       return true;
@@ -112,10 +150,11 @@ export function CashierAttendanceDropdown({
       }
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
-        date: dateStr,
+        date: entryDate,
+        dateConfirmed: true,
         advanceAmount: amt,
       });
-      setLastConvertedInfo(`سلفة ${activeEmployee.displayName}: ${advanceText}`);
+      setLastConvertedInfo(`سلفة ${activeEmployee.displayName} بتاريخ ${entryDate}: ${advanceText}`);
       toast.success(`تم تسجيل السلفة لـ ${activeEmployee.displayName}`);
       onSaved?.();
       return true;
@@ -129,10 +168,11 @@ export function CashierAttendanceDropdown({
     }
     upsertAttendanceRecord({
       userId: activeEmployee.userId,
-      date: dateStr,
+      date: entryDate,
+      dateConfirmed: true,
       deductionAmount: ded,
     });
-    setLastConvertedInfo(`خصم ${activeEmployee.displayName}: ${deductionText}`);
+    setLastConvertedInfo(`خصم ${activeEmployee.displayName} بتاريخ ${entryDate}: ${deductionText}`);
     toast.success(`تم تسجيل الخصم على ${activeEmployee.displayName}`);
     onSaved?.();
     return true;
@@ -141,10 +181,12 @@ export function CashierAttendanceDropdown({
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!activeEmployee) return;
-    const dateStr = todayDateString();
+    if (!ensureDateIsVerified()) return;
+
     const patch: Parameters<typeof upsertAttendanceRecord>[0] = {
       userId: activeEmployee.userId,
-      date: dateStr,
+      date: entryDate,
+      dateConfirmed: true,
     };
 
     if (checkInDec.trim()) {
@@ -181,7 +223,7 @@ export function CashierAttendanceDropdown({
     }
 
     upsertAttendanceRecord(patch);
-    toast.success(`تم حفظ بيانات اليوم لـ ${activeEmployee.displayName}`);
+    toast.success(`تم حفظ بيانات يوم ${entryDate} لـ ${activeEmployee.displayName}`);
     onSaved?.();
   };
 
@@ -208,7 +250,7 @@ export function CashierAttendanceDropdown({
         <div
           role="dialog"
           aria-label="حضور وانصراف وسلف وخصومات"
-          className="absolute start-0 top-full z-50 mt-1 w-[340px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
+          className="absolute start-0 top-full z-50 mt-1 w-[360px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
         >
           <form onSubmit={handleFormSubmit} className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between border-b border-line pb-1.5">
@@ -216,30 +258,98 @@ export function CashierAttendanceDropdown({
                 <Clock aria-hidden className="size-3.5 text-brand" />
                 <span>تسجيل سريع (ادخال + Enter)</span>
               </span>
-              <span className="text-[11px] text-ink-2">24 ساعة تلقائي</span>
+              <span className="text-[11px] text-ink-2" dir="ltr">
+                اليوم: {systemToday}
+              </span>
             </div>
 
-            <label className="flex flex-col gap-1 font-semibold">
-              <span>الموظف</span>
-              <select
-                value={activeEmployee?.userId ?? ""}
-                onChange={(e) => {
-                  setSelectedUserId(e.target.value);
-                  setLastConvertedInfo(null);
-                }}
-                className="h-8 rounded-lg border border-line bg-surface-2 px-2 text-xs font-bold text-ink focus:border-brand focus:outline-none"
-              >
-                {employees.length === 0 ? (
-                  <option value="">لا يوجد موظفون</option>
-                ) : (
-                  employees.map((emp) => (
-                    <option key={emp.userId} value={emp.userId}>
-                      {emp.displayName}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-1 font-semibold">
+                <span>الموظف</span>
+                <select
+                  value={activeEmployee?.userId ?? ""}
+                  onChange={(e) => {
+                    setSelectedUserId(e.target.value);
+                    setLastConvertedInfo(null);
+                  }}
+                  className="h-8 rounded-lg border border-line bg-surface-2 px-2 text-xs font-bold text-ink focus:border-brand focus:outline-none"
+                >
+                  {employees.length === 0 ? (
+                    <option value="">لا يوجد موظفون</option>
+                  ) : (
+                    employees.map((emp) => (
+                      <option key={emp.userId} value={emp.userId}>
+                        {emp.displayName}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 font-semibold">
+                <span>تاريخ اليومية</span>
+                <input
+                  type="date"
+                  dir="ltr"
+                  value={entryDate}
+                  onChange={(e) => handleDateChange(e.target.value)}
+                  className={cn(
+                    "h-8 rounded-lg border bg-surface-2 px-2 text-xs font-bold text-ink focus:outline-none",
+                    !dateCheck.validFormat || dateCheck.isFuture
+                      ? "border-red-500"
+                      : !dateCheck.isToday
+                        ? "border-amber-400"
+                        : "border-line focus:border-brand",
+                  )}
+                />
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-line bg-surface-2/80 p-2 text-[11px]">
+              <div className="flex items-center justify-between gap-1 font-semibold">
+                <span className="inline-flex items-center gap-1 text-ink">
+                  <CalendarCheck aria-hidden className="size-3.5 text-emerald-600" />
+                  <span>{formatReadableDateArabic(entryDate)}</span>
+                </span>
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-bold",
+                    dateCheck.isTrusted
+                      ? "bg-emerald-500/15 text-emerald-600"
+                      : "bg-amber-500/20 text-amber-600",
+                  )}
+                >
+                  {dateCheck.isTrusted ? "تاريخ معتمد" : "يحتاج تأكيد"}
+                </span>
+              </div>
+
+              {dateCheck.warningMessage ? (
+                <div className="mt-1.5 flex items-start gap-1.5 text-amber-600">
+                  <ShieldAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                  <span>{dateCheck.warningMessage}</span>
+                </div>
+              ) : null}
+
+              {!dateCheck.isToday && dateCheck.validFormat ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-1.5 font-bold text-ink">
+                    <input
+                      type="checkbox"
+                      checked={dateConfirmed}
+                      onChange={(e) => setDateConfirmed(e.target.checked)}
+                    />
+                    <span>أؤكد أن التاريخ صحيح ومعتمد</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleDateChange(todayDateString())}
+                    className="rounded bg-surface px-1.5 py-0.5 font-bold text-brand hover:underline"
+                  >
+                    تصحيح لتاريخ اليوم
+                  </button>
+                </div>
+              ) : null}
+            </div>
 
             <div className="grid grid-cols-[1fr_auto] items-end gap-1.5">
               <label className="flex flex-col gap-1 font-semibold">
@@ -357,7 +467,13 @@ export function CashierAttendanceDropdown({
               </button>
               <button
                 type="submit"
-                className="h-7 rounded-lg bg-amber-400 px-3 font-bold text-slate-950 hover:bg-amber-300"
+                disabled={!dateCheck.isTrusted}
+                className={cn(
+                  "h-7 rounded-lg px-3 font-bold transition-colors",
+                  dateCheck.isTrusted
+                    ? "bg-amber-400 text-slate-950 hover:bg-amber-300"
+                    : "cursor-not-allowed bg-slate-500/30 text-ink-2",
+                )}
               >
                 حفظ الكل
               </button>
