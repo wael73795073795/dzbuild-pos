@@ -73,6 +73,7 @@ import { beep } from "@/lib/sounds";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { cn } from "@/lib/utils";
+import { CashierAttendanceDropdown } from "./CashierAttendanceDropdown";
 import { CartPanel } from "./CartPanel";
 import { toCart, useCart } from "./cart-store";
 import { CustomerStrip } from "./CustomerPicker";
@@ -1743,7 +1744,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     else void takePayment();
   }, [modules, preview.error, takePayment]);
 
-  // Delete (حذف الصنف) + Ctrl+6 (إلغاء عملية البيع) + Ctrl+7 (الوزن السريع) + Ctrl+8 (السعر السريع)
   useEffect(() => {
     if (dialog !== null || anySubModal || approval.pending || quickBusy || isVoiding || isCancelling) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2636,6 +2636,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
               </div>
             ) : null}
           </div>
+
+          <CashierAttendanceDropdown />
 
           {isFreeMode ? (
             <button
