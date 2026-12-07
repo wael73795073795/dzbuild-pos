@@ -20,12 +20,15 @@ import {
 } from "./nav";
 import { SessionFrame } from "./SessionFrame";
 
-// NFR-010: the till (`/pos`) is in the entry and paints at once; every back-office screen is its
-// own chunk, loaded when it is opened (`scripts/perf/bundle-size.mjs` checks both), with the
-// back office's texts in the UI language (finding 28: they are not in the till's chunk).
 function withTexts<T>(screen: Promise<T>): Promise<T> {
   return Promise.all([screen, loadBackOffice()]).then(([module]) => module);
 }
+const PluginsPage = lazy(() =>
+  withTexts(import("@/features/plugins/PluginsPage")).then((m) => ({ default: m.PluginsPage })),
+);
+const PluginsSettings = lazy(() =>
+  withTexts(import("@/features/settings/PluginsSettings")).then((m) => ({ default: m.PluginsSettings })),
+);
 const CashScreen = lazy(() =>
   withTexts(import("@/features/cash/CashScreen")).then((m) => ({ default: m.CashScreen })),
 );
@@ -89,13 +92,9 @@ const NetworkSettings = lazy(() =>
 const OrdersScreen = lazy(() =>
   withTexts(import("@/features/orders/OrdersScreen")).then((m) => ({ default: m.OrdersScreen })),
 );
-// A pack screen and its gate are chunks of their own, with the packs' texts (the back
-// office's chunk), never in the till's entry.
 const PackGate = lazy(() =>
   withTexts(import("@/features/packs/PackGate")).then((m) => ({ default: m.PackGate })),
 );
-// M8 restaurant: the floor and the table ticket are the till's pack screens, chunks of
-// their own loaded only in a restaurant
 const FloorScreen = lazy(() =>
   withTexts(import("@/features/restaurant/FloorScreen")).then((m) => ({ default: m.FloorScreen })),
 );
@@ -212,14 +211,11 @@ const StockScreen = lazy(() =>
 
 export function AppRoutes({ session }: { session: Session }) {
   const firstSection = allowedSections(session)[0]?.path ?? "about";
-  // The UI hides what a role cannot do; Rust re-checks every command anyway (spec §4.5).
   const guard = (permission: Permission, element: ReactElement) =>
     session.permissions.includes(permission) ? element : <Navigate to="/settings/about" replace />;
-  // Modules: any of the listed permissions opens the screen (Rust re-checks every command).
   const home = backOfficeHome(session);
   const allow = (anyOf: readonly Permission[], element: ReactElement) =>
     anyOf.some((p) => session.permissions.includes(p)) ? element : <Navigate to={home} replace />;
-  // A pack screen (M8): its rail entry's permissions, then its module (`PackGate`).
   const pack = (path: string, element: ReactElement) => {
     const item = PACK_ITEMS.find((candidate) => candidate.path === `/${path}`);
     return item?.modules ? (
@@ -231,10 +227,7 @@ export function AppRoutes({ session }: { session: Session }) {
   const routes = (
     <Routes>
       <Route element={<SessionFrame session={session} />}>
-        {/* the landing redirect renders no shell: a cashier goes straight to the till */}
         <Route index element={<Navigate to={landingRoute(session)} replace />} />
-        {/* UX-020: the till the shop's mode calls for (the floor of a restaurant); every till screen
-            sells only with a licence that allows writes */}
         <Route
           path="pos"
           element={allow(
@@ -276,6 +269,7 @@ export function AppRoutes({ session }: { session: Session }) {
           )}
         />
         <Route element={<AppShell session={session} />}>
+          <Route path="plugins" element={<PluginsPage />} />
           {MODULE_ITEMS.map((item) => (
             <Route
               key={item.path}
@@ -284,9 +278,7 @@ export function AppRoutes({ session }: { session: Session }) {
             />
           ))}
           <Route path="dashboard" element={allow(["reports.sales"], <DashboardPage />)} />
-          {/* each report kind checks its own permission; the catalogue offers the ones the role may run */}
           <Route path="reports" element={allow(REPORT_PERMISSIONS, <ReportsPage />)} />
-          {/* static before `:kind` (react-router ranks it first anyway): the G50, registers and archive */}
           <Route path="reports/fiscal" element={allow(["reports.tax"], <FiscalPage session={session} />)} />
           <Route path="reports/:kind" element={allow(REPORT_PERMISSIONS, <ReportView />)} />
           <Route
@@ -296,7 +288,6 @@ export function AppRoutes({ session }: { session: Session }) {
               <CashScreen session={session} />,
             )}
           />
-          {/* the DZBuild store's orders; the rail shows them while a store is linked */}
           <Route path="orders" element={allow(["sales.create"], <OrdersScreen session={session} />)} />
           <Route
             path="sales"
@@ -305,9 +296,7 @@ export function AppRoutes({ session }: { session: Session }) {
               <SalesHistory session={session} />,
             )}
           />
-          {/* the archive then lists the kinds each permission may see */}
           <Route path="documents" element={allow(ARCHIVE_PERMISSIONS, <DocumentsPage session={session} />)} />
-          {/* the kinds the user may make; a draft opens in its editor from its own address */}
           <Route
             path="documents/new/:kind"
             element={allow(DOCUMENT_PERMISSIONS, <NewDocumentRoute session={session} />)}
@@ -318,16 +307,13 @@ export function AppRoutes({ session }: { session: Session }) {
           />
           <Route path="products" element={allow(["products.view"], <ProductsScreen session={session} />)} />
           <Route path="products/promotions" element={allow(["products.view"], <PromotionsPage />)} />
-          {/* the templates and the reprint queue are `products.labels`, the scale items `products.view` */}
           <Route
             path="products/labels"
             element={allow(["products.labels", "products.view"], <LabelsPage />)}
           />
-          {/* a counter holding only `stock.count` reaches the counts */}
           <Route path="stock" element={allow(["stock.view", "stock.count"], <StockScreen />)} />
           <Route path="customers" element={allow(["customers.view"], <CustomersPage />)} />
           <Route path="customers/:id" element={allow(["customers.view"], <CustomerDetail />)} />
-          {/* the directory is also the supplier keeper's; the orders and documents are purchases */}
           <Route
             path="purchases"
             element={allow(["purchases.view", "suppliers.manage"], <PurchasesPage />)}
@@ -337,7 +323,6 @@ export function AppRoutes({ session }: { session: Session }) {
             path="purchases/suppliers/:id"
             element={allow(["purchases.view", "suppliers.manage"], <SupplierDetail />)}
           />
-          {/* each import checks its own permission; the page offers the ones the role may run */}
           <Route
             path="imports/:entity"
             element={allow(
@@ -345,11 +330,6 @@ export function AppRoutes({ session }: { session: Session }) {
               <ImportPage session={session} />,
             )}
           />
-          {/* M8 vertical packs: each screen behind its rail entry's permissions and its module
-              (`pack`: PACK_ITEMS, then PackGate). `/customer-orders` (`/orders` is the DZBuild
-              store's); the jewellery screen admits `products.view`, `sales.create` or
-              `customers.manage` (its register tab needs `customers.manage`); the staff files and
-              advances are `settings.users`'s, the shifts `reports.cash`'s. */}
           <Route path="restaurant/*" element={pack("restaurant", <RestaurantAdmin session={session} />)} />
           <Route path="services/*" element={pack("services", <ServicesScreen />)} />
           <Route path="instalments/*" element={pack("instalments", <InstalmentsScreen />)} />
@@ -359,7 +339,6 @@ export function AppRoutes({ session }: { session: Session }) {
           <Route path="jewellery/*" element={pack("jewellery", <JewelleryScreen session={session} />)} />
           <Route path="staff/*" element={pack("staff", <StaffScreen session={session} />)} />
           <Route path="zakat/*" element={pack("zakat", <ZakatScreen />)} />
-          {/* every signed-in user: F1 opens the page of the screen (help:<topic>) */}
           <Route path="help" element={<HelpCentre />} />
           <Route path="help/:topic" element={<HelpRoute />} />
           <Route path="settings" element={<SettingsLayout session={session} />}>
@@ -384,6 +363,7 @@ export function AppRoutes({ session }: { session: Session }) {
               path="dzbuild"
               element={guard("settings.dzbuild", <DzbuildSettings session={session} />)}
             />
+            <Route path="plugins" element={<PluginsSettings />} />
             <Route path="updates" element={guard("settings.data", <UpdatesSettings session={session} />)} />
             <Route
               path="diagnostics"
@@ -400,6 +380,5 @@ export function AppRoutes({ session }: { session: Session }) {
       </Route>
     </Routes>
   );
-  // the till's parts its pack screens use (`features/pos/till-kit.ts`)
   return <TillKitContext.Provider value={tillKit}>{routes}</TillKitContext.Provider>;
 }
