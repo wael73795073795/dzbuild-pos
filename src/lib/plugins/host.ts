@@ -111,7 +111,7 @@ export function ensurePluginsFolderAndInitialSample(): {
 
       writeStoredFolderFiles(files);
       return {
-        folderPath: res.folderPath || baseInfo.activeFolderPath,
+        folderPath: res.folderPath || baseInfo.activePluginsFolderPath,
         usingFallback: Boolean(res.usingFallback),
         files,
       };
@@ -132,14 +132,14 @@ export function ensurePluginsFolderAndInitialSample(): {
   }
 
   return {
-    folderPath: baseInfo.activeFolderPath,
+    folderPath: baseInfo.activePluginsFolderPath,
     usingFallback: baseInfo.usingFallbackFolder,
     files,
   };
 }
 
 export function detectPluginsFolderInfo(): {
-  activeFolderPath: string;
+  activePluginsFolderPath: string;
   usingFallbackFolder: boolean;
   note: string;
 } {
@@ -148,14 +148,14 @@ export function detectPluginsFolderInfo(): {
 
   if (canWrite) {
     return {
-      activeFolderPath: PRIMARY_PLUGINS_DIR,
+      activePluginsFolderPath: PRIMARY_PLUGINS_DIR,
       usingFallbackFolder: false,
       note: `يتم القراءة مباشرة من مجلد الإضافات بجوار البرنامج: ${PRIMARY_PLUGINS_DIR}`,
     };
   }
 
   return {
-    activeFolderPath: PRIMARY_PLUGINS_DIR,
+    activePluginsFolderPath: PRIMARY_PLUGINS_DIR,
     usingFallbackFolder: true,
     note: `المسار بجوار البرنامج هو ${PRIMARY_PLUGINS_DIR} (وفي حال قيود صلاحيات Program Files يُستخدم المسار القابل للكتابة: ${FALLBACK_PLUGINS_DIR}).`,
   };
@@ -420,7 +420,7 @@ export function createPluginHostContext(params: {
     lang: params.lang,
     programPathHint: `${PRIMARY_PROGRAM_DIR}\\dzbuild-pos.exe`,
     pluginsFolderName: PLUGINS_FOLDER_NAME,
-    activeFolderPath: folderInfo.activeFolderPath,
+    activePluginsFolderPath: folderInfo.activePluginsFolderPath,
     usingFallbackFolder: folderInfo.usingFallbackFolder,
     notify: params.notify,
     refreshPlugins: () => {
