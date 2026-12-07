@@ -21,11 +21,13 @@ import {
   decimalAndMeridiemTo24h,
   deleteAttendanceRecord,
   exportAttendanceToExcelCsv,
+  formatExactDecimal,
   formatMinutesAsHoursText,
   formatReadableDateArabic,
   getEmployeeDailyHours,
   inspectAttendanceDate,
   readAllAttendanceRecords,
+  roundToTwoDecimals,
   setEmployeeDailyHours,
   time24hToDecimalAndMeridiem,
   todayDateString,
@@ -568,7 +570,7 @@ function AttendanceSheetCard({
     exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
       summary,
-      formatMoney: (val) => formatDZD(val, lang),
+      formatMoney: (val) => formatExactDecimal(val),
     });
     toast.success("تم تصدير كشف اليومية إلى ملف Excel (CSV)");
   };
@@ -601,34 +603,45 @@ function AttendanceSheetCard({
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-control border border-line bg-surface-2 p-3">
-          <div className="text-xs text-ink-2">أيام الشهر ({rates.monthKey})</div>
-          <div className="mt-1 text-lg font-bold">{rates.daysInMonth} يوم</div>
+          <div className="text-xs text-ink-2">
+            أيام الشهر ({rates.monthKey}): {rates.daysInMonth} يوم
+          </div>
+          <div className="mt-1 text-lg font-bold tabular-nums">
+            <bdi dir="ltr">{formatExactDecimal(rates.effectiveMonthlySalary)}</bdi>
+          </div>
+          <div className="mt-0.5 text-xs text-ink-2">
+            {rates.daysDeltaFrom30 > 0
+              ? `+${rates.daysDeltaFrom30} يوم زيادة عن 30`
+              : rates.daysDeltaFrom30 < 0
+                ? `${rates.daysInMonth} يوم × أجر اليوم (أساس 30)`
+                : "شهر قياسي (30 يوم)"}
+          </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
           <div className="text-xs text-ink-2">الساعات اليومية المتفق عليها</div>
           <div className="mt-1 text-lg font-bold">{rates.expectedDailyHours} ساعة</div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
-          <div className="text-xs text-ink-2">أجر اليوم</div>
-          <div className="mt-1 text-lg font-bold">
-            <Amount value={Math.round(rates.dailyRate)} />
+          <div className="text-xs text-ink-2">أجر اليوم (المرتب ÷ 30)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums">
+            <bdi dir="ltr">{formatExactDecimal(rates.dailyRate)}</bdi>
           </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
-          <div className="text-xs text-ink-2">سعر الساعة</div>
-          <div className="mt-1 text-lg font-bold">
-            <Amount value={Math.round(rates.hourlyRate)} />
+          <div className="text-xs text-ink-2">سعر الساعة (بالكسور الدقيقة)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums">
+            <bdi dir="ltr">{formatExactDecimal(rates.hourlyRate)}</bdi>
           </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
           <div className="text-xs text-ink-2">الرصيد التراكمي للشهر</div>
           <div
-            className={`mt-1 text-lg font-bold ${
+            className={`mt-1 text-lg font-bold tabular-nums ${
               summary.finalBalance >= 0 ? "text-emerald-600" : "text-danger"
             }`}
           >
             {summary.finalBalance >= 0 ? "ليه: " : "عليه: "}
-            <Amount value={Math.abs(summary.finalBalance)} />
+            <bdi dir="ltr">{formatExactDecimal(Math.abs(summary.finalBalance))}</bdi>
           </div>
         </div>
       </div>
@@ -847,22 +860,22 @@ function AttendanceSheetCard({
                     >
                       <bdi dir="ltr">{formatMinutesAsHoursText(row.diffMinutes)}</bdi>
                     </td>
-                    <td className="px-2 text-end font-semibold">
-                      <Amount value={row.dayEarned} />
+                    <td className="px-2 text-end font-semibold tabular-nums">
+                      <bdi dir="ltr">{formatExactDecimal(row.dayEarned)}</bdi>
                     </td>
-                    <td className="px-2 text-end">
-                      <Amount value={row.record.advanceAmount} />
+                    <td className="px-2 text-end tabular-nums">
+                      <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.advanceAmount))}</bdi>
                     </td>
-                    <td className="px-2 text-end">
-                      <Amount value={row.record.deductionAmount} />
+                    <td className="px-2 text-end tabular-nums">
+                      <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.deductionAmount))}</bdi>
                     </td>
                     <td
-                      className={`px-2 text-end font-bold ${
+                      className={`px-2 text-end font-bold tabular-nums ${
                         isOwedToEmp ? "text-emerald-600" : "text-danger"
                       }`}
                     >
                       <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
-                      <Amount value={Math.abs(row.runningBalance)} />
+                      <bdi dir="ltr">{formatExactDecimal(Math.abs(row.runningBalance))}</bdi>
                     </td>
                     <td
                       className="px-2 text-end"
@@ -899,23 +912,23 @@ function AttendanceSheetCard({
                     )}
                   </bdi>
                 </td>
-                <td className="px-2 text-end">
-                  <Amount value={summary.totalEarned} />
+                <td className="px-2 text-end tabular-nums">
+                  <bdi dir="ltr">{formatExactDecimal(summary.totalEarned)}</bdi>
                 </td>
-                <td className="px-2 text-end">
-                  <Amount value={summary.totalAdvances} />
+                <td className="px-2 text-end tabular-nums">
+                  <bdi dir="ltr">{formatExactDecimal(summary.totalAdvances)}</bdi>
                 </td>
-                <td className="px-2 text-end">
-                  <Amount value={summary.totalDeductions} />
+                <td className="px-2 text-end tabular-nums">
+                  <bdi dir="ltr">{formatExactDecimal(summary.totalDeductions)}</bdi>
                 </td>
                 <td
                   colSpan={2}
-                  className={`px-2 text-end ${
+                  className={`px-2 text-end tabular-nums ${
                     summary.finalBalance >= 0 ? "text-emerald-600" : "text-danger"
                   }`}
                 >
                   <span>{summary.finalBalance >= 0 ? "صافي ليه: " : "صافي عليه: "}</span>
-                  <Amount value={Math.abs(summary.finalBalance)} />
+                  <bdi dir="ltr">{formatExactDecimal(Math.abs(summary.finalBalance))}</bdi>
                 </td>
               </tr>
             </tfoot>
