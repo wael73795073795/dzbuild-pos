@@ -12,6 +12,7 @@ import {
   MonitorCog,
   Network,
   Printer,
+  Puzzle,
   Receipt,
   Scale,
   ShieldCheck,
@@ -26,13 +27,13 @@ import type { Permission, Session } from "@/lib/ipc/types";
 export interface SettingsSection {
   path: string;
   labelKey: string;
+  labelArabic?: string;
   icon: LucideIcon;
   permission: Permission | null;
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { path: "shop", labelKey: "settings:sections.shop", icon: Store, permission: "settings.company" },
-  // The activity template, the vertical packs' modules and the till screen (M8).
   {
     path: "activity",
     labelKey: "settings:sections.activity",
@@ -51,7 +52,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     icon: SlidersHorizontal,
     permission: "settings.company",
   },
-  // M8 (Task 30): the custom payment types and the BaridPay QR; the till's keys (UX-017)
   {
     path: "payments",
     labelKey: "config:sections.payments",
@@ -66,7 +66,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     permission: "settings.company",
   },
   { path: "users", labelKey: "settings:sections.users", icon: Users, permission: "settings.users" },
-  // M8 (Task 30): the DPO and the processing register (PDP-005)
   {
     path: "privacy",
     labelKey: "config:sections.privacy",
@@ -80,7 +79,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     permission: "settings.hardware",
   },
   { path: "network", labelKey: "settings:sections.network", icon: Network, permission: "settings.data" },
-  // This PC's screen: light mode, text size, on-screen keyboard.
   {
     path: "display",
     labelKey: "settings:sections.display",
@@ -94,6 +92,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     permission: "settings.data",
   },
   { path: "dzbuild", labelKey: "settings:sections.dzbuild", icon: Globe, permission: "settings.dzbuild" },
+  {
+    path: "plugins",
+    labelKey: "settings:sections.plugins",
+    labelArabic: "الإضافات",
+    icon: Puzzle,
+    permission: null,
+  },
   { path: "updates", labelKey: "settings:sections.updates", icon: Download, permission: "settings.data" },
   {
     path: "diagnostics",
@@ -102,7 +107,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     permission: "settings.data",
   },
   { path: "data", labelKey: "settings:sections.data", icon: FolderInput, permission: "settings.data" },
-  // M8 (Task 30): the signed regulatory packs (PLT-024)
   {
     path: "regulatory",
     labelKey: "config:sections.regulatory",
@@ -110,7 +114,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     permission: "settings.company",
   },
   { path: "audit", labelKey: "settings:sections.audit", icon: ShieldCheck, permission: "audit.view" },
-  // M9: this PC's licence (every signed-in user sees it; the owner removes it).
   { path: "about", labelKey: "settings:sections.about", icon: Info, permission: null },
 ];
 
