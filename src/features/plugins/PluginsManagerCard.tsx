@@ -120,7 +120,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
             <FolderOpen aria-hidden className="size-4 text-brand" />
             <span>مجلد الإضافات:</span>
             <bdi dir="ltr" className="rounded bg-surface px-2 py-0.5 font-mono text-ink">
-              {host.activeFolderPath}
+              {host.activePluginsFolderPath}
             </bdi>
           </div>
           <p className="mt-1.5 text-ink-2">
@@ -140,7 +140,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
         <Card className="text-center">
           <p className="text-sm font-bold text-ink">لا توجد إضافات حالياً داخل مجلد الإضافات</p>
           <p className="mt-1 text-xs text-ink-2">
-            ضع ملف إضافة جديدة داخل مجلد <bdi dir="ltr">{host.activeFolderPath}</bdi> ثم اضغط «تحديث الإضافات» لالتقاطها تلقائياً.
+            ضع ملف إضافة جديدة داخل مجلد <bdi dir="ltr">{host.activePluginsFolderPath}</bdi> ثم اضغط «تحديث الإضافات» لالتقاطها تلقائياً.
           </p>
         </Card>
       ) : (
