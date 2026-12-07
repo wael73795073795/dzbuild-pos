@@ -1,7 +1,9 @@
+import { Puzzle } from "lucide-react";
 import { Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { visibleItems } from "@/app/nav";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { LanguageToggle } from "@/components/language-toggle";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -91,8 +93,12 @@ const FALLBACK_PALETTE: CardPalette = CARD_PALETTES[0] ?? {
   cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))",
 };
 
-/** Esc: everything the F-keys do not cover (SAL-018, SAL-041, PRC-005, UX-004 document language,
- * SAL-046 a quote loaded at the till). */
+const PLUGINS_CARD_PALETTE: CardPalette = {
+  iconBg: "rgba(45, 212, 191, 0.22)",
+  iconColor: "#2dd4bf",
+  cardStyle: "linear-gradient(135deg, rgba(20, 184, 166, 0.18), rgba(20, 184, 166, 0.05))",
+};
+
 export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -125,14 +131,13 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   };
 
   const item = "justify-start";
-  // M8 packs on (the till's pack state): an instalment contract from the cart (TMP-001), the cart
-  // put on order (ORD-002/003), a gift voucher (LOY-001), a top-up, the department keys, the van
   const on = (module: (typeof ctx.modules)[number]) => ctx.modules.includes(module);
   const activeModules = packStateModules && packStateModules.length > 0 ? packStateModules : ctx.modules;
   const railShortcuts = visibleItems(ctx.session, activeModules, cloudStatus?.linked === true).filter(
     (entry) => entry.path !== "/pos",
   );
   const unseenOrders = cloudStatus?.unseenOrders ?? 0;
+  const pluginsLabel = "الإضافات";
 
   return (
     <div
@@ -142,7 +147,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       style={{ direction: "ltr" }}
       className="fixed inset-0 z-50 flex h-dvh w-screen overflow-hidden bg-bg/95 text-ink backdrop-blur-sm"
     >
-      {/* Physical Left side: enlarged colored control/management icons */}
       <section
         dir={lang === "ar" ? "rtl" : "ltr"}
         aria-label={t("nav:mainMenu")}
@@ -154,6 +158,8 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
             ✕
           </Button>
         </div>
+
+        <PluginSlot slot="pos.entry.top" />
 
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {railShortcuts.map((entry, idx) => {
@@ -196,16 +202,42 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
               </button>
             );
           })}
+
+          <PluginSlot slot="pos.menu.cards" />
+
+          <button
+            type="button"
+            onClick={() => go("/plugins")}
+            title={pluginsLabel}
+            style={{
+              backgroundImage: PLUGINS_CARD_PALETTE.cardStyle,
+              borderColor: `${PLUGINS_CARD_PALETTE.iconColor}55`,
+            }}
+            className="group relative flex min-h-32 flex-col items-center justify-center gap-3 rounded-control border bg-surface p-4 text-center shadow-sm transition-transform hover:scale-[1.03]"
+          >
+            <span
+              style={{
+                backgroundColor: PLUGINS_CARD_PALETTE.iconBg,
+                color: PLUGINS_CARD_PALETTE.iconColor,
+              }}
+              className="flex size-14 items-center justify-center rounded-2xl transition-transform group-hover:scale-110"
+            >
+              <Puzzle
+                aria-hidden
+                style={{ color: PLUGINS_CARD_PALETTE.iconColor }}
+                className="size-8"
+              />
+            </span>
+            <span className="text-sm font-bold leading-snug text-ink">{pluginsLabel}</span>
+          </button>
         </div>
       </section>
 
-      {/* Clear separator between the left control icons area and the right menu options column */}
       <div
         aria-hidden="true"
         className="w-1 shrink-0 bg-gradient-to-b from-brand/50 via-line to-brand/50"
       />
 
-      {/* Physical Right side: POS menu options */}
       <aside
         dir={lang === "ar" ? "rtl" : "ltr"}
         className="flex w-96 max-w-[42vw] shrink-0 flex-col overflow-y-auto bg-surface p-5 shadow-2xl"
@@ -245,7 +277,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
               {t("pos:menu.order")}
             </Button>
           ) : null}
-          {/* M8 (LOY-001): the gift voucher, on the till's key map's `gift_voucher` key (Ctrl+3) */}
           {on("gift_vouchers") && can("sales.create") ? (
             <Button
               className={item}
@@ -256,7 +287,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
               {t("pos:menu.giftVoucher")}
             </Button>
           ) : null}
-          {/* M8: the packs' till actions (VRT-002 top-up, VRT-001 department keys, VRT-101 van) */}
           {on("flexy") ? (
             <Button
               className={item}
