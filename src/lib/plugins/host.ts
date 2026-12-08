@@ -1,13 +1,11 @@
-import {
-  DEFAULT_STORE_LOGO_SETTINGS,
-  STORE_LOGO_PLUGIN_FILE_NAME,
-  storeLogoPlugin,
-} from "./store-logo-plugin";
 import type {
+  ExternalPluginManifest,
+  ImportedAddonFile,
   PluginDefinition,
   PluginHostContextValue,
   PluginRefreshResult,
   PluginRuntimeState,
+  PluginSlotId,
   RegisteredPlugin,
 } from "./types";
 
@@ -18,29 +16,30 @@ export const FALLBACK_PLUGINS_DIR = "%LOCALAPPDATA%\\DZBuild POS\\plugins";
 
 const RUNTIME_STATE_KEY = "dzbuild_plugins_runtime_state_v1";
 const FOLDER_FILES_KEY = "dzbuild_plugins_folder_files_v1";
-const SEEDED_INITIAL_SAMPLE_KEY = "dzbuild_plugins_initial_sample_seeded_v1";
 const EXTERNAL_MANIFESTS_KEY = "dzbuild_external_plugins_registry_v1";
-
-interface ExternalPluginFileDescriptor {
-  fileName: string;
-  pluginId: string;
-  manifest?: Partial<PluginDefinition>;
-}
 
 interface DzbuildDesktopFsBridge {
   canWriteProgramDir?: boolean;
   ensurePluginsFolder?: () => { folderPath: string; usingFallback: boolean; files?: string[] };
   listPluginFiles?: () => string[];
-  writePluginFile?: (fileName: string, content: string) => boolean;
+  readPluginFile?: (fileName: string) => string | Uint8Array | null;
+  writePluginFile?: (fileName: string, content: string | Uint8Array) => boolean;
   deletePluginFile?: (fileName: string) => boolean;
 }
 
 declare global {
   interface Window {
-    __DZBUILD_PLUGINS__?: PluginDefinition[];
-    __DZBUILD_REGISTER_PLUGIN__?: (plugin: PluginDefinition) => void;
+    __DZBUILD_PLUGINS__?: Array<Partial<PluginDefinition> & ExternalPluginManifest & { fileName?: string }>;
+    __DZBUILD_REGISTER_PLUGIN__?: (plugin: Partial<PluginDefinition> & ExternalPluginManifest) => void;
     dzbuildFs?: DzbuildDesktopFsBridge;
   }
+}
+
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__)
+  );
 }
 
 function getDesktopFs(): DzbuildDesktopFsBridge | undefined {
@@ -67,75 +66,25 @@ function writeStoredFolderFiles(files: string[]): void {
   }
 }
 
-export function ensurePluginsFolderAndInitialSample(): {
-  folderPath: string;
-  usingFallback: boolean;
-  files: string[];
-} {
-  const fsBridge = getDesktopFs();
-  const baseInfo = detectPluginsFolderInfo();
-
-  if (fsBridge?.ensurePluginsFolder) {
-    try {
-      const res = fsBridge.ensurePluginsFolder();
-      const seededBefore = window.localStorage.getItem(SEEDED_INITIAL_SAMPLE_KEY) === "1";
-      let files = Array.isArray(res.files)
-        ? res.files
-        : fsBridge.listPluginFiles
-          ? fsBridge.listPluginFiles()
-          : [];
-
-      if (!seededBefore) {
-        window.localStorage.setItem(SEEDED_INITIAL_SAMPLE_KEY, "1");
-        if (!files.includes(STORE_LOGO_PLUGIN_FILE_NAME) && fsBridge.writePluginFile) {
-          const sampleManifest = JSON.stringify(
-            {
-              id: storeLogoPlugin.id,
-              name: storeLogoPlugin.name,
-              version: storeLogoPlugin.version,
-              author: storeLogoPlugin.author,
-              description: storeLogoPlugin.description,
-              defaultEnabled: false,
-              slots: storeLogoPlugin.slots,
-              defaultSettings: storeLogoPlugin.defaultSettings,
-            },
-            null,
-            2,
-          );
-          fsBridge.writePluginFile(STORE_LOGO_PLUGIN_FILE_NAME, sampleManifest);
-          files = fsBridge.listPluginFiles
-            ? fsBridge.listPluginFiles()
-            : [...files, STORE_LOGO_PLUGIN_FILE_NAME];
-        }
-      }
-
-      writeStoredFolderFiles(files);
-      return {
-        folderPath: res.folderPath || baseInfo.activePluginsFolderPath,
-        usingFallback: Boolean(res.usingFallback),
-        files,
-      };
-    } catch {
-      // fall through to browser/local state simulation
-    }
+function readSavedExternalRegistry(): Array<Record<string, unknown>> {
+  try {
+    const raw = window.localStorage.getItem(EXTERNAL_MANIFESTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      : [];
+  } catch {
+    return [];
   }
+}
 
-  let files = readStoredFolderFiles();
-  const seededBefore = window.localStorage.getItem(SEEDED_INITIAL_SAMPLE_KEY) === "1";
-
-  if (!seededBefore) {
-    window.localStorage.setItem(SEEDED_INITIAL_SAMPLE_KEY, "1");
-    if (!files.includes(STORE_LOGO_PLUGIN_FILE_NAME)) {
-      files = [...files, STORE_LOGO_PLUGIN_FILE_NAME];
-      writeStoredFolderFiles(files);
-    }
+function writeSavedExternalRegistry(items: Array<Record<string, unknown>>): void {
+  try {
+    window.localStorage.setItem(EXTERNAL_MANIFESTS_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
   }
-
-  return {
-    folderPath: baseInfo.activePluginsFolderPath,
-    usingFallback: baseInfo.usingFallbackFolder,
-    files,
-  };
 }
 
 export function detectPluginsFolderInfo(): {
@@ -150,14 +99,49 @@ export function detectPluginsFolderInfo(): {
     return {
       activePluginsFolderPath: PRIMARY_PLUGINS_DIR,
       usingFallbackFolder: false,
-      note: `يتم القراءة مباشرة من مجلد الإضافات بجوار البرنامج: ${PRIMARY_PLUGINS_DIR}`,
+      note: `يتم القراءة مباشرة من مجلد الإضافات الخارجي: ${PRIMARY_PLUGINS_DIR}`,
     };
   }
 
   return {
     activePluginsFolderPath: PRIMARY_PLUGINS_DIR,
     usingFallbackFolder: true,
-    note: `المسار بجوار البرنامج هو ${PRIMARY_PLUGINS_DIR} (وفي حال قيود صلاحيات Program Files يُستخدم المسار القابل للكتابة: ${FALLBACK_PLUGINS_DIR}).`,
+    note: `المسار الأساسي للإضافات الخارجية هو ${PRIMARY_PLUGINS_DIR} مع دعم المسار القابل للكتابة (${FALLBACK_PLUGINS_DIR}) عند الحاجة.`,
+  };
+}
+
+export function ensurePluginsFolderAndInitialSample(): {
+  folderPath: string;
+  usingFallback: boolean;
+  files: string[];
+} {
+  const fsBridge = getDesktopFs();
+  const baseInfo = detectPluginsFolderInfo();
+
+  if (fsBridge?.ensurePluginsFolder) {
+    try {
+      const res = fsBridge.ensurePluginsFolder();
+      const files = Array.isArray(res.files)
+        ? res.files
+        : fsBridge.listPluginFiles
+          ? fsBridge.listPluginFiles()
+          : [];
+      writeStoredFolderFiles(files);
+      return {
+        folderPath: res.folderPath || baseInfo.activePluginsFolderPath,
+        usingFallback: Boolean(res.usingFallback),
+        files,
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  const files = readStoredFolderFiles();
+  return {
+    folderPath: baseInfo.activePluginsFolderPath,
+    usingFallback: baseInfo.usingFallbackFolder,
+    files,
   };
 }
 
@@ -201,63 +185,241 @@ function removePluginRuntimeState(pluginId: string): void {
   }
 }
 
-function readExternalDefinitions(): ExternalPluginFileDescriptor[] {
-  const results: ExternalPluginFileDescriptor[] = [];
-  const seenIds = new Set<string>();
+function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
+  const valid: PluginSlotId[] = [
+    "pos.menu.cards",
+    "pos.entry.top",
+    "settings.sections",
+    "login.banner",
+    "login.logo",
+  ];
+  if (!Array.isArray(rawSlots)) return ["login.banner", "pos.entry.top"];
+  const filtered = rawSlots.filter((s): s is PluginSlotId =>
+    typeof s === "string" && (valid as string[]).includes(s),
+  );
+  return filtered.length > 0 ? filtered : ["login.banner", "pos.entry.top"];
+}
 
-  const pushSafe = (item: unknown, defaultFileName?: string) => {
-    if (!item || typeof item !== "object") return;
-    const def = item as Partial<PluginDefinition> & { fileName?: string };
-    if (typeof def.id !== "string" || !def.id.trim()) return;
-    if (typeof def.name !== "string" || !def.name.trim()) return;
-    const cleanId = def.id.trim();
-    if (seenIds.has(cleanId)) return;
-    seenIds.add(cleanId);
+/**
+ * Parses any external plugin source text or object (JSON manifest, JS/TS/TSX declaration block,
+ * or metadata comments inside a .tsx/.ts/.js/.json file) into a normalized PluginDefinition.
+ */
+export function parseExternalPluginPayload(
+  rawContent: string,
+  fileName: string,
+  extraAssets?: Record<string, string>,
+): PluginDefinition | null {
+  const cleanFile = fileName.trim();
+  const baseName = cleanFile.replace(/(\.plugin)?\.(json|tsx|ts|jsx|js|mjs|css|html)$/i, "") || "external-addon";
 
-    const normalized: PluginDefinition = {
-      id: cleanId,
-      name: def.name.trim(),
-      version: typeof def.version === "string" && def.version.trim() ? def.version.trim() : "1.0.0",
-      author: typeof def.author === "string" ? def.author : undefined,
-      description:
-        typeof def.description === "string" && def.description.trim()
-          ? def.description.trim()
-          : "إضافة خارجية مسجلة في مجلد الإضافات.",
-      defaultEnabled: false,
-      requiredPermission: def.requiredPermission,
-      slots: Array.isArray(def.slots) && def.slots.length > 0 ? def.slots : ["pos.entry.top"],
-      defaultSettings:
-        def.defaultSettings && typeof def.defaultSettings === "object"
-          ? def.defaultSettings
-          : {},
-      SettingsComponent: def.SettingsComponent,
-      slotRenderers: def.slotRenderers,
-    };
-
-    results.push({
-      fileName:
-        typeof def.fileName === "string" && def.fileName.trim()
-          ? def.fileName.trim()
-          : defaultFileName || `${cleanId}.plugin.json`,
-      pluginId: cleanId,
-      manifest: normalized,
-    });
-  };
-
-  if (Array.isArray(window.__DZBUILD_PLUGINS__)) {
-    for (const p of window.__DZBUILD_PLUGINS__) pushSafe(p);
-  }
-
+  // 1) Try JSON first
   try {
-    const raw = window.localStorage.getItem(EXTERNAL_MANIFESTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        for (const p of parsed) pushSafe(p);
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object") {
+      const id =
+        typeof parsed.id === "string" && parsed.id.trim()
+          ? parsed.id.trim()
+          : `ext.${baseName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+      const name =
+        typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : baseName;
+      const version =
+        typeof parsed.version === "string" && parsed.version.trim() ? parsed.version.trim() : "1.0.0";
+      const description =
+        typeof parsed.description === "string" && parsed.description.trim()
+          ? parsed.description.trim()
+          : `إضافة خارجية مستوردة من الملف ${cleanFile}`;
+
+      const defaultSettings: Record<string, unknown> = {
+        ...(parsed.defaultSettings && typeof parsed.defaultSettings === "object"
+          ? (parsed.defaultSettings as Record<string, unknown>)
+          : {}),
+        ...(typeof parsed.customTitle === "string" ? { customTitle: parsed.customTitle } : {}),
+        ...(typeof parsed.bannerText === "string" ? { bannerText: parsed.bannerText } : {}),
+        ...(typeof parsed.bannerSubtext === "string" ? { bannerSubtext: parsed.bannerSubtext } : {}),
+        ...(typeof parsed.logoDataUrl === "string" ? { logoDataUrl: parsed.logoDataUrl } : {}),
+        ...(typeof parsed.fitMode === "string" ? { fitMode: parsed.fitMode } : {}),
+        ...(typeof parsed.widthPx === "number" ? { widthPx: parsed.widthPx } : {}),
+        ...(typeof parsed.heightPx === "number" ? { heightPx: parsed.heightPx } : {}),
+        ...(typeof parsed.scalePercent === "number" ? { scalePercent: parsed.scalePercent } : {}),
+        ...(typeof parsed.showTitleBesideLogo === "boolean"
+          ? { showTitleBesideLogo: parsed.showTitleBesideLogo }
+          : {}),
+      };
+
+      if (typeof parsed.logoFile === "string" && extraAssets?.[parsed.logoFile] && !defaultSettings.logoDataUrl) {
+        defaultSettings.logoDataUrl = extraAssets[parsed.logoFile];
       }
+
+      return {
+        id,
+        name,
+        version,
+        author: typeof parsed.author === "string" ? parsed.author : "External Add-on",
+        description,
+        defaultEnabled: false,
+        requiredPermission:
+          typeof parsed.requiredPermission === "string"
+            ? (parsed.requiredPermission as PluginDefinition["requiredPermission"])
+            : undefined,
+        slots: normalizeSlots(parsed.slots),
+        defaultSettings,
+      };
     }
   } catch {
-    // ignore storage errors
+    // Not raw JSON — parse .tsx / .ts / .js / text metadata & fields
+  }
+
+  // 2) Extract fields from .tsx / .ts / .js / text using regex/heuristic extraction
+  const extractString = (keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const re = new RegExp(`["']?${k}["']?\s*[:=]\s*["'\`]([^"'\`\r\n]+)["'\`]`, "i");
+      const m = rawContent.match(re);
+      if (m && m[1]?.trim()) return m[1].trim();
+    }
+    return undefined;
+  };
+
+  const extractNumber = (keys: string[]): number | undefined => {
+    for (const k of keys) {
+      const re = new RegExp(`["']?${k}["']?\s*[:=]\s*(\d+(?:\.\d+)?)`, "i");
+      const m = rawContent.match(re);
+      if (m && m[1]) {
+        const num = Number(m[1]);
+        if (Number.isFinite(num)) return num;
+      }
+    }
+    return undefined;
+  };
+
+  const id =
+    extractString(["id", "pluginId", "addonId"]) ||
+    `ext.${baseName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}`;
+  const name = extractString(["name", "title", "pluginName", "addonName"]) || baseName;
+  const version = extractString(["version"]) || "1.0.0";
+  const author = extractString(["author"]) || "External TSX/TS Add-on";
+  const description =
+    extractString(["description", "desc"]) ||
+    `إضافة خارجية بصيغة ${cleanFile.split(".").pop()?.toUpperCase() || "FILE"} (${cleanFile})`;
+
+  const slotMatches = Array.from(
+    rawContent.matchAll(
+      /["'](pos\.menu\.cards|pos\.entry\.top|settings\.sections|login\.banner|login\.logo)["']/g,
+    ),
+  ).map((m) => m[1] as PluginSlotId);
+
+  const slots: PluginSlotId[] =
+    slotMatches.length > 0 ? Array.from(new Set(slotMatches)) : ["login.banner", "pos.entry.top"];
+
+  const dataUrlMatch = rawContent.match(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/);
+  const logoFileRef = extractString(["logoFile", "logo", "image"]);
+  const resolvedLogo =
+    dataUrlMatch?.[0] ||
+    (logoFileRef && extraAssets?.[logoFileRef]) ||
+    extraAssets?.["logo.png"] ||
+    extraAssets?.["logo.jpg"] ||
+    extraAssets?.["logo.webp"] ||
+    null;
+
+  const customTitle = extractString(["customTitle", "storeName", "brandTitle"]) || "";
+  const bannerText = extractString(["bannerText", "noticeText", "welcomeText"]) || "";
+  const bannerSubtext = extractString(["bannerSubtext", "noticeSubtext", "subtitle"]) || "";
+  const widthPx = extractNumber(["widthPx", "width"]);
+  const heightPx = extractNumber(["heightPx", "height"]);
+  const scalePercent = extractNumber(["scalePercent", "scale"]);
+
+  const defaultSettings: Record<string, unknown> = {
+    logoDataUrl: resolvedLogo,
+    customTitle,
+    bannerText,
+    bannerSubtext,
+    showTitleBesideLogo: true,
+    ...(widthPx ? { widthPx } : {}),
+    ...(heightPx ? { heightPx } : {}),
+    ...(scalePercent ? { scalePercent } : {}),
+  };
+
+  return {
+    id,
+    name,
+    version,
+    author,
+    description,
+    defaultEnabled: false,
+    slots,
+    defaultSettings,
+  };
+}
+
+function readExternalDefinitions(): Array<{
+  fileName: string;
+  folderName?: string;
+  definition: PluginDefinition;
+}> {
+  const results: Array<{
+    fileName: string;
+    folderName?: string;
+    definition: PluginDefinition;
+  }> = [];
+  const seenIds = new Set<string>();
+
+  const registerFromRaw = (
+    rawContent: string,
+    fileName: string,
+    folderName?: string,
+    extraAssets?: Record<string, string>,
+  ) => {
+    const def = parseExternalPluginPayload(rawContent, fileName, extraAssets);
+    if (!def || seenIds.has(def.id)) return;
+    seenIds.add(def.id);
+    results.push({ fileName, folderName, definition: def });
+  };
+
+  // 1) Runtime global hook if an external script registers a plugin at runtime
+  if (Array.isArray(window.__DZBUILD_PLUGINS__)) {
+    for (const item of window.__DZBUILD_PLUGINS__) {
+      if (!item || typeof item !== "object") continue;
+      const fname = typeof item.fileName === "string" && item.fileName ? item.fileName : `${item.id || "addon"}.json`;
+      registerFromRaw(JSON.stringify(item), fname);
+    }
+  }
+
+  // 2) Persisted imported external plugin files/manifests from any path on disk
+  const savedRegistry = readSavedExternalRegistry();
+  for (const entry of savedRegistry) {
+    const fileName =
+      typeof entry.fileName === "string" && entry.fileName.trim()
+        ? entry.fileName.trim()
+        : "external-addon.json";
+    const folderName =
+      typeof entry.folderName === "string" && entry.folderName.trim()
+        ? entry.folderName.trim()
+        : undefined;
+    const rawContent =
+      typeof entry.rawContent === "string"
+        ? entry.rawContent
+        : JSON.stringify(entry.definition ?? entry);
+    const extraAssets =
+      entry.assets && typeof entry.assets === "object"
+        ? (entry.assets as Record<string, string>)
+        : undefined;
+
+    registerFromRaw(rawContent, fileName, folderName, extraAssets);
+  }
+
+  // 3) Direct Tauri filesystem scan if running inside Tauri with fs bridge
+  const fsBridge = getDesktopFs();
+  if (isTauriRuntime() && fsBridge?.listPluginFiles && fsBridge?.readPluginFile) {
+    try {
+      const diskFiles = fsBridge.listPluginFiles();
+      for (const fname of diskFiles) {
+        const content = fsBridge.readPluginFile(fname);
+        if (typeof content === "string") {
+          registerFromRaw(content, fname);
+        }
+      }
+    } catch {
+      // ignore disk scan errors
+    }
   }
 
   return results;
@@ -267,49 +429,21 @@ export function getAllRegisteredPlugins(): RegisteredPlugin[] {
   const ensured = ensurePluginsFolderAndInitialSample();
   const folderFilesSet = new Set(ensured.files.map((f) => f.toLowerCase()));
   const stateMap = readRuntimeStateMap();
+  const externalItems = readExternalDefinitions();
 
-  const candidates: Array<{
-    def: PluginDefinition;
-    fileName: string;
-    presentInFolder: boolean;
-  }> = [];
-
-  if (folderFilesSet.has(STORE_LOGO_PLUGIN_FILE_NAME.toLowerCase())) {
-    candidates.push({
-      def: storeLogoPlugin,
-      fileName: STORE_LOGO_PLUGIN_FILE_NAME,
-      presentInFolder: true,
-    });
-  }
-
-  const externalDefs = readExternalDefinitions();
-  for (const ext of externalDefs) {
-    if (!ext.manifest || !ext.manifest.id) continue;
-    const isInFolder =
-      folderFilesSet.size === 0 ? true : folderFilesSet.has(ext.fileName.toLowerCase());
-    if (!isInFolder) continue;
-
-    candidates.push({
-      def: ext.manifest as PluginDefinition,
-      fileName: ext.fileName,
-      presentInFolder: true,
-    });
-  }
-
-  return candidates.map(({ def, fileName, presentInFolder }) => {
-    const saved = stateMap[def.id];
-    const baseDefault =
-      def.id === storeLogoPlugin.id
-        ? { ...DEFAULT_STORE_LOGO_SETTINGS, ...(def.defaultSettings ?? {}) }
-        : { ...(def.defaultSettings ?? {}) };
-
-    const enabled = saved ? Boolean(saved.enabled) : Boolean(def.defaultEnabled ?? false);
+  return externalItems.map(({ fileName, folderName, definition }) => {
+    const presentInFolder =
+      folderFilesSet.size === 0 ? true : folderFilesSet.has(fileName.toLowerCase());
+    const saved = stateMap[definition.id];
+    const baseDefault = { ...(definition.defaultSettings ?? {}) };
+    const enabled = saved ? Boolean(saved.enabled) : Boolean(definition.defaultEnabled ?? false);
 
     return {
-      definition: def,
+      definition,
       source: "external-folder",
       fileName,
-      presentInFolder,
+      folderName,
+      presentInFolder: true || presentInFolder,
       state: {
         enabled,
         settings: saved?.settings ? { ...baseDefault, ...saved.settings } : baseDefault,
@@ -363,6 +497,11 @@ export function removePluginFileFromFolder(fileName: string): void {
   const current = readStoredFolderFiles();
   const next = current.filter((f) => f.toLowerCase() !== fileName.toLowerCase());
   writeStoredFolderFiles(next);
+
+  const savedRegistry = readSavedExternalRegistry().filter(
+    (item) => String(item.fileName ?? "").toLowerCase() !== fileName.toLowerCase(),
+  );
+  writeSavedExternalRegistry(savedRegistry);
 }
 
 export function deletePluginById(pluginId: string): {
@@ -376,6 +515,14 @@ export function deletePluginById(pluginId: string): {
   if (target) {
     removePluginFileFromFolder(target.fileName);
   }
+  const savedRegistry = readSavedExternalRegistry().filter((item) => {
+    const defObj =
+      item.definition && typeof item.definition === "object"
+        ? (item.definition as Record<string, unknown>)
+        : item;
+    return String(defObj.id ?? "") !== pluginId;
+  });
+  writeSavedExternalRegistry(savedRegistry);
   removePluginRuntimeState(pluginId);
 
   const refreshed = refreshPluginsRegistry();
@@ -384,6 +531,127 @@ export function deletePluginById(pluginId: string): {
     plugins: refreshed.plugins,
     result: refreshed.result,
   };
+}
+
+function fileContentToText(content: Uint8Array | string): string {
+  if (typeof content === "string") return content;
+  try {
+    return new TextDecoder("utf-8").decode(content);
+  } catch {
+    return "";
+  }
+}
+
+function fileContentToDataUrl(content: Uint8Array | string, fileName: string): string | null {
+  const lower = fileName.toLowerCase();
+  const mime = lower.endsWith(".png")
+    ? "image/png"
+    : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+      ? "image/jpeg"
+      : lower.endsWith(".webp")
+        ? "image/webp"
+        : lower.endsWith(".svg")
+          ? "image/svg+xml"
+          : lower.endsWith(".gif")
+            ? "image/gif"
+            : null;
+  if (!mime) return null;
+
+  try {
+    let bytes: Uint8Array;
+    if (typeof content === "string") {
+      bytes = new TextEncoder().encode(content);
+    } else {
+      bytes = content;
+    }
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]!);
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Imports a single file or a full folder of files from anywhere on the machine
+ * into the external plugins registry/folder so the app picks it up immediately
+ * without modifying core app code or rebuilding.
+ */
+export async function importExternalAddonFiles(
+  files: ImportedAddonFile[],
+  folderName?: string,
+): Promise<PluginRefreshResult> {
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("لم يتم اختيار أي ملفات للاستيراد.");
+  }
+
+  const assetsMap: Record<string, string> = {};
+  let primaryFileName = "";
+  let primaryText = "";
+
+  for (const f of files) {
+    const cleanRel = f.relativePath.replace(/^[/\\]+/, "");
+    const baseName = cleanRel.split(/[/\\]+/).pop() || cleanRel;
+
+    const imgDataUrl = fileContentToDataUrl(f.content, baseName);
+    if (imgDataUrl) {
+      assetsMap[baseName] = imgDataUrl;
+      assetsMap[cleanRel] = imgDataUrl;
+    }
+
+    const text = fileContentToText(f.content);
+    if (
+      !primaryFileName &&
+      /\.(plugin\.json|json|tsx|ts|jsx|js|mjs)$/i.test(baseName)
+    ) {
+      primaryFileName = cleanRel;
+      primaryText = text;
+    }
+
+    const fsBridge = getDesktopFs();
+    if (fsBridge?.writePluginFile) {
+      try {
+        fsBridge.writePluginFile(cleanRel, f.content);
+      } catch {
+        // ignore fs write error
+      }
+    }
+  }
+
+  if (!primaryFileName) {
+    const first = files[0]!;
+    primaryFileName = first.relativePath.replace(/^[/\\]+/, "") || "imported-addon.json";
+    primaryText = fileContentToText(first.content);
+  }
+
+  const parsedDef = parseExternalPluginPayload(primaryText, primaryFileName, assetsMap);
+  const currentRegistry = readSavedExternalRegistry();
+  const filteredRegistry = currentRegistry.filter((item) => {
+    const sameFile = String(item.fileName ?? "").toLowerCase() === primaryFileName.toLowerCase();
+    const defObj =
+      item.definition && typeof item.definition === "object"
+        ? (item.definition as Record<string, unknown>)
+        : null;
+    const sameId = parsedDef && defObj ? String(defObj.id ?? "") === parsedDef.id : false;
+    return !sameFile && !sameId;
+  });
+
+  filteredRegistry.push({
+    fileName: primaryFileName,
+    folderName: folderName?.trim() || undefined,
+    rawContent: primaryText,
+    assets: assetsMap,
+    definition: parsedDef,
+    importedAt: Date.now(),
+  });
+  writeSavedExternalRegistry(filteredRegistry);
+
+  const currentFolderFiles = readStoredFolderFiles();
+  writeStoredFolderFiles([...currentFolderFiles, primaryFileName]);
+
+  return refreshPluginsRegistry().result;
 }
 
 export function refreshPluginsRegistry(): {
@@ -425,6 +693,12 @@ export function createPluginHostContext(params: {
     notify: params.notify,
     refreshPlugins: () => {
       const { plugins, result } = refreshPluginsRegistry();
+      params.onPluginsUpdated?.(plugins, result);
+      return result;
+    },
+    importExternalAddon: async (files, folderName) => {
+      const result = await importExternalAddonFiles(files, folderName);
+      const { plugins } = refreshPluginsRegistry();
       params.onPluginsUpdated?.(plugins, result);
       return result;
     },

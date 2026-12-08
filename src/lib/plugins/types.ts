@@ -4,7 +4,9 @@ import type { Permission, Session } from "@/lib/ipc/types";
 export type PluginSlotId =
   | "pos.menu.cards"
   | "pos.entry.top"
-  | "settings.sections";
+  | "settings.sections"
+  | "login.banner"
+  | "login.logo";
 
 export type LogoFitMode = "auto" | "contain" | "cover" | "custom";
 
@@ -27,6 +29,12 @@ export interface PluginHostContextValue {
   usingFallbackFolder: boolean;
   notify: (message: string, kind?: "info" | "success" | "error") => void;
   refreshPlugins: () => PluginRefreshResult;
+  importExternalAddon: (files: ImportedAddonFile[], folderName?: string) => Promise<PluginRefreshResult>;
+}
+
+export interface ImportedAddonFile {
+  relativePath: string;
+  content: Uint8Array | string;
 }
 
 export interface PluginSettingsProps {
@@ -39,6 +47,30 @@ export interface PluginSettingsProps {
 export interface PluginSlotViewProps {
   plugin: RegisteredPlugin;
   host: PluginHostContextValue;
+}
+
+export interface ExternalPluginManifest {
+  id: string;
+  name: string;
+  version?: string;
+  author?: string;
+  description?: string;
+  defaultEnabled?: boolean;
+  requiredPermission?: Permission;
+  slots?: PluginSlotId[];
+  defaultSettings?: Record<string, unknown>;
+  /** Optional relative path inside plugin folder or filename, e.g. "logo.png" */
+  logoFile?: string;
+  /** Optional relative HTML/JS/CSS or snippet code */
+  bannerText?: string;
+  bannerSubtext?: string;
+  customTitle?: string;
+  logoDataUrl?: string | null;
+  fitMode?: LogoFitMode;
+  widthPx?: number;
+  heightPx?: number;
+  scalePercent?: number;
+  showTitleBesideLogo?: boolean;
 }
 
 export interface PluginDefinition {
@@ -67,6 +99,7 @@ export interface RegisteredPlugin {
   state: PluginRuntimeState;
   source: "external-folder";
   fileName: string;
+  folderName?: string;
   presentInFolder: boolean;
 }
 
