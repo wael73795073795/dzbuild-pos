@@ -295,7 +295,7 @@ function Ledger({ userId }: { userId: string }) {
                   </td>
                   <td>
                     {t(`staff:ledger.${entry.kind}`)}
-                    {entry.month ? (
+                    {entry.month !== undefined && entry.month !== null ? (
                       <>
                         {" "}
                         <bdi dir="ltr" className="text-ink-2">
