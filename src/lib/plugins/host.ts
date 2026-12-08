@@ -20,24 +20,6 @@ const RUNTIME_STATE_KEY = "dzbuild_plugins_runtime_state_v1";
 const FOLDER_FILES_KEY = "dzbuild_plugins_folder_files_v1";
 const SEEDED_INITIAL_SAMPLE_KEY = "dzbuild_plugins_initial_sample_seeded_v1";
 const EXTERNAL_MANIFESTS_KEY = "dzbuild_external_plugins_registry_v1";
-const IMPORTED_BUNDLES_KEY = "dzbuild_imported_plugin_bundles_v1";
-
-export interface ImportedPluginBundleEntry {
-  id: string;
-  fileName: string;
-  relativePath?: string;
-  importedAt: number;
-  kind: "json-manifest" | "script-addon" | "data-asset" | "bundle-file";
-  content: string;
-  manifest?: Partial<PluginDefinition>;
-}
-
-export interface BatchPluginImportResult {
-  importedCount: number;
-  importedNames: string[];
-  plugins: RegisteredPlugin[];
-  result: PluginRefreshResult;
-}
 
 interface ExternalPluginFileDescriptor {
   fileName: string;
@@ -83,278 +65,6 @@ function writeStoredFolderFiles(files: string[]): void {
   } catch {
     // ignore storage errors
   }
-}
-
-function readImportedBundles(): ImportedPluginBundleEntry[] {
-  try {
-    const raw = window.localStorage.getItem(IMPORTED_BUNDLES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as ImportedPluginBundleEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeImportedBundles(entries: ImportedPluginBundleEntry[]): void {
-  try {
-    window.localStorage.setItem(IMPORTED_BUNDLES_KEY, JSON.stringify(entries));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function writeExternalManifestsRegistry(defs: PluginDefinition[]): void {
-  try {
-    window.localStorage.setItem(EXTERNAL_MANIFESTS_KEY, JSON.stringify(defs));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function sanitizeSlug(input: string): string {
-  return (
-    input
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "imported-plugin"
-  );
-}
-
-function extractMetadataFromSource(rawText: string, cleanName: string, baseSlug: string): PluginDefinition {
-  const idMatch = rawText.match(/\bid\s*[:=]\s*["'`]([^"'`]+)["'`]/);
-  const nameMatch = rawText.match(/\b(?:name|title)\s*[:=]\s*["'`]([^"'`]+)["'`]/);
-  const versionMatch = rawText.match(/\bversion\s*[:=]\s*["'`]([^"'`]+)["'`]/);
-  const authorMatch = rawText.match(/\bauthor\s*[:=]\s*["'`]([^"'`]+)["'`]/);
-  const descMatch = rawText.match(/\bdescription\s*[:=]\s*["'`]([^"'`]+)["'`]/);
-
-  const extractedId = idMatch?.[1]?.trim();
-  const extractedName = nameMatch?.[1]?.trim();
-  const extractedVersion = versionMatch?.[1]?.trim();
-  const extractedAuthor = authorMatch?.[1]?.trim();
-  const extractedDesc = descMatch?.[1]?.trim();
-
-  return {
-    id: extractedId || `imported.${baseSlug}`,
-    name: extractedName || cleanName,
-    version: extractedVersion || "1.0.0",
-    author: extractedAuthor || "مستورد داخلياً",
-    description:
-      extractedDesc || `ملف إضافة مخزّن ومحاكى داخلياً: ${cleanName}`,
-    defaultEnabled: true,
-    slots: ["login.who-is-working.above", "settings.sections"],
-    defaultSettings: {
-      importedFileName: cleanName,
-    },
-  };
-}
-
-function parsePluginManifestText(
-  rawText: string,
-  fallbackFileName: string,
-): { manifest: PluginDefinition; isManifest: boolean } {
-  const cleanName = fallbackFileName.split(/[\/]/).pop() || fallbackFileName;
-  const baseSlug = sanitizeSlug(cleanName.replace(/\.[^.]+$/, ""));
-
-  try {
-    const parsed = JSON.parse(rawText) as Partial<PluginDefinition> & {
-      title?: string;
-      entry?: string;
-      code?: string;
-    };
-    if (parsed && typeof parsed === "object" && (parsed.id || parsed.name || parsed.title)) {
-      const id =
-        typeof parsed.id === "string" && parsed.id.trim()
-          ? parsed.id.trim()
-          : `plugin.${baseSlug}`;
-      const name =
-        typeof parsed.name === "string" && parsed.name.trim()
-          ? parsed.name.trim()
-          : typeof parsed.title === "string" && parsed.title.trim()
-            ? parsed.title.trim()
-            : cleanName;
-
-      const def: PluginDefinition = {
-        id,
-        name,
-        version:
-          typeof parsed.version === "string" && parsed.version.trim()
-            ? parsed.version.trim()
-            : "1.0.0",
-        author: typeof parsed.author === "string" ? parsed.author : "مستورد داخلياً",
-        description:
-          typeof parsed.description === "string" && parsed.description.trim()
-            ? parsed.description.trim()
-            : `إضافة مستوردة من الملف ${cleanName}`,
-        defaultEnabled: true,
-        requiredPermission: parsed.requiredPermission,
-        slots:
-          Array.isArray(parsed.slots) && parsed.slots.length > 0
-            ? parsed.slots
-            : ["login.who-is-working.above", "settings.sections"],
-        defaultSettings:
-          parsed.defaultSettings && typeof parsed.defaultSettings === "object"
-            ? parsed.defaultSettings
-            : {},
-        SettingsComponent: parsed.SettingsComponent,
-        slotRenderers: parsed.slotRenderers,
-      };
-      return { manifest: def, isManifest: true };
-    }
-  } catch {
-    // Not a JSON manifest; treat as TSX/JS/script or asset file
-  }
-
-  return {
-    manifest: extractMetadataFromSource(rawText, cleanName, baseSlug),
-    isManifest: false,
-  };
-}
-
-function isSupportedPluginFile(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  return (
-    lower.endsWith(".json") ||
-    lower.endsWith(".js") ||
-    lower.endsWith(".mjs") ||
-    lower.endsWith(".cjs") ||
-    lower.endsWith(".ts") ||
-    lower.endsWith(".tsx") ||
-    lower.endsWith(".jsx") ||
-    lower.endsWith(".css") ||
-    lower.endsWith(".png") ||
-    lower.endsWith(".jpg") ||
-    lower.endsWith(".jpeg") ||
-    lower.endsWith(".webp") ||
-    lower.endsWith(".svg")
-  );
-}
-
-async function readBrowserFileContent(file: File): Promise<string> {
-  if (file.type.startsWith("image/")) {
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject());
-      reader.onerror = () => reject();
-      reader.readAsDataURL(file);
-    });
-  }
-  return await file.text();
-}
-
-/**
- * يستورد ملفاً واحداً أو عدة ملفات / مجلداً كاملاً دفعة واحدة، ويخزنها في مسار الإضافات
- * والمحاكاة الداخلية بحيث تُقبل وتُدار مباشرة داخل البرنامج.
- */
-export async function importPluginsFromFileList(
-  fileList: FileList | File[] | null | undefined,
-): Promise<BatchPluginImportResult> {
-  const rawFiles = fileList ? Array.from(fileList) : [];
-  const relevantFiles = rawFiles.filter((f) => {
-    const rel = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name).toLowerCase();
-    if (rel.includes("node_modules/") || rel.includes("/.git/")) return false;
-    return isSupportedPluginFile(f.name);
-  });
-
-  const targetFiles = relevantFiles.length > 0 ? relevantFiles : rawFiles;
-  const fsBridge = getDesktopFs();
-  const folderFiles = new Set(readStoredFolderFiles());
-  const bundles = readImportedBundles();
-  const existingDefsMap = new Map<string, PluginDefinition>();
-
-  for (const item of readExternalDefinitions()) {
-    if (item.manifest?.id) {
-      existingDefsMap.set(item.manifest.id, item.manifest as PluginDefinition);
-    }
-  }
-
-  const importedNames: string[] = [];
-  const now = Date.now();
-
-  for (const file of targetFiles) {
-    const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    const cleanFileName = file.name.trim();
-    if (!cleanFileName) continue;
-
-    let content = "";
-    try {
-      content = await readBrowserFileContent(file);
-    } catch {
-      content = "";
-    }
-
-    const { manifest, isManifest } = parsePluginManifestText(content, cleanFileName);
-    const kind: ImportedPluginBundleEntry["kind"] = isManifest
-      ? "json-manifest"
-      : /\.(js|mjs|cjs|ts|tsx|jsx)$/i.test(cleanFileName)
-        ? "script-addon"
-        : /\.(png|jpg|jpeg|webp|svg|css)$/i.test(cleanFileName)
-          ? "data-asset"
-          : "bundle-file";
-
-    if (fsBridge?.writePluginFile) {
-      try {
-        fsBridge.writePluginFile(cleanFileName, content);
-      } catch {
-        // fallback to local storage simulation
-      }
-    }
-
-    folderFiles.add(cleanFileName);
-
-    const bundleEntry: ImportedPluginBundleEntry = {
-      id: `${manifest.id}__${cleanFileName}`,
-      fileName: cleanFileName,
-      relativePath: relPath,
-      importedAt: now,
-      kind,
-      content,
-      manifest,
-    };
-
-    const filteredBundles = bundles.filter((b) => b.id !== bundleEntry.id);
-    bundles.length = 0;
-    bundles.push(...filteredBundles, bundleEntry);
-
-    if (isManifest || kind === "script-addon") {
-      existingDefsMap.set(manifest.id, {
-        ...manifest,
-        defaultEnabled: true,
-      });
-    }
-
-    importedNames.push(relPath !== cleanFileName ? relPath : cleanFileName);
-  }
-
-  writeStoredFolderFiles(Array.from(folderFiles));
-  writeImportedBundles(bundles);
-  writeExternalManifestsRegistry(Array.from(existingDefsMap.values()));
-
-  const runtimeMap = readRuntimeStateMap();
-  for (const def of existingDefsMap.values()) {
-    runtimeMap[def.id] = {
-      enabled: true,
-      settings: {
-        ...(def.defaultSettings ?? {}),
-        ...(runtimeMap[def.id]?.settings ?? {}),
-      },
-      lastError: null,
-      updatedAt: now,
-    };
-  }
-  writeRuntimeStateMap(runtimeMap);
-
-  const refreshed = refreshPluginsRegistry();
-  return {
-    importedCount: importedNames.length,
-    importedNames,
-    plugins: refreshed.plugins,
-    result: refreshed.result,
-  };
-}
-
-export function getImportedPluginBundles(): ImportedPluginBundleEntry[] {
-  return readImportedBundles();
 }
 
 export function ensurePluginsFolderAndInitialSample(): {
@@ -512,13 +222,10 @@ function readExternalDefinitions(): ExternalPluginFileDescriptor[] {
       description:
         typeof def.description === "string" && def.description.trim()
           ? def.description.trim()
-          : "إضافة مسجلة ومحاكاة داخلياً في نظام الإضافات.",
-      defaultEnabled: def.defaultEnabled ?? false,
+          : "إضافة خارجية مسجلة في مجلد الإضافات.",
+      defaultEnabled: false,
       requiredPermission: def.requiredPermission,
-      slots:
-        Array.isArray(def.slots) && def.slots.length > 0
-          ? def.slots
-          : ["login.who-is-working.above", "settings.sections"],
+      slots: Array.isArray(def.slots) && def.slots.length > 0 ? def.slots : ["pos.entry.top"],
       defaultSettings:
         def.defaultSettings && typeof def.defaultSettings === "object"
           ? def.defaultSettings
@@ -531,7 +238,7 @@ function readExternalDefinitions(): ExternalPluginFileDescriptor[] {
       fileName:
         typeof def.fileName === "string" && def.fileName.trim()
           ? def.fileName.trim()
-          : defaultFileName || `${cleanId}.tsx`,
+          : defaultFileName || `${cleanId}.plugin.json`,
       pluginId: cleanId,
       manifest: normalized,
     });
@@ -711,7 +418,7 @@ export function createPluginHostContext(params: {
   return {
     session: params.session,
     lang: params.lang,
-    programPathHint: `${PRIMARY_PROGRAM_DIR}\dzbuild-pos.exe`,
+    programPathHint: `${PRIMARY_PROGRAM_DIR}\\dzbuild-pos.exe`,
     pluginsFolderName: PLUGINS_FOLDER_NAME,
     activePluginsFolderPath: folderInfo.activePluginsFolderPath,
     usingFallbackFolder: folderInfo.usingFallbackFolder,

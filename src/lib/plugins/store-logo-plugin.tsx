@@ -1,4 +1,4 @@
-import { Image as ImageIcon, RotateCcw, Save, Upload } from "lucide-react";
+import { Image as ImageIcon, MapPin, RotateCcw, Save, Upload } from "lucide-react";
 import { type ChangeEvent, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -16,11 +16,10 @@ import type {
 
 export const STORE_LOGO_PLUGIN_FILE_NAME = "store-logo.plugin.json";
 
-export const LOGIN_LOGO_TARGET = "login.who-is-working.above" as const;
+export type LogoDisplayTarget = "top-banner" | "menu-card" | "both";
 
 export interface ExtendedStoreLogoSettings extends StoreLogoPluginSettings {
-  [key: string]: unknown;
-  displayTarget?: typeof LOGIN_LOGO_TARGET;
+  displayTarget?: LogoDisplayTarget;
 }
 
 export const DEFAULT_STORE_LOGO_SETTINGS: ExtendedStoreLogoSettings = {
@@ -31,7 +30,13 @@ export const DEFAULT_STORE_LOGO_SETTINGS: ExtendedStoreLogoSettings = {
   scalePercent: 100,
   showTitleBesideLogo: true,
   customTitle: "",
-  displayTarget: LOGIN_LOGO_TARGET,
+  displayTarget: "top-banner",
+};
+
+export const LOGO_TARGET_LABELS: Record<LogoDisplayTarget, string> = {
+  "top-banner": "شريط علوي أعلى القائمة الرئيسية (pos.entry.top)",
+  "menu-card": "كارت مستقل داخل شبكة القائمة الرئيسية (pos.menu.cards)",
+  both: "في كلا المكانين (شريط علوي + كارت في القائمة الرئيسية)",
 };
 
 export function normalizeLogoSettings(
@@ -58,6 +63,11 @@ export function normalizeLogoSettings(
       ? Math.round(s.scalePercent)
       : DEFAULT_STORE_LOGO_SETTINGS.scalePercent;
 
+  const displayTarget: LogoDisplayTarget =
+    s.displayTarget === "menu-card" || s.displayTarget === "both" || s.displayTarget === "top-banner"
+      ? s.displayTarget
+      : "top-banner";
+
   return {
     logoDataUrl:
       typeof s.logoDataUrl === "string" && s.logoDataUrl.startsWith("data:image/")
@@ -69,7 +79,7 @@ export function normalizeLogoSettings(
     scalePercent,
     showTitleBesideLogo: typeof s.showTitleBesideLogo === "boolean" ? s.showTitleBesideLogo : true,
     customTitle: typeof s.customTitle === "string" ? s.customTitle : "",
-    displayTarget: LOGIN_LOGO_TARGET,
+    displayTarget,
   };
 }
 
@@ -100,19 +110,14 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
     if (!file) return;
     try {
       const dataUrl = await readImageFileAsDataUrl(file);
-      setForm((prev) => ({ ...prev, logoDataUrl: dataUrl, displayTarget: LOGIN_LOGO_TARGET }));
-      host.notify("تم اختيار أيقونة شاشة تسجيل الدخول — اضغط «حفظ إعدادات الإضافة» لتثبيتها", "info");
+      setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
+      host.notify("تم اختيار صورة اللوجو — اضغط «حفظ إعدادات الإضافة» لتثبيتها", "info");
     } catch (err) {
       host.notify(err instanceof Error ? err.message : "فشل تحميل الصورة", "error");
     }
   };
 
   const handleSave = () => {
-    const normalizedToSave: ExtendedStoreLogoSettings = {
-      ...normalizeLogoSettings(form),
-      displayTarget: LOGIN_LOGO_TARGET,
-    };
-
     try {
       const raw = window.localStorage.getItem("dzbuild_plugins_runtime_state_v1");
       const map = raw
@@ -125,20 +130,12 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
       map[plugin.definition.id] = {
         ...prevEntry,
         enabled: prevEntry.enabled ?? plugin.state.enabled,
-        settings: { ...normalizedToSave },
+        settings: { ...form },
         updatedAt: Date.now(),
       };
       window.localStorage.setItem("dzbuild_plugins_runtime_state_v1", JSON.stringify(map));
-
-      if (normalizedToSave.logoDataUrl) {
-        window.localStorage.setItem("dzbuild_store_logo_data_url_v1", normalizedToSave.logoDataUrl);
-      } else {
-        window.localStorage.removeItem("dzbuild_store_logo_data_url_v1");
-      }
-      window.dispatchEvent(new Event("dzbuild:store-logo-updated"));
-
       onSaved();
-      host.notify("تم حفظ أيقونة شاشة تسجيل الدخول والمقاسات بنجاح", "success");
+      host.notify("تم حفظ إعدادات لوجو المتجر ومكان الظهور والمقاسات بنجاح", "success");
     } catch {
       host.notify("تعذر حفظ إعدادات الإضافة", "error");
     }
@@ -150,6 +147,7 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
 
   const computedW = Math.round((form.widthPx * form.scalePercent) / 100);
   const computedH = Math.round((form.heightPx * form.scalePercent) / 100);
+  const activeTarget = form.displayTarget ?? "top-banner";
 
   return (
     <Card className="border-brand/40 bg-surface-2/60">
@@ -157,7 +155,7 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
         <div>
           <h4 className="text-base font-bold text-ink">إعدادات إضافة: {plugin.definition.name}</h4>
           <p className="text-xs text-ink-2">
-            مخصصة لاختيار أيقونة شاشة تسجيل الدخول لتظهر أعلى عبارة «من الذي يعمل الآن؟» فقط.
+            تتحكم من هنا في صورة اللوجو، طريقة تحجيمها، ومكان استعراضها بوضوح داخل واجهة البرنامج.
           </p>
         </div>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -165,13 +163,46 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
         </Button>
       </div>
 
+      <div className="mt-3 rounded-control border border-brand/30 bg-surface p-3 text-xs">
+        <div className="flex items-center gap-1.5 font-bold text-brand">
+          <MapPin aria-hidden className="size-4 shrink-0" />
+          <span>أين يستعرض البرنامج هذا اللوجو؟</span>
+        </div>
+        <p className="mt-1 text-ink-2">
+          المكان المحدد حالياً:{" "}
+          <strong className="text-ink">{LOGO_TARGET_LABELS[activeTarget]}</strong>.
+        </p>
+        <ul className="mt-1.5 list-inside list-disc space-y-0.5 text-ink-2">
+          <li>
+            <strong>شريط علوي أعلى القائمة الرئيسية:</strong> يظهر كشريط شعار أعلى شبكة أزرار القائمة الرئيسية.
+          </li>
+          <li>
+            <strong>كارت مستقل داخل شبكة القائمة الرئيسية:</strong> يظهر كبطاقة شعار بجانب كروت (لوحة التحكم، الإيصالات، الإعدادات، إلخ).
+          </li>
+        </ul>
+      </div>
+
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <div className="flex flex-col gap-3">
-          <Field id="plugin-logo-file" label="اختيار أيقونة شاشة تسجيل الدخول">
+          <Field id="plugin-logo-target" label="مكان استعراض اللوجو في البرنامج">
+            <NativeSelect
+              id="plugin-logo-target"
+              value={activeTarget}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, displayTarget: e.target.value as LogoDisplayTarget }))
+              }
+            >
+              <option value="top-banner">شريط علوي أعلى القائمة الرئيسية</option>
+              <option value="menu-card">كارت مستقل داخل شبكة القائمة الرئيسية</option>
+              <option value="both">كلا المكانين معاً (شريط علوي + كارت في القائمة)</option>
+            </NativeSelect>
+          </Field>
+
+          <Field id="plugin-logo-file" label="اختيار صورة اللوجو">
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-control border border-line bg-surface px-3 py-2 text-sm font-semibold hover:bg-surface-2">
                 <Upload aria-hidden className="size-4 text-brand" />
-                <span>اختيار أيقونة من الجهاز</span>
+                <span>اختيار صورة من الجهاز</span>
                 <input
                   id="plugin-logo-file"
                   type="file"
@@ -186,13 +217,13 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
                   variant="ghost"
                   onClick={() => setForm((prev) => ({ ...prev, logoDataUrl: null }))}
                 >
-                  إزالة الأيقونة
+                  إزالة الصورة
                 </Button>
               ) : null}
             </div>
           </Field>
 
-          <Field id="plugin-logo-fit" label="طريقة تحجيم الأيقونة">
+          <Field id="plugin-logo-fit" label="طريقة تحجيم الصورة">
             <NativeSelect
               id="plugin-logo-fit"
               value={form.fitMode}
@@ -250,7 +281,7 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
             </Field>
           </div>
 
-          <Field id="plugin-logo-title" label="عبارة أو اسم أعلى شاشة الدخول (اختياري)">
+          <Field id="plugin-logo-title" label="اسم أو عبارة بجوار اللوجو (اختياري)">
             <Input
               id="plugin-logo-title"
               dir="auto"
@@ -266,51 +297,52 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
               checked={form.showTitleBesideLogo}
               onChange={(e) => setForm((prev) => ({ ...prev, showTitleBesideLogo: e.target.checked }))}
             />
-            <span>إظهار العنوان بجوار الأيقونة</span>
+            <span>إظهار العنوان بجوار اللوجو</span>
           </label>
         </div>
 
         <div className="flex flex-col justify-between rounded-control border border-line bg-surface p-4">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-ink-2">معاينة فوق «من الذي يعمل الآن؟»</span>
+              <span className="text-xs font-bold text-ink-2">معاينة مباشرة للظهور</span>
               <span className="rounded bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-ink-2">
-                شاشة تسجيل الدخول
+                {activeTarget === "menu-card"
+                  ? "كارت في القائمة"
+                  : activeTarget === "both"
+                    ? "شريط + كارت"
+                    : "شريط علوي"}
               </span>
             </div>
-            <div className="mt-3 flex min-h-36 flex-col items-center justify-center gap-2 rounded-control border border-dashed border-line bg-surface-2/50 p-3 text-center">
-              {form.logoDataUrl || (form.showTitleBesideLogo && form.customTitle.trim()) ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    {form.logoDataUrl ? (
-                      <img
-                        src={form.logoDataUrl}
-                        alt={form.customTitle || "أيقونة شاشة تسجيل الدخول"}
-                        style={{
-                          width: form.fitMode === "custom" ? `${computedW}px` : undefined,
-                          height: form.fitMode === "custom" ? `${computedH}px` : undefined,
-                          maxWidth: form.fitMode !== "custom" ? `${computedW}px` : undefined,
-                          maxHeight: form.fitMode !== "custom" ? `${computedH}px` : undefined,
-                          objectFit:
-                            form.fitMode === "cover"
-                              ? "cover"
-                              : form.fitMode === "contain"
-                                ? "contain"
-                                : "scale-down",
-                        }}
-                        className="rounded"
-                      />
-                    ) : null}
-                    {form.showTitleBesideLogo && form.customTitle.trim() ? (
-                      <span className="text-base font-bold text-ink">{form.customTitle.trim()}</span>
-                    ) : null}
-                  </div>
-                  <span className="text-sm font-bold text-ink-2">من الذي يعمل الآن؟</span>
-                </>
+            <div className="mt-3 flex min-h-36 items-center justify-center rounded-control border border-dashed border-line bg-surface-2/50 p-3">
+              {form.logoDataUrl || form.customTitle.trim() ? (
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  {form.logoDataUrl ? (
+                    <img
+                      src={form.logoDataUrl}
+                      alt={form.customTitle || "لوجو المتجر"}
+                      style={{
+                        width: form.fitMode === "custom" ? `${computedW}px` : undefined,
+                        height: form.fitMode === "custom" ? `${computedH}px` : undefined,
+                        maxWidth: form.fitMode !== "custom" ? `${computedW}px` : undefined,
+                        maxHeight: form.fitMode !== "custom" ? `${computedH}px` : undefined,
+                        objectFit:
+                          form.fitMode === "cover"
+                            ? "cover"
+                            : form.fitMode === "contain"
+                              ? "contain"
+                              : "scale-down",
+                      }}
+                      className="rounded"
+                    />
+                  ) : null}
+                  {form.showTitleBesideLogo && form.customTitle.trim() ? (
+                    <span className="text-base font-bold text-ink">{form.customTitle.trim()}</span>
+                  ) : null}
+                </div>
               ) : (
                 <div className="flex flex-col items-center gap-1.5 text-center text-xs text-ink-2">
                   <ImageIcon aria-hidden className="size-7 text-brand" />
-                  <span>لم يتم اختيار أيقونة بعد — اختر صورة لتظهر فوق «من الذي يعمل الآن؟»</span>
+                  <span>لم يتم اختيار صورة بعد — اختر صورة أو اكتب اسم المتجر لترى المعاينة</span>
                 </div>
               )}
             </div>
@@ -332,20 +364,17 @@ function StoreLogoSettingsPanel({ plugin, host, onClose, onSaved }: PluginSettin
   );
 }
 
-function LoginAboveWhoIsWorkingView({ plugin }: PluginSlotViewProps) {
+function StoreLogoTopBanner({ plugin }: PluginSlotViewProps) {
   const settings = normalizeLogoSettings(plugin.state.settings);
-  if (!settings.logoDataUrl && !(settings.showTitleBesideLogo && settings.customTitle.trim())) {
-    return null;
-  }
+  const target = settings.displayTarget ?? "top-banner";
+  if (target !== "top-banner" && target !== "both") return null;
+  if (!settings.logoDataUrl && !settings.customTitle.trim()) return null;
 
   const computedW = Math.round((settings.widthPx * settings.scalePercent) / 100);
   const computedH = Math.round((settings.heightPx * settings.scalePercent) / 100);
 
   return (
-    <div
-      data-plugin-slot={LOGIN_LOGO_TARGET}
-      className="mb-2 flex flex-wrap items-center justify-center gap-3 text-center"
-    >
+    <div className="mb-3 flex flex-wrap items-center gap-3 rounded-control border border-line bg-surface px-3 py-2 shadow-sm">
       {settings.logoDataUrl ? (
         <img
           src={settings.logoDataUrl}
@@ -366,29 +395,70 @@ function LoginAboveWhoIsWorkingView({ plugin }: PluginSlotViewProps) {
         />
       ) : null}
       {settings.showTitleBesideLogo && settings.customTitle.trim() ? (
-        <span className="text-lg font-bold text-ink">{settings.customTitle.trim()}</span>
+        <span className="text-sm font-bold text-ink">{settings.customTitle.trim()}</span>
       ) : null}
     </div>
   );
 }
 
-export const STORE_SLOT_DESCRIPTIONS: Partial<Record<PluginSlotId, string>> = {
-  "login.who-is-working.above": "أعلى «من الذي يعمل الآن؟» في شاشة تسجيل الدخول",
+function StoreLogoMenuCard({ plugin }: PluginSlotViewProps) {
+  const settings = normalizeLogoSettings(plugin.state.settings);
+  const target = settings.displayTarget ?? "top-banner";
+  if (target !== "menu-card" && target !== "both") return null;
+  if (!settings.logoDataUrl && !settings.customTitle.trim()) return null;
+
+  const computedW = Math.min(140, Math.round((settings.widthPx * settings.scalePercent) / 100));
+  const computedH = Math.min(72, Math.round((settings.heightPx * settings.scalePercent) / 100));
+
+  return (
+    <div className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-control border border-brand/40 bg-surface p-4 text-center shadow-sm">
+      {settings.logoDataUrl ? (
+        <img
+          src={settings.logoDataUrl}
+          alt={settings.customTitle || plugin.definition.name}
+          style={{
+            width: settings.fitMode === "custom" ? `${computedW}px` : undefined,
+            height: settings.fitMode === "custom" ? `${computedH}px` : undefined,
+            maxWidth: settings.fitMode !== "custom" ? `${computedW}px` : undefined,
+            maxHeight: settings.fitMode !== "custom" ? `${computedH}px` : undefined,
+            objectFit:
+              settings.fitMode === "cover"
+                ? "cover"
+                : settings.fitMode === "contain"
+                  ? "contain"
+                  : "scale-down",
+          }}
+          className="rounded"
+        />
+      ) : null}
+      {settings.showTitleBesideLogo && settings.customTitle.trim() ? (
+        <span className="text-sm font-bold text-ink">{settings.customTitle.trim()}</span>
+      ) : (
+        <span className="text-xs font-semibold text-ink-2">{plugin.definition.name}</span>
+      )}
+    </div>
+  );
+}
+
+export const STORE_SLOT_DESCRIPTIONS: Record<PluginSlotId, string> = {
+  "pos.entry.top": "شريط علوي أعلى شبكة القائمة الرئيسية",
+  "pos.menu.cards": "كارت داخل شبكة القائمة الرئيسية",
   "settings.sections": "قسم إعدادات الإضافة",
 };
 
 export const storeLogoPlugin: PluginDefinition = {
   id: "dzbuild.store-logo",
-  name: "أيقونة شاشة تسجيل الدخول",
+  name: "لوجو المتجر عند الدخول (إضافة اختبارية)",
   version: "1.0.0",
   author: "DZBuild Plugin SDK",
   description:
-    "إضافة مخصصة لاختيار أيقونة شاشة تسجيل الدخول لتظهر مباشرة أعلى عبارة «من الذي يعمل الآن؟» مع تحكم كامل في المقاس والتحجيم.",
+    "إضافة اختبارية خارجية تعرض لوجو المتجر واسمه في المكان الذي تحدده (شريط علوي أعلى القائمة الرئيسية، أو كارت داخل شبكة القائمة، أو كلاهما) مع تحكم كامل في المقاس والتحجيم.",
   defaultEnabled: false,
-  slots: [LOGIN_LOGO_TARGET, "settings.sections"],
+  slots: ["pos.entry.top", "pos.menu.cards", "settings.sections"],
   defaultSettings: { ...DEFAULT_STORE_LOGO_SETTINGS },
   SettingsComponent: StoreLogoSettingsPanel,
   slotRenderers: {
-    [LOGIN_LOGO_TARGET]: LoginAboveWhoIsWorkingView,
+    "pos.entry.top": StoreLogoTopBanner,
+    "pos.menu.cards": StoreLogoMenuCard,
   },
 };
