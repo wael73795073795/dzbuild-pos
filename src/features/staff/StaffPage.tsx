@@ -477,7 +477,6 @@ function AttendanceSheetCard({
   const [deductionInput, setDeductionInput] = useState<string>("");
   const [noteInput, setNoteInput] = useState<string>("");
 
-  // تحويل المرتب الشهري من وحدات البرنامج الصغرى (سنتيم / ×100) إلى القيمة الفعلية الصحيحة
   const normalizedMonthlySalary = useMemo(() => {
     if (employee.monthlySalary === null || employee.monthlySalary === undefined) return null;
     return employee.monthlySalary / 100;
@@ -505,7 +504,6 @@ function AttendanceSheetCard({
     [dailyHours, employee.userId, normalizedMonthlySalary, records, selectedMonth],
   );
 
-  // ترتيب الصفوف تصاعدياً من الأقدم للأحدث بحيث ينزل كل يوم جديد تحت اليوم السابق فوق الإجمالي دائماً
   const orderedRows = useMemo(() => {
     return [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
   }, [summary.rows]);
@@ -541,7 +539,6 @@ function AttendanceSheetCard({
       setCheckInMeridiem(inParsed.meridiem);
       setCheckOutDec(outParsed.decimalText);
       setCheckOutMeridiem(outParsed.meridiem);
-      // تحويل السلفة والخصم المخزنين بالوحدة الأساسية إلى صيغة الإدخال (×100 لـ formatAmountInput)
       setAdvanceInput(
         existing.advanceAmount ? formatAmountInput(Math.round(existing.advanceAmount * 100), lang) : "",
       );
@@ -594,7 +591,6 @@ function AttendanceSheetCard({
       checkOut24 = null;
     }
 
-    // parseAmount يعيد المبلغ بوحدات البرنامج الصغرى (×100)، فنقسم على 100 لتوحيد العملة مع أجر اليوم والساعة
     const advMinor = advanceInput.trim() === "" ? 0 : parseAmount(advanceInput);
     if (advMinor === null || advMinor < 0) {
       toast.error("قيمة السلفة غير صحيحة");
@@ -689,7 +685,7 @@ function AttendanceSheetCard({
             أيام الشهر ({rates.monthKey}): {rates.daysInMonth} يوم
           </div>
           <div className="mt-1 text-lg font-bold tabular-nums">
-            <bdi dir="ltr">{formatExactDecimal(rates.effectiveMonthlySalary)}</bdi>
+            <bdi dir="ltr">{formatExactDecimal(rates.effectiveMonthlySalary ?? 0)}</bdi>
           </div>
           <div className="mt-0.5 text-xs text-ink-2">
             {rates.daysDeltaFrom30 > 0
@@ -706,13 +702,13 @@ function AttendanceSheetCard({
         <div className="rounded-control border border-line bg-surface-2 p-3">
           <div className="text-xs text-ink-2">أجر اليوم (المرتب ÷ 30)</div>
           <div className="mt-1 text-lg font-bold tabular-nums">
-            <bdi dir="ltr">{formatExactDecimal(rates.dailyRate)}</bdi>
+            <bdi dir="ltr">{formatExactDecimal(rates.dailyRate ?? 0)}</bdi>
           </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
           <div className="text-xs text-ink-2">سعر الساعة (بالكسور الدقيقة)</div>
           <div className="mt-1 text-lg font-bold tabular-nums">
-            <bdi dir="ltr">{formatExactDecimal(rates.hourlyRate)}</bdi>
+            <bdi dir="ltr">{formatExactDecimal(rates.hourlyRate ?? 0)}</bdi>
           </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
