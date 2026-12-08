@@ -113,17 +113,47 @@ function writeExternalManifestsRegistry(defs: PluginDefinition[]): void {
 }
 
 function sanitizeSlug(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "imported-plugin";
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "imported-plugin"
+  );
+}
+
+function extractMetadataFromSource(rawText: string, cleanName: string, baseSlug: string): PluginDefinition {
+  const idMatch = rawText.match(/\bid\s*[:=]\s*["'`]([^"'`]+)["'`]/);
+  const nameMatch = rawText.match(/\b(?:name|title)\s*[:=]\s*["'`]([^"'`]+)["'`]/);
+  const versionMatch = rawText.match(/\bversion\s*[:=]\s*["'`]([^"'`]+)["'`]/);
+  const authorMatch = rawText.match(/\bauthor\s*[:=]\s*["'`]([^"'`]+)["'`]/);
+  const descMatch = rawText.match(/\bdescription\s*[:=]\s*["'`]([^"'`]+)["'`]/);
+
+  const extractedId = idMatch?.[1]?.trim();
+  const extractedName = nameMatch?.[1]?.trim();
+  const extractedVersion = versionMatch?.[1]?.trim();
+  const extractedAuthor = authorMatch?.[1]?.trim();
+  const extractedDesc = descMatch?.[1]?.trim();
+
+  return {
+    id: extractedId || `imported.${baseSlug}`,
+    name: extractedName || cleanName,
+    version: extractedVersion || "1.0.0",
+    author: extractedAuthor || "مستورد داخلياً",
+    description:
+      extractedDesc || `ملف إضافة مخزّن ومحاكى داخلياً: ${cleanName}`,
+    defaultEnabled: true,
+    slots: ["login.who-is-working.above", "settings.sections"],
+    defaultSettings: {
+      importedFileName: cleanName,
+    },
+  };
 }
 
 function parsePluginManifestText(
   rawText: string,
   fallbackFileName: string,
 ): { manifest: PluginDefinition; isManifest: boolean } {
-  const cleanName = fallbackFileName.split(/[\\/]/).pop() || fallbackFileName;
+  const cleanName = fallbackFileName.split(/[\/]/).pop() || fallbackFileName;
   const baseSlug = sanitizeSlug(cleanName.replace(/\.[^.]+$/, ""));
 
   try {
@@ -147,7 +177,10 @@ function parsePluginManifestText(
       const def: PluginDefinition = {
         id,
         name,
-        version: typeof parsed.version === "string" && parsed.version.trim() ? parsed.version.trim() : "1.0.0",
+        version:
+          typeof parsed.version === "string" && parsed.version.trim()
+            ? parsed.version.trim()
+            : "1.0.0",
         author: typeof parsed.author === "string" ? parsed.author : "مستورد داخلياً",
         description:
           typeof parsed.description === "string" && parsed.description.trim()
@@ -155,7 +188,10 @@ function parsePluginManifestText(
             : `إضافة مستوردة من الملف ${cleanName}`,
         defaultEnabled: true,
         requiredPermission: parsed.requiredPermission,
-        slots: Array.isArray(parsed.slots) && parsed.slots.length > 0 ? parsed.slots : ["pos.entry.top"],
+        slots:
+          Array.isArray(parsed.slots) && parsed.slots.length > 0
+            ? parsed.slots
+            : ["login.who-is-working.above", "settings.sections"],
         defaultSettings:
           parsed.defaultSettings && typeof parsed.defaultSettings === "object"
             ? parsed.defaultSettings
@@ -166,22 +202,11 @@ function parsePluginManifestText(
       return { manifest: def, isManifest: true };
     }
   } catch {
-    // Not a JSON manifest; treat as script or asset file
+    // Not a JSON manifest; treat as TSX/JS/script or asset file
   }
 
   return {
-    manifest: {
-      id: `imported.${baseSlug}`,
-      name: cleanName,
-      version: "1.0.0",
-      author: "مستورد داخلياً",
-      description: `ملف إضافة مخزّن ومحاكى داخلياً: ${cleanName}`,
-      defaultEnabled: true,
-      slots: ["pos.entry.top"],
-      defaultSettings: {
-        importedFileName: cleanName,
-      },
-    },
+    manifest: extractMetadataFromSource(rawText, cleanName, baseSlug),
     isManifest: false,
   };
 }
@@ -219,7 +244,7 @@ async function readBrowserFileContent(file: File): Promise<string> {
 
 /**
  * يستورد ملفاً واحداً أو عدة ملفات / مجلداً كاملاً دفعة واحدة، ويخزنها في مسار الإضافات
- * والمحاكاة الداخلية دون الحاجة إلى قراءة مسار خارجي غير مدعوم.
+ * والمحاكاة الداخلية بحيث تُقبل وتُدار مباشرة داخل البرنامج.
  */
 export async function importPluginsFromFileList(
   fileList: FileList | File[] | null | undefined,
@@ -490,7 +515,10 @@ function readExternalDefinitions(): ExternalPluginFileDescriptor[] {
           : "إضافة مسجلة ومحاكاة داخلياً في نظام الإضافات.",
       defaultEnabled: def.defaultEnabled ?? false,
       requiredPermission: def.requiredPermission,
-      slots: Array.isArray(def.slots) && def.slots.length > 0 ? def.slots : ["pos.entry.top"],
+      slots:
+        Array.isArray(def.slots) && def.slots.length > 0
+          ? def.slots
+          : ["login.who-is-working.above", "settings.sections"],
       defaultSettings:
         def.defaultSettings && typeof def.defaultSettings === "object"
           ? def.defaultSettings
@@ -503,7 +531,7 @@ function readExternalDefinitions(): ExternalPluginFileDescriptor[] {
       fileName:
         typeof def.fileName === "string" && def.fileName.trim()
           ? def.fileName.trim()
-          : defaultFileName || `${cleanId}.plugin.json`,
+          : defaultFileName || `${cleanId}.tsx`,
       pluginId: cleanId,
       manifest: normalized,
     });
