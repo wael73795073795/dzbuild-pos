@@ -1,5 +1,5 @@
 import { ArrowLeft, Calendar, CalendarCheck, Check, Download, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -49,6 +49,53 @@ type Open = "advance" | "repay" | "deduct" | null;
 
 /** The highest commission a profile takes (pos-core `staff::COMMISSION_MAX_BP`, 50 %). */
 const COMMISSION_MAX_BP = 5_000;
+
+const PAID_SALARY_STORAGE_KEY = "dzbuild_staff_paid_salary_v1";
+const PREV_BALANCE_OVERRIDE_KEY = "dzbuild_staff_prev_balance_override_v1";
+
+function readSignedMoneyMap(storageKey: string): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = typeof v === "number" ? v : Number(v);
+      if (Number.isFinite(n)) out[k] = roundToTwoDecimals(n);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSignedMoneyMap(storageKey: string, map: Record<string, number>): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function parseSignedMoneyInput(raw: string): number | null {
+  const cleaned = raw.trim().replace(/,/g, "").replace(/٬/g, "").replace(/٫/g, ".");
+  if (cleaned === "" || cleaned === "-" || cleaned === "+") return 0;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  return roundToTwoDecimals(num);
+}
+
+function previousMonthKeyFrom(monthKey: string): string {
+  const parts = monthKey.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return "";
+  }
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevMonth = month === 1 ? 12 : month - 1;
+  return `${String(prevYear).padStart(4, "0")}-${String(prevMonth).padStart(2, "0")}`;
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -484,6 +531,58 @@ function AttendanceSheetCard({
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
 
+  const [paidMap, setPaidMap] = useState<Record<string, number>>(() =>
+    readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
+  );
+  const [prevOverrideMap, setPrevOverrideMap] = useState<Record<string, number>>(() =>
+    readSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY),
+  );
+
+  const monthKeyId = `${employee.userId}::${selectedMonth}`;
+  const prevMonthKey = previousMonthKeyFrom(selectedMonth);
+  const prevMonthId = prevMonthKey ? `${employee.userId}::${prevMonthKey}` : "";
+
+  const prevMonthSummary = useMemo(() => {
+    if (!prevMonthKey) return null;
+    return buildMonthlyAttendanceSheet({
+      userId: employee.userId,
+      monthKey: prevMonthKey,
+      monthlySalary: employee.monthlySalary,
+      expectedDailyHours: dailyHours,
+      records,
+    });
+  }, [dailyHours, employee.monthlySalary, employee.userId, prevMonthKey, records]);
+
+  const computedPrevMonthBalance = useMemo(() => {
+    if (!prevMonthSummary || prevMonthSummary.rows.length === 0) return 0;
+    const prevCarryIn = prevMonthId && prevMonthId in prevOverrideMap ? prevOverrideMap[prevMonthId]! : 0;
+    const prevActualSalary = roundToTwoDecimals(prevCarryIn + prevMonthSummary.finalBalance);
+    const prevPaid = prevMonthId && prevMonthId in paidMap ? paidMap[prevMonthId]! : 0;
+    return roundToTwoDecimals(prevActualSalary - prevPaid);
+  }, [paidMap, prevMonthId, prevMonthSummary, prevOverrideMap]);
+
+  const previousMonthBalance = useMemo(() => {
+    if (monthKeyId in prevOverrideMap) {
+      return prevOverrideMap[monthKeyId]!;
+    }
+    return computedPrevMonthBalance;
+  }, [computedPrevMonthBalance, monthKeyId, prevOverrideMap]);
+
+  const [prevBalanceInput, setPrevBalanceInput] = useState<string>(() =>
+    previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0",
+  );
+  const [paidSalaryInput, setPaidSalaryInput] = useState<string>(() =>
+    paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "",
+  );
+
+  useEffect(() => {
+    setPrevBalanceInput(previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0");
+  }, [monthKeyId, previousMonthBalance]);
+
+  useEffect(() => {
+    setPaidSalaryInput(paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "");
+  }, [monthKeyId, paidMap]);
+
   const dateCheck = useMemo(
     () => inspectAttendanceDate(dateInput, dateConfirmed),
     [dateConfirmed, dateInput],
@@ -505,6 +604,40 @@ function AttendanceSheetCard({
       }),
     [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
   );
+
+  const actualEmployeeSalary = useMemo(
+    () => roundToTwoDecimals(previousMonthBalance + summary.finalBalance),
+    [previousMonthBalance, summary.finalBalance],
+  );
+
+  const paidSalaryValue = useMemo(() => {
+    const parsed = parseSignedMoneyInput(paidSalaryInput);
+    if (parsed !== null) return parsed;
+    return paidMap[monthKeyId] ?? 0;
+  }, [monthKeyId, paidMap, paidSalaryInput]);
+
+  const remainingOrCarryNextMonth = useMemo(
+    () => roundToTwoDecimals(actualEmployeeSalary - paidSalaryValue),
+    [actualEmployeeSalary, paidSalaryValue],
+  );
+
+  const handlePrevBalanceChange = (raw: string) => {
+    setPrevBalanceInput(raw);
+    const parsed = parseSignedMoneyInput(raw);
+    if (parsed === null) return;
+    const nextMap = { ...prevOverrideMap, [monthKeyId]: parsed };
+    setPrevOverrideMap(nextMap);
+    writeSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY, nextMap);
+  };
+
+  const handlePaidSalaryChange = (raw: string) => {
+    setPaidSalaryInput(raw);
+    const parsed = parseSignedMoneyInput(raw);
+    if (parsed === null) return;
+    const nextMap = { ...paidMap, [monthKeyId]: parsed };
+    setPaidMap(nextMap);
+    writeSignedMoneyMap(PAID_SALARY_STORAGE_KEY, nextMap);
+  };
 
   const handleLoadExistingDay = (dateStr: string) => {
     setDateInput(dateStr);
@@ -685,8 +818,12 @@ function AttendanceSheetCard({
     exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
       summary,
+      previousMonthBalance,
+      actualEmployeeSalary,
+      paidSalary: paidSalaryValue,
+      remainingOrCarryNextMonth,
     });
-    toast.success("تم تصدير كشف اليومية إلى ملف Excel (.xlsx) باتجاه من اليمين لليسار");
+    toast.success("تم تصدير كشف اليومية إلى ملف Excel باتجاه من اليمين لليسار");
   };
 
   return (
@@ -748,14 +885,14 @@ function AttendanceSheetCard({
           </div>
         </div>
         <div className="rounded-control border border-line bg-surface-2 p-3">
-          <div className="text-xs text-ink-2">الرصيد التراكمي للشهر</div>
+          <div className="text-xs text-ink-2">رصيد من الشهر السابق</div>
           <div
             className={`mt-1 text-lg font-bold tabular-nums ${
-              summary.finalBalance >= 0 ? "text-emerald-600" : "text-danger"
+              previousMonthBalance >= 0 ? "text-emerald-600" : "text-danger"
             }`}
           >
-            {summary.finalBalance >= 0 ? "ليه: " : "عليه: "}
-            <bdi dir="ltr">{formatExactDecimal(Math.abs(summary.finalBalance))}</bdi>
+            {previousMonthBalance >= 0 ? "له: +" : "عليه: "}
+            <bdi dir="ltr">{formatExactDecimal(previousMonthBalance)}</bdi>
           </div>
         </div>
       </div>
@@ -1204,6 +1341,73 @@ function AttendanceSheetCard({
           </table>
         </div>
       )}
+
+      <div className="mt-5 grid gap-4 rounded-control border border-line bg-surface-2/70 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Field
+          id="staff-prev-month-balance"
+          label="رصيد من الشهر السابق"
+          hint="بالموجب إذا له باقي، أو بالسالب إذا عليه"
+        >
+          <Input
+            id="staff-prev-month-balance"
+            dir="ltr"
+            inputMode="decimal"
+            value={prevBalanceInput}
+            onChange={(e) => handlePrevBalanceChange(e.target.value)}
+            className={`font-bold tabular-nums ${
+              previousMonthBalance >= 0 ? "text-emerald-600" : "text-danger"
+            }`}
+          />
+        </Field>
+
+        <div className="flex flex-col justify-between rounded-control border border-line bg-surface p-3">
+          <span className="text-xs font-semibold text-ink-2">راتب الموظف الفعلي</span>
+          <span
+            className={`mt-1 text-xl font-bold tabular-nums ${
+              actualEmployeeSalary >= 0 ? "text-ink" : "text-danger"
+            }`}
+          >
+            <bdi dir="ltr">{formatExactDecimal(actualEmployeeSalary)}</bdi>
+          </span>
+          <span className="mt-0.5 text-[11px] text-ink-2">
+            مجموع الأيام والخصومات + رصيد الشهر السابق
+          </span>
+        </div>
+
+        <Field
+          id="staff-paid-salary"
+          label="الراتب الذي تم قبضه"
+          hint="أدخل المبلغ الذي تم صرفه فعلياً"
+        >
+          <Input
+            id="staff-paid-salary"
+            dir="ltr"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={paidSalaryInput}
+            onChange={(e) => handlePaidSalaryChange(e.target.value)}
+            className="font-bold tabular-nums"
+          />
+        </Field>
+
+        <div className="flex flex-col justify-between rounded-control border border-line bg-surface p-3">
+          <span className="text-xs font-semibold text-ink-2">
+            {remainingOrCarryNextMonth >= 0
+              ? "المتبقي للموظف (يُرحّل للشهر التالي)"
+              : "رصيد مرحّل عليه للشهر التالي"}
+          </span>
+          <span
+            className={`mt-1 text-xl font-bold tabular-nums ${
+              remainingOrCarryNextMonth >= 0 ? "text-emerald-600" : "text-danger"
+            }`}
+          >
+            <bdi dir="ltr">{formatExactDecimal(remainingOrCarryNextMonth)}</bdi>
+          </span>
+          <span className="mt-0.5 text-[11px] text-ink-2">
+            راتب الموظف الفعلي − الراتب الذي تم قبضه
+          </span>
+        </div>
+      </div>
     </Card>
   );
 }
