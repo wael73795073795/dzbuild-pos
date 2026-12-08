@@ -1,4 +1,5 @@
 import {
+  FolderInput,
   FolderOpen,
   Info,
   Lock,
@@ -9,7 +10,7 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { type ChangeEvent, useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 import { PluginErrorBoundary } from "@/components/plugins/PluginErrorBoundary";
 import { Badge } from "@/components/ui/badge";
@@ -20,11 +21,41 @@ import {
   createPluginHostContext,
   deletePluginById,
   getAllRegisteredPlugins,
+  importExternalAddonFiles,
   refreshPluginsRegistry,
   setPluginEnabled,
 } from "@/lib/plugins/host";
-import type { PluginRefreshResult, RegisteredPlugin } from "@/lib/plugins/types";
+import type {
+  ImportedAddonFile,
+  PluginRefreshResult,
+  RegisteredPlugin,
+} from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
+
+async function fileListToImportedFiles(fileList: FileList): Promise<{
+  files: ImportedAddonFile[];
+  folderName?: string;
+}> {
+  const items: ImportedAddonFile[] = [];
+  let detectedFolder: string | undefined;
+
+  for (let i = 0; i < fileList.length; i++) {
+    const file = fileList.item(i);
+    if (!file) continue;
+    const rel =
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath?.trim() || file.name;
+    if (!detectedFolder && rel.includes("/")) {
+      detectedFolder = rel.split("/")[0];
+    }
+    const buffer = new Uint8Array(await file.arrayBuffer());
+    items.push({
+      relativePath: rel,
+      content: buffer,
+    });
+  }
+
+  return { files: items, folderName: detectedFolder };
+}
 
 export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: boolean }) {
   const session = useSession().data ?? null;
@@ -33,6 +64,10 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
   const [refreshInfo, setRefreshInfo] = useState<PluginRefreshResult | null>(null);
   const [openSettingsId, setOpenSettingsId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  const singleFileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const syncFromStorage = useCallback(() => {
     setPlugins(getAllRegisteredPlugins());
@@ -61,6 +96,27 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
     setPendingDeleteId(null);
     window.dispatchEvent(new Event("dzbuild:plugins-changed"));
     toast.success(result.message);
+  };
+
+  const handleImportFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    e.target.value = "";
+    if (!fileList || fileList.length === 0) return;
+
+    setImporting(true);
+    try {
+      const { files, folderName } = await fileListToImportedFiles(fileList);
+      const result = await importExternalAddonFiles(files, folderName);
+      const nextPlugins = getAllRegisteredPlugins();
+      setPlugins(nextPlugins);
+      setRefreshInfo(result);
+      window.dispatchEvent(new Event("dzbuild:plugins-changed"));
+      toast.success(`تم استيراد الإضافة بنجاح (${result.totalDiscovered} إضافة متاحة)`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "تعذر استيراد الإضافة الخارجية");
+    } finally {
+      setImporting(false);
+    }
   };
 
   const handleToggleEnabled = (plugin: RegisteredPlugin) => {
@@ -98,6 +154,24 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
 
   return (
     <div className="flex flex-col gap-4">
+      <input
+        ref={singleFileInputRef}
+        type="file"
+        accept=".tsx,.ts,.jsx,.js,.json,.plugin.json,image/*"
+        className="hidden"
+        onChange={(e) => void handleImportFiles(e)}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        // @ts-expect-error Chromium/WebView directory selection attribute
+        webkitdirectory=""
+        directory=""
+        className="hidden"
+        onChange={(e) => void handleImportFiles(e)}
+      />
+
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -105,27 +179,49 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
               إدارة الإضافات الخارجية (Plugins)
             </h2>
             <p className="mt-1 text-sm text-ink-2">
-              الإضافات تنزل مقفولة افتراضياً؛ يمكنك تشغيلها أو تعطيلها أو ضبط إعداداتها أو حذف الإضافة مباشرة من هنا.
+              استورد أي إضافة (ملف فردي أو مجلد كامل) من أي مسار على الجهاز ليقرأها البرنامج ويشغّلها دون إعادة تجميع.
             </p>
           </div>
 
-          <Button type="button" variant="primary" onClick={handleRefreshAll}>
-            <RefreshCw aria-hidden className="size-4" />
-            تحديث الإضافات
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={importing}
+              onClick={() => singleFileInputRef.current?.click()}
+            >
+              <FolderInput aria-hidden className="size-4" />
+              {importing ? "جاري الاستيراد..." : "استيراد ملف إضافة"}
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              disabled={importing}
+              onClick={() => folderInputRef.current?.click()}
+            >
+              <FolderOpen aria-hidden className="size-4" />
+              {importing ? "جاري الاستيراد..." : "استيراد مجلد إضافة"}
+            </Button>
+
+            <Button type="button" variant="primary" onClick={handleRefreshAll}>
+              <RefreshCw aria-hidden className="size-4" />
+              تحديث الإضافات
+            </Button>
+          </div>
         </div>
 
         <div className="mt-4 rounded-control border border-line bg-surface-2 p-3 text-xs">
           <div className="flex flex-wrap items-center gap-2 font-bold text-ink">
             <FolderOpen aria-hidden className="size-4 text-brand" />
-            <span>مجلد الإضافات:</span>
+            <span>مجلد الإضافات الخارجية:</span>
             <bdi dir="ltr" className="rounded bg-surface px-2 py-0.5 font-mono text-ink">
               {host.activePluginsFolderPath}
             </bdi>
           </div>
           <p className="mt-1.5 text-ink-2">
-            المسار بجوار ملف التشغيل: <bdi dir="ltr">{host.programPathHint}</bdi> — وفي حال قيود صلاحيات{" "}
-            <bdi dir="ltr">Program Files</bdi> يتم الاعتماد على المسار القابل للكتابة تلقائياً.
+            البرنامج يقرأ الإضافات الخارجية من <bdi dir="ltr">{host.activePluginsFolderPath}</bdi> (ملفات{" "}
+            <bdi dir="ltr">.tsx / .ts / .js / .json</bdi> أو مجلدات كاملة) دون دمج أي إضافة داخل كود البرنامج الأساسي.
           </p>
           {refreshInfo ? (
             <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-bold text-emerald-700 dark:text-emerald-300">
@@ -138,9 +234,10 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
 
       {plugins.length === 0 ? (
         <Card className="text-center">
-          <p className="text-sm font-bold text-ink">لا توجد إضافات حالياً داخل مجلد الإضافات</p>
+          <p className="text-sm font-bold text-ink">لا توجد إضافات خارجية حالياً</p>
           <p className="mt-1 text-xs text-ink-2">
-            ضع ملف إضافة جديدة داخل مجلد <bdi dir="ltr">{host.activePluginsFolderPath}</bdi> ثم اضغط «تحديث الإضافات» لالتقاطها تلقائياً.
+            اضغط «استيراد ملف إضافة» أو «استيراد مجلد إضافة» لاختيار إضافة من أي مكان على الجهاز، أو ضعها في{" "}
+            <bdi dir="ltr">{host.activePluginsFolderPath}</bdi> ثم اضغط «تحديث الإضافات».
           </p>
         </Card>
       ) : (
