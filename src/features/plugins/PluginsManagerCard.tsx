@@ -1,5 +1,4 @@
 import {
-  FolderInput,
   FolderOpen,
   Info,
   Lock,
@@ -10,7 +9,7 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import { type ChangeEvent, useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { PluginErrorBoundary } from "@/components/plugins/PluginErrorBoundary";
 import { Badge } from "@/components/ui/badge";
@@ -21,7 +20,6 @@ import {
   createPluginHostContext,
   deletePluginById,
   getAllRegisteredPlugins,
-  importPluginsFromFileList,
   refreshPluginsRegistry,
   setPluginEnabled,
 } from "@/lib/plugins/host";
@@ -35,10 +33,6 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
   const [refreshInfo, setRefreshInfo] = useState<PluginRefreshResult | null>(null);
   const [openSettingsId, setOpenSettingsId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const syncFromStorage = useCallback(() => {
     setPlugins(getAllRegisteredPlugins());
@@ -67,28 +61,6 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
     setPendingDeleteId(null);
     window.dispatchEvent(new Event("dzbuild:plugins-changed"));
     toast.success(result.message);
-  };
-
-  const handleImportSelection = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    e.target.value = "";
-    if (!files || files.length === 0) return;
-
-    setImporting(true);
-    try {
-      const res = await importPluginsFromFileList(files);
-      setPlugins(res.plugins);
-      setRefreshInfo(res.result);
-      setPendingDeleteId(null);
-      window.dispatchEvent(new Event("dzbuild:plugins-changed"));
-      toast.success(
-        `تم استيراد وتخزين ${res.importedCount} ملف/إضافة داخلياً بنجاح (${res.plugins.length} إجمالي الإضافات)`,
-      );
-    } catch {
-      toast.error("حدث خطأ أثناء استيراد الإضافات المختارة");
-    } finally {
-      setImporting(false);
-    }
   };
 
   const handleToggleEnabled = (plugin: RegisteredPlugin) => {
@@ -133,55 +105,14 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
               إدارة الإضافات الخارجية (Plugins)
             </h2>
             <p className="mt-1 text-sm text-ink-2">
-              يمكنك استيراد ملف أو فولدر كامل يحتوي على الإضافات ليتم تخزينها ومحاكاتها كإضافات داخلية، أو تشغيلها وتعطيلها وضبط إعداداتها مباشرة من هنا.
+              الإضافات تنزل مقفولة افتراضياً؛ يمكنك تشغيلها أو تعطيلها أو ضبط إعداداتها أو حذف الإضافة مباشرة من هنا.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.css,.png,.jpg,.jpeg,.webp,.svg"
-              className="hidden"
-              onChange={(e) => void handleImportSelection(e)}
-            />
-            <input
-              ref={folderInputRef}
-              type="file"
-              multiple
-              // @ts-expect-error webkitdirectory is supported for folder selection in Chromium/WebView
-              webkitdirectory=""
-              directory=""
-              className="hidden"
-              onChange={(e) => void handleImportSelection(e)}
-            />
-
-            <Button
-              type="button"
-              variant="outline"
-              disabled={importing}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <FolderInput aria-hidden className="size-4" />
-              اختيار ملف إضافة
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              disabled={importing}
-              onClick={() => folderInputRef.current?.click()}
-            >
-              <FolderOpen aria-hidden className="size-4" />
-              اختيار فولدر إضافات
-            </Button>
-
-            <Button type="button" variant="primary" disabled={importing} onClick={handleRefreshAll}>
-              <RefreshCw aria-hidden className="size-4" />
-              تحديث الإضافات
-            </Button>
-          </div>
+          <Button type="button" variant="primary" onClick={handleRefreshAll}>
+            <RefreshCw aria-hidden className="size-4" />
+            تحديث الإضافات
+          </Button>
         </div>
 
         <div className="mt-4 rounded-control border border-line bg-surface-2 p-3 text-xs">
@@ -194,7 +125,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
           </div>
           <p className="mt-1.5 text-ink-2">
             المسار بجوار ملف التشغيل: <bdi dir="ltr">{host.programPathHint}</bdi> — وفي حال قيود صلاحيات{" "}
-            <bdi dir="ltr">Program Files</bdi> يتم الاعتماد على المسار القابل للكتابة والمحاكاة الداخلية تلقائياً.
+            <bdi dir="ltr">Program Files</bdi> يتم الاعتماد على المسار القابل للكتابة تلقائياً.
           </p>
           {refreshInfo ? (
             <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-bold text-emerald-700 dark:text-emerald-300">
@@ -209,7 +140,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
         <Card className="text-center">
           <p className="text-sm font-bold text-ink">لا توجد إضافات حالياً داخل مجلد الإضافات</p>
           <p className="mt-1 text-xs text-ink-2">
-            استخدم «اختيار ملف إضافة» أو «اختيار فولدر إضافات» لسحب الإضافات وتخزينها، أو اضغط «تحديث الإضافات».
+            ضع ملف إضافة جديدة داخل مجلد <bdi dir="ltr">{host.activePluginsFolderPath}</bdi> ثم اضغط «تحديث الإضافات» لالتقاطها تلقائياً.
           </p>
         </Card>
       ) : (
