@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, CalendarCheck, Download, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Check, Download, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -24,8 +24,10 @@ import {
   formatExactDecimal,
   formatMinutesAsHoursText,
   formatReadableDateArabic,
+  formatWeekdayArabic,
   getEmployeeDailyHours,
   inspectAttendanceDate,
+  minorToMajorMoney,
   readAllAttendanceRecords,
   roundToTwoDecimals,
   setEmployeeDailyHours,
@@ -440,6 +442,25 @@ function ProfileCard({
   );
 }
 
+interface RowEditDraft {
+  date: string;
+  dateConfirmed: boolean;
+  checkInDec: string;
+  checkInMeridiem: Meridiem;
+  checkOutDec: string;
+  checkOutMeridiem: Meridiem;
+  advance: string;
+  deduction: string;
+}
+
+function parseMajorMoneyInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return 0;
+  const minor = parseAmount(trimmed);
+  if (minor === null || minor < 0) return null;
+  return minorToMajorMoney(minor);
+}
+
 function AttendanceSheetCard({
   employee,
   dailyHours,
@@ -447,7 +468,6 @@ function AttendanceSheetCard({
   employee: StaffProfile;
   dailyHours: number;
 }) {
-  const lang = useLang();
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
   const [records, setRecords] = useState(() => readAllAttendanceRecords());
 
@@ -460,6 +480,9 @@ function AttendanceSheetCard({
   const [advanceInput, setAdvanceInput] = useState<string>("");
   const [deductionInput, setDeductionInput] = useState<string>("");
   const [noteInput, setNoteInput] = useState<string>("");
+
+  const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
 
   const dateCheck = useMemo(
     () => inspectAttendanceDate(dateInput, dateConfirmed),
@@ -494,8 +517,8 @@ function AttendanceSheetCard({
       setCheckInMeridiem(inParsed.meridiem);
       setCheckOutDec(outParsed.decimalText);
       setCheckOutMeridiem(outParsed.meridiem);
-      setAdvanceInput(existing.advanceAmount ? formatAmountInput(existing.advanceAmount, lang) : "");
-      setDeductionInput(existing.deductionAmount ? formatAmountInput(existing.deductionAmount, lang) : "");
+      setAdvanceInput(existing.advanceAmount ? formatExactDecimal(existing.advanceAmount) : "");
+      setDeductionInput(existing.deductionAmount ? formatExactDecimal(existing.deductionAmount) : "");
       setNoteInput(existing.note ?? "");
     }
   };
@@ -531,14 +554,14 @@ function AttendanceSheetCard({
       checkOut24 = parsedOut;
     }
 
-    const adv = advanceInput.trim() === "" ? 0 : parseAmount(advanceInput);
-    if (adv === null || adv < 0) {
+    const adv = parseMajorMoneyInput(advanceInput);
+    if (adv === null) {
       toast.error("قيمة السلفة غير صحيحة");
       return;
     }
 
-    const ded = deductionInput.trim() === "" ? 0 : parseAmount(deductionInput);
-    if (ded === null || ded < 0) {
+    const ded = parseMajorMoneyInput(deductionInput);
+    if (ded === null) {
       toast.error("قيمة الخصم غير صحيحة");
       return;
     }
@@ -549,18 +572,110 @@ function AttendanceSheetCard({
       dateConfirmed: true,
       checkIn24,
       checkOut24,
-      advanceAmount: adv,
-      deductionAmount: ded,
+      advanceAmount: roundToTwoDecimals(adv),
+      deductionAmount: roundToTwoDecimals(ded),
       note: noteInput.trim(),
     });
     setRecords(updated);
     if (dateInput.slice(0, 7) !== selectedMonth) {
       setSelectedMonth(dateInput.slice(0, 7));
     }
+    setCheckInDec("");
+    setCheckOutDec("");
+    setAdvanceInput("");
+    setDeductionInput("");
+    setNoteInput("");
     toast.success("تم تأكيد التاريخ وحفظ يومية الموظف وتحديث الرصيد التراكمي");
   };
 
+  const beginEditRow = (row: (typeof summary.rows)[number]) => {
+    const inParsed = time24hToDecimalAndMeridiem(row.record.checkIn24);
+    const outParsed = time24hToDecimalAndMeridiem(row.record.checkOut24);
+    setEditingRecordId(row.record.id);
+    setEditDraft({
+      date: row.record.date,
+      dateConfirmed: row.record.dateConfirmed !== false,
+      checkInDec: inParsed.decimalText,
+      checkInMeridiem: inParsed.meridiem,
+      checkOutDec: outParsed.decimalText,
+      checkOutMeridiem: outParsed.meridiem,
+      advance: row.record.advanceAmount ? formatExactDecimal(row.record.advanceAmount) : "0",
+      deduction: row.record.deductionAmount ? formatExactDecimal(row.record.deductionAmount) : "0",
+    });
+  };
+
+  const cancelEditRow = () => {
+    setEditingRecordId(null);
+    setEditDraft(null);
+  };
+
+  const commitEditRow = (recordId: string, originalDate: string, originalNote?: string) => {
+    if (!editDraft || !editDraft.date.trim()) {
+      toast.error("يرجى إدخال تاريخ صحيح");
+      return;
+    }
+
+    let checkIn24: string | null = null;
+    if (editDraft.checkInDec.trim() !== "") {
+      const parsedIn = decimalAndMeridiemTo24h(editDraft.checkInDec, editDraft.checkInMeridiem);
+      if (!parsedIn) {
+        toast.error("صيغة وقت الحضور غير صحيحة");
+        return;
+      }
+      checkIn24 = parsedIn;
+    }
+
+    let checkOut24: string | null = null;
+    if (editDraft.checkOutDec.trim() !== "") {
+      const parsedOut = decimalAndMeridiemTo24h(editDraft.checkOutDec, editDraft.checkOutMeridiem);
+      if (!parsedOut) {
+        toast.error("صيغة وقت الانصراف غير صحيحة");
+        return;
+      }
+      checkOut24 = parsedOut;
+    }
+
+    const adv = parseMajorMoneyInput(editDraft.advance);
+    if (adv === null) {
+      toast.error("قيمة السلفة غير صحيحة");
+      return;
+    }
+
+    const ded = parseMajorMoneyInput(editDraft.deduction);
+    if (ded === null) {
+      toast.error("قيمة الخصم غير صحيحة");
+      return;
+    }
+
+    let nextRecords = records;
+    if (editDraft.date !== originalDate) {
+      nextRecords = deleteAttendanceRecord(recordId);
+    }
+
+    nextRecords = upsertAttendanceRecord({
+      userId: employee.userId,
+      date: editDraft.date,
+      dateConfirmed: editDraft.dateConfirmed,
+      checkIn24,
+      checkOut24,
+      advanceAmount: roundToTwoDecimals(adv),
+      deductionAmount: roundToTwoDecimals(ded),
+      note: originalNote ?? "",
+    });
+
+    setRecords(nextRecords);
+    if (editDraft.date.slice(0, 7) !== selectedMonth) {
+      setSelectedMonth(editDraft.date.slice(0, 7));
+    }
+    setEditingRecordId(null);
+    setEditDraft(null);
+    toast.success("تم حفظ التعديلات وتحديث الرصيد التراكمي");
+  };
+
   const handleDeleteRow = (recordId: string) => {
+    if (editingRecordId === recordId) {
+      cancelEditRow();
+    }
     const updated = deleteAttendanceRecord(recordId);
     setRecords(updated);
     toast.success("تم حذف اليوم من السجل");
@@ -570,9 +685,8 @@ function AttendanceSheetCard({
     exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
       summary,
-      formatMoney: (val) => formatExactDecimal(val),
     });
-    toast.success("تم تصدير كشف اليومية إلى ملف Excel (CSV)");
+    toast.success("تم تصدير كشف اليومية إلى ملف Excel (.xlsx) باتجاه من اليمين لليسار");
   };
 
   return (
@@ -782,6 +896,9 @@ function AttendanceSheetCard({
             <thead className="bg-surface-2 text-sm text-ink-2">
               <tr className="h-10">
                 <th scope="col" className="px-2 text-start font-semibold">
+                  اليوم
+                </th>
+                <th scope="col" className="px-2 text-start font-semibold">
                   التاريخ
                 </th>
                 <th scope="col" className="px-2 text-start font-semibold">
@@ -812,43 +929,134 @@ function AttendanceSheetCard({
                   الرصيد التراكمي
                 </th>
                 <th scope="col" className="px-2 text-end font-semibold">
-                  حذف
+                  إجراءات
                 </th>
               </tr>
             </thead>
             <tbody>
               {summary.rows.map((row) => {
                 const isOwedToEmp = row.runningBalance >= 0;
-                const isConfirmedRow = row.record.dateConfirmed !== false;
+                const isEditing = editingRecordId === row.record.id && editDraft !== null;
+                const effectiveDate = isEditing ? editDraft.date : row.record.date;
+                const isConfirmedRow = isEditing
+                  ? editDraft.dateConfirmed
+                  : row.record.dateConfirmed !== false;
+
                 return (
                   <tr
                     key={row.record.id}
                     className="h-10 cursor-pointer border-t border-line even:bg-surface-2 hover:bg-brand-soft/40"
-                    onClick={() => handleLoadExistingDay(row.record.date)}
+                    onClick={() => {
+                      if (!isEditing) handleLoadExistingDay(row.record.date);
+                    }}
                   >
-                    <td className="px-2 tabular-nums">
-                      <bdi dir="ltr">{row.record.date}</bdi>
+                    <td className="px-2 font-semibold whitespace-nowrap">
+                      {formatWeekdayArabic(effectiveDate) || "—"}
                     </td>
-                    <td className="px-2">
-                      <span
-                        className={`inline-block rounded px-1.5 py-0.5 text-xs font-bold ${
-                          isConfirmedRow
-                            ? "bg-emerald-500/15 text-emerald-600"
-                            : "bg-amber-500/20 text-amber-600"
-                        }`}
-                      >
-                        {isConfirmedRow ? "مؤكد" : "غير مؤكد"}
-                      </span>
+
+                    <td className="px-2 tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <Input
+                          type="date"
+                          dir="ltr"
+                          value={editDraft.date}
+                          onChange={(e) => setEditDraft({ ...editDraft, date: e.target.value })}
+                          className="h-8 w-36"
+                        />
+                      ) : (
+                        <bdi dir="ltr">{row.record.date}</bdi>
+                      )}
                     </td>
-                    <td className="px-2 tabular-nums">
-                      <bdi dir="ltr">{row.record.checkIn24 ?? "—"}</bdi>
+
+                    <td className="px-2" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <label className="inline-flex items-center gap-1 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={editDraft.dateConfirmed}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, dateConfirmed: e.target.checked })
+                            }
+                          />
+                          <span>مؤكد</span>
+                        </label>
+                      ) : (
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-xs font-bold ${
+                            isConfirmedRow
+                              ? "bg-emerald-500/15 text-emerald-600"
+                              : "bg-amber-500/20 text-amber-600"
+                          }`}
+                        >
+                          {isConfirmedRow ? "مؤكد" : "غير مؤكد"}
+                        </span>
+                      )}
                     </td>
-                    <td className="px-2 tabular-nums">
-                      <bdi dir="ltr">{row.record.checkOut24 ?? "—"}</bdi>
+
+                    <td className="px-2 tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <div className="flex gap-1">
+                          <Input
+                            dir="ltr"
+                            inputMode="decimal"
+                            value={editDraft.checkInDec}
+                            onChange={(e) => setEditDraft({ ...editDraft, checkInDec: e.target.value })}
+                            className="h-8 w-20"
+                          />
+                          <NativeSelect
+                            aria-label="تعديل فترة الحضور"
+                            value={editDraft.checkInMeridiem}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                checkInMeridiem: e.target.value as Meridiem,
+                              })
+                            }
+                            className="h-8 w-16"
+                          >
+                            <option value="AM">ص</option>
+                            <option value="PM">م</option>
+                          </NativeSelect>
+                        </div>
+                      ) : (
+                        <bdi dir="ltr">{row.record.checkIn24 ?? "—"}</bdi>
+                      )}
                     </td>
+
+                    <td className="px-2 tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <div className="flex gap-1">
+                          <Input
+                            dir="ltr"
+                            inputMode="decimal"
+                            value={editDraft.checkOutDec}
+                            onChange={(e) => setEditDraft({ ...editDraft, checkOutDec: e.target.value })}
+                            className="h-8 w-20"
+                          />
+                          <NativeSelect
+                            aria-label="تعديل فترة الانصراف"
+                            value={editDraft.checkOutMeridiem}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                checkOutMeridiem: e.target.value as Meridiem,
+                              })
+                            }
+                            className="h-8 w-16"
+                          >
+                            <option value="AM">ص</option>
+                            <option value="PM">م</option>
+                          </NativeSelect>
+                        </div>
+                      ) : (
+                        <bdi dir="ltr">{row.record.checkOut24 ?? "—"}</bdi>
+                      )}
+                    </td>
+
                     <td className="px-2 text-end tabular-nums">
                       <bdi dir="ltr">{formatMinutesAsHoursText(row.workedMinutes)}</bdi>
                     </td>
+
                     <td
                       className={`px-2 text-end tabular-nums ${
                         row.diffMinutes > 0
@@ -860,15 +1068,39 @@ function AttendanceSheetCard({
                     >
                       <bdi dir="ltr">{formatMinutesAsHoursText(row.diffMinutes)}</bdi>
                     </td>
+
                     <td className="px-2 text-end font-semibold tabular-nums">
                       <bdi dir="ltr">{formatExactDecimal(row.dayEarned)}</bdi>
                     </td>
-                    <td className="px-2 text-end tabular-nums">
-                      <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.advanceAmount))}</bdi>
+
+                    <td className="px-2 text-end tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <Input
+                          dir="ltr"
+                          inputMode="decimal"
+                          value={editDraft.advance}
+                          onChange={(e) => setEditDraft({ ...editDraft, advance: e.target.value })}
+                          className="h-8 w-24"
+                        />
+                      ) : (
+                        <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.advanceAmount))}</bdi>
+                      )}
                     </td>
-                    <td className="px-2 text-end tabular-nums">
-                      <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.deductionAmount))}</bdi>
+
+                    <td className="px-2 text-end tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <Input
+                          dir="ltr"
+                          inputMode="decimal"
+                          value={editDraft.deduction}
+                          onChange={(e) => setEditDraft({ ...editDraft, deduction: e.target.value })}
+                          className="h-8 w-24"
+                        />
+                      ) : (
+                        <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.deductionAmount))}</bdi>
+                      )}
                     </td>
+
                     <td
                       className={`px-2 text-end font-bold tabular-nums ${
                         isOwedToEmp ? "text-emerald-600" : "text-danger"
@@ -877,21 +1109,58 @@ function AttendanceSheetCard({
                       <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
                       <bdi dir="ltr">{formatExactDecimal(Math.abs(row.runningBalance))}</bdi>
                     </td>
+
                     <td
-                      className="px-2 text-end"
+                      className="px-2 text-end whitespace-nowrap"
                       onClick={(e) => {
                         e.stopPropagation();
                       }}
                     >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label="حذف اليوم"
-                        onClick={() => handleDeleteRow(row.record.id)}
-                      >
-                        <Trash2 aria-hidden className="size-4 text-danger" />
-                      </Button>
+                      {isEditing ? (
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="حفظ التعديل"
+                            onClick={() =>
+                              commitEditRow(row.record.id, row.record.date, row.record.note)
+                            }
+                          >
+                            <Check aria-hidden className="size-4 text-emerald-600" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="إلغاء التعديل"
+                            onClick={cancelEditRow}
+                          >
+                            <X aria-hidden className="size-4 text-ink-2" />
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="تعديل اليوم"
+                            onClick={() => beginEditRow(row)}
+                          >
+                            <Pencil aria-hidden className="size-4 text-brand" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="حذف اليوم"
+                            onClick={() => handleDeleteRow(row.record.id)}
+                          >
+                            <Trash2 aria-hidden className="size-4 text-danger" />
+                          </Button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -899,7 +1168,7 @@ function AttendanceSheetCard({
             </tbody>
             <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
               <tr className="h-11">
-                <td colSpan={4} className="px-2">
+                <td colSpan={5} className="px-2">
                   الإجمالي
                 </td>
                 <td className="px-2 text-end tabular-nums">
