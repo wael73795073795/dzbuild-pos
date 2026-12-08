@@ -19,6 +19,7 @@ export const STORE_LOGO_PLUGIN_FILE_NAME = "store-logo.plugin.json";
 export const LOGIN_LOGO_TARGET = "login.who-is-working.above" as const;
 
 export interface ExtendedStoreLogoSettings extends StoreLogoPluginSettings {
+  [key: string]: unknown;
   displayTarget?: typeof LOGIN_LOGO_TARGET;
 }
 
