@@ -4,6 +4,7 @@ import type { Permission, Session } from "@/lib/ipc/types";
 export type PluginSlotId =
   | "pos.menu.cards"
   | "pos.entry.top"
+  | "login.who-is-working.above"
   | "settings.sections";
 
 export type LogoFitMode = "auto" | "contain" | "cover" | "custom";
