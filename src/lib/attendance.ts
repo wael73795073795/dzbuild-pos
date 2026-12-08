@@ -527,12 +527,6 @@ export function buildMonthlyAttendanceSheet(params: {
   };
 }
 
-/**
- * Exports a genuine Right-To-Left (RTL) .xlsx workbook using SheetJS (xlsx)
- * so Microsoft Excel opens it cleanly without any file-format mismatch warning,
- * starting from right to left (اليوم -> التاريخ -> ... -> الرصيد التراكمي -> ملاحظات)
- * with exact two-decimal numeric precision.
- */
 function escapeXml(val: string | number): string {
   return String(val ?? "")
     .replace(/&/g, "&amp;")
@@ -551,9 +545,20 @@ function escapeXml(val: string | number): string {
 export function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   summary: MonthlyAttendanceSummary;
+  previousMonthBalance?: number;
+  actualEmployeeSalary?: number;
+  paidSalary?: number;
+  remainingOrCarryNextMonth?: number;
   formatMoney?: (amount: number) => string;
 }): void {
-  const { employeeName, summary } = params;
+  const {
+    employeeName,
+    summary,
+    previousMonthBalance = 0,
+    actualEmployeeSalary = roundToTwoDecimals(previousMonthBalance + summary.finalBalance),
+    paidSalary = 0,
+    remainingOrCarryNextMonth = roundToTwoDecimals(actualEmployeeSalary - paidSalary),
+  } = params;
   const r = summary.rates;
 
   const deltaNote =
@@ -598,7 +603,8 @@ export function exportAttendanceToExcelCsv(params: {
         <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(row.record.note ?? "")}</Data></Cell>
       </Row>`;
     })
-    .join("\n");
+    .join("
+");
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
@@ -632,6 +638,7 @@ export function exportAttendanceToExcelCsv(params: {
    <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
    <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
    <Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>
+   <NumberFormat ss:Format="#,##0.00"/>
    <Borders>
     <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
     <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
@@ -687,6 +694,7 @@ export function exportAttendanceToExcelCsv(params: {
    <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
    <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#047857"/>
    <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
+   <NumberFormat ss:Format="#,##0.00"/>
    <Borders>
     <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
     <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
@@ -698,6 +706,7 @@ export function exportAttendanceToExcelCsv(params: {
    <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
    <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#B91C1C"/>
    <Interior ss:Color="#FEF2F2" ss:Pattern="Solid"/>
+   <NumberFormat ss:Format="#,##0.00"/>
    <Borders>
     <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
     <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
@@ -794,7 +803,7 @@ export function exportAttendanceToExcelCsv(params: {
     <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.dailyRate)}</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">سعر الساعة</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.hourlyRate)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">النتيجة النهائية</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">النتيجة النهائية للشهر</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="${summary.finalBalance >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="String">${escapeXml(netStatusText)}</Data></Cell>
    </Row>
 
@@ -825,6 +834,19 @@ export function exportAttendanceToExcelCsv(params: {
     <Cell ss:StyleID="TotalNum"><Data ss:Type="Number">${roundToTwoDecimals(summary.totalAdvances)}</Data></Cell>
     <Cell ss:StyleID="TotalNum"><Data ss:Type="Number">${roundToTwoDecimals(summary.totalDeductions)}</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="${summary.finalBalance >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="String">${escapeXml(netStatusText)}</Data></Cell>
+   </Row>
+
+   <Row ss:Height="12"/>
+
+   <Row ss:Height="26">
+    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">رصيد من الشهر السابق</Data></Cell>
+    <Cell ss:StyleID="${previousMonthBalance >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="Number">${roundToTwoDecimals(previousMonthBalance)}</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">راتب الموظف الفعلي</Data></Cell>
+    <Cell ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(actualEmployeeSalary)}</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">الراتب الذي تم قبضه</Data></Cell>
+    <Cell ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(paidSalary)}</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">المتبقي / مرحّل للشهر التالي</Data></Cell>
+    <Cell ss:StyleID="${remainingOrCarryNextMonth >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="Number">${roundToTwoDecimals(remainingOrCarryNextMonth)}</Data></Cell>
    </Row>
   </Table>
  </Worksheet>
