@@ -3,7 +3,6 @@ import { Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { visibleItems } from "@/app/nav";
-import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { LanguageToggle } from "@/components/language-toggle";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -159,8 +158,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
           </Button>
         </div>
 
-        <PluginSlot slot="pos.entry.top" />
-
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {railShortcuts.map((entry, idx) => {
             const label = t(entry.labelKey);
@@ -202,8 +199,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
               </button>
             );
           })}
-
-          <PluginSlot slot="pos.menu.cards" />
 
           <button
             type="button"
