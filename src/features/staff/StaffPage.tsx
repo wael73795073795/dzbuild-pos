@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, CalendarCheck, Download, Lock, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Download, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -47,6 +47,18 @@ type Open = "advance" | "repay" | "deduct" | null;
 
 /** The highest commission a profile takes (pos-core `staff::COMMISSION_MAX_BP`, 50 %). */
 const COMMISSION_MAX_BP = 5_000;
+
+/**
+ * استخراج اسم اليوم بالعربية من تاريخ بصيغة YYYY-MM-DD
+ */
+function getArabicWeekdayName(dateStr: string): string {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return "";
+  const [year, month, day] = parts;
+  const dt = new Date(year, month - 1, day);
+  if (Number.isNaN(dt.getTime())) return "";
+  return new Intl.DateTimeFormat("ar-EG", { weekday: "long" }).format(dt);
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -247,7 +259,7 @@ function EmployeeFile({
         dailyHours={dailyHours}
         onDailyHoursChange={handleDailyHoursChange}
       />
-      <AttendanceSheetCard employee={employee} dailyHours={dailyHours} />
+      <AttendanceSheetCard employee={employee} dailyHours={dailyHours} isManager={isManager} />
       <Ledger userId={employee.userId} />
       {can("reports.cash") ? <Shifts userId={employee.userId} /> : null}
       {open === "advance" ? <AdvanceDialog employee={employee} onClose={() => setOpen(null)} /> : null}
@@ -443,13 +455,17 @@ function ProfileCard({
 function AttendanceSheetCard({
   employee,
   dailyHours,
+  isManager,
 }: {
   employee: StaffProfile;
   dailyHours: number;
+  isManager: boolean;
 }) {
   const lang = useLang();
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
   const [records, setRecords] = useState(() => readAllAttendanceRecords());
+  const [editingDate, setEditingDate] = useState<string | null>(null);
 
   const [dateInput, setDateInput] = useState<string>(() => todayDateString());
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
@@ -461,14 +477,20 @@ function AttendanceSheetCard({
   const [deductionInput, setDeductionInput] = useState<string>("");
   const [noteInput, setNoteInput] = useState<string>("");
 
+  // تحويل المرتب الشهري من وحدات البرنامج الصغرى (سنتيم / ×100) إلى القيمة الفعلية الصحيحة
+  const normalizedMonthlySalary = useMemo(() => {
+    if (employee.monthlySalary === null || employee.monthlySalary === undefined) return null;
+    return employee.monthlySalary / 100;
+  }, [employee.monthlySalary]);
+
   const dateCheck = useMemo(
     () => inspectAttendanceDate(dateInput, dateConfirmed),
     [dateConfirmed, dateInput],
   );
 
   const rates = useMemo(
-    () => calculateMonthRates(employee.monthlySalary, dailyHours, selectedMonth),
-    [dailyHours, employee.monthlySalary, selectedMonth],
+    () => calculateMonthRates(normalizedMonthlySalary, dailyHours, selectedMonth),
+    [dailyHours, normalizedMonthlySalary, selectedMonth],
   );
 
   const summary = useMemo(
@@ -476,32 +498,69 @@ function AttendanceSheetCard({
       buildMonthlyAttendanceSheet({
         userId: employee.userId,
         monthKey: selectedMonth,
-        monthlySalary: employee.monthlySalary,
+        monthlySalary: normalizedMonthlySalary,
         expectedDailyHours: dailyHours,
         records,
       }),
-    [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
+    [dailyHours, employee.userId, normalizedMonthlySalary, records, selectedMonth],
   );
 
-  const handleLoadExistingDay = (dateStr: string) => {
+  // ترتيب الصفوف تصاعدياً من الأقدم للأحدث بحيث ينزل كل يوم جديد تحت اليوم السابق فوق الإجمالي دائماً
+  const orderedRows = useMemo(() => {
+    return [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
+  }, [summary.rows]);
+
+  const resetFormToNewDay = () => {
+    setEditingDate(null);
+    setDateInput(todayDateString());
+    setDateConfirmed(true);
+    setCheckInDec("");
+    setCheckInMeridiem("AM");
+    setCheckOutDec("");
+    setCheckOutMeridiem("PM");
+    setAdvanceInput("");
+    setDeductionInput("");
+    setNoteInput("");
+  };
+
+  const handleLoadExistingDay = (dateStr: string, activateManagerEdit = false) => {
+    if (activateManagerEdit && !isManager) {
+      toast.error("تعديل السجلات متاح للمدير فقط");
+      return;
+    }
     setDateInput(dateStr);
     const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
     setDateConfirmed(existing ? existing.dateConfirmed !== false : dateStr === todayDateString());
     if (existing) {
+      if (activateManagerEdit) {
+        setEditingDate(dateStr);
+      }
       const inParsed = time24hToDecimalAndMeridiem(existing.checkIn24);
       const outParsed = time24hToDecimalAndMeridiem(existing.checkOut24);
       setCheckInDec(inParsed.decimalText);
       setCheckInMeridiem(inParsed.meridiem);
       setCheckOutDec(outParsed.decimalText);
       setCheckOutMeridiem(outParsed.meridiem);
-      setAdvanceInput(existing.advanceAmount ? formatAmountInput(existing.advanceAmount, lang) : "");
-      setDeductionInput(existing.deductionAmount ? formatAmountInput(existing.deductionAmount, lang) : "");
+      // تحويل السلفة والخصم المخزنين بالوحدة الأساسية إلى صيغة الإدخال (×100 لـ formatAmountInput)
+      setAdvanceInput(
+        existing.advanceAmount ? formatAmountInput(Math.round(existing.advanceAmount * 100), lang) : "",
+      );
+      setDeductionInput(
+        existing.deductionAmount ? formatAmountInput(Math.round(existing.deductionAmount * 100), lang) : "",
+      );
       setNoteInput(existing.note ?? "");
+      if (activateManagerEdit) {
+        formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     }
   };
 
   const handleSaveDay = (e: FormEvent) => {
     e.preventDefault();
+    if (editingDate && !isManager) {
+      toast.error("تعديل السجلات متاح للمدير فقط");
+      return;
+    }
     if (!dateInput || !dateCheck.validFormat) {
       toast.error(dateCheck.warningMessage ?? "اختر تاريخاً صحيحاً أولاً");
       return;
@@ -519,6 +578,8 @@ function AttendanceSheetCard({
         return;
       }
       checkIn24 = parsedIn;
+    } else if (editingDate) {
+      checkIn24 = null;
     }
 
     let checkOut24: string | null | undefined = undefined;
@@ -529,19 +590,24 @@ function AttendanceSheetCard({
         return;
       }
       checkOut24 = parsedOut;
+    } else if (editingDate) {
+      checkOut24 = null;
     }
 
-    const adv = advanceInput.trim() === "" ? 0 : parseAmount(advanceInput);
-    if (adv === null || adv < 0) {
+    // parseAmount يعيد المبلغ بوحدات البرنامج الصغرى (×100)، فنقسم على 100 لتوحيد العملة مع أجر اليوم والساعة
+    const advMinor = advanceInput.trim() === "" ? 0 : parseAmount(advanceInput);
+    if (advMinor === null || advMinor < 0) {
       toast.error("قيمة السلفة غير صحيحة");
       return;
     }
+    const adv = roundToTwoDecimals(advMinor / 100);
 
-    const ded = deductionInput.trim() === "" ? 0 : parseAmount(deductionInput);
-    if (ded === null || ded < 0) {
+    const dedMinor = deductionInput.trim() === "" ? 0 : parseAmount(deductionInput);
+    if (dedMinor === null || dedMinor < 0) {
       toast.error("قيمة الخصم غير صحيحة");
       return;
     }
+    const ded = roundToTwoDecimals(dedMinor / 100);
 
     const updated = upsertAttendanceRecord({
       userId: employee.userId,
@@ -557,22 +623,38 @@ function AttendanceSheetCard({
     if (dateInput.slice(0, 7) !== selectedMonth) {
       setSelectedMonth(dateInput.slice(0, 7));
     }
-    toast.success("تم تأكيد التاريخ وحفظ يومية الموظف وتحديث الرصيد التراكمي");
+    const wasEditing = Boolean(editingDate);
+    setEditingDate(null);
+    toast.success(
+      wasEditing
+        ? "تم حفظ تعديلات اليوم وإعادة حساب اليومية والرصيد التراكمي"
+        : "تم تأكيد التاريخ وحفظ يومية الموظف وتحديث الرصيد التراكمي",
+    );
   };
 
   const handleDeleteRow = (recordId: string) => {
+    if (!isManager) {
+      toast.error("حذف السجلات متاح للمدير فقط");
+      return;
+    }
     const updated = deleteAttendanceRecord(recordId);
     setRecords(updated);
+    if (editingDate) {
+      setEditingDate(null);
+    }
     toast.success("تم حذف اليوم من السجل");
   };
 
   const handleExportExcel = () => {
     exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
-      summary,
+      summary: {
+        ...summary,
+        rows: orderedRows,
+      },
       formatMoney: (val) => formatExactDecimal(val),
     });
-    toast.success("تم تصدير كشف اليومية إلى ملف Excel (CSV)");
+    toast.success("تم تصدير كشف اليومية إلى ملف Excel");
   };
 
   return (
@@ -647,9 +729,26 @@ function AttendanceSheetCard({
       </div>
 
       <form
+        ref={formRef}
         onSubmit={handleSaveDay}
-        className="mt-4 flex flex-col gap-3 rounded-control border border-line bg-surface-2/60 p-3"
+        className={`mt-4 flex flex-col gap-3 rounded-control border p-3 ${
+          editingDate
+            ? "border-brand bg-brand-soft/25"
+            : "border-line bg-surface-2/60"
+        }`}
       >
+        {editingDate ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-brand/10 px-3 py-1.5 text-xs font-bold text-brand">
+            <span>
+              وضع تعديل المدير: جاري تعديل يوم {getArabicWeekdayName(editingDate)} ({editingDate})
+            </span>
+            <Button type="button" variant="ghost" size="sm" onClick={resetFormToNewDay}>
+              <X aria-hidden className="size-4" />
+              إلغاء التعديل
+            </Button>
+          </div>
+        ) : null}
+
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <Field id="att-date" label="التاريخ">
             <Input
@@ -657,6 +756,7 @@ function AttendanceSheetCard({
               type="date"
               dir="ltr"
               value={dateInput}
+              disabled={Boolean(editingDate)}
               onChange={(e) => {
                 const next = e.target.value;
                 setDateInput(next);
@@ -720,7 +820,7 @@ function AttendanceSheetCard({
           <div className="flex items-end">
             <Button type="submit" variant="primary" className="w-full" disabled={!dateCheck.isTrusted}>
               <Plus aria-hidden />
-              حفظ اليوم
+              {editingDate ? "حفظ التعديل" : "حفظ اليوم"}
             </Button>
           </div>
         </div>
@@ -748,7 +848,7 @@ function AttendanceSheetCard({
             ) : null}
           </div>
 
-          {!dateCheck.isToday && dateCheck.validFormat ? (
+          {!dateCheck.isToday && dateCheck.validFormat && !editingDate ? (
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex cursor-pointer items-center gap-1.5 font-bold text-ink">
                 <input
@@ -774,13 +874,16 @@ function AttendanceSheetCard({
         </div>
       </form>
 
-      {summary.rows.length === 0 ? (
+      {orderedRows.length === 0 ? (
         <p className="mt-4 text-ink-2">لا توجد سجلات حضور أو سلف أو خصومات في شهر {selectedMonth}.</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full border-collapse">
             <thead className="bg-surface-2 text-sm text-ink-2">
               <tr className="h-10">
+                <th scope="col" className="px-2 text-start font-semibold">
+                  اليوم
+                </th>
                 <th scope="col" className="px-2 text-start font-semibold">
                   التاريخ
                 </th>
@@ -812,20 +915,28 @@ function AttendanceSheetCard({
                   الرصيد التراكمي
                 </th>
                 <th scope="col" className="px-2 text-end font-semibold">
-                  حذف
+                  إجراءات
                 </th>
               </tr>
             </thead>
             <tbody>
-              {summary.rows.map((row) => {
+              {orderedRows.map((row) => {
                 const isOwedToEmp = row.runningBalance >= 0;
                 const isConfirmedRow = row.record.dateConfirmed !== false;
+                const isBeingEdited = editingDate === row.record.date;
+                const weekdayName = getArabicWeekdayName(row.record.date);
                 return (
                   <tr
                     key={row.record.id}
-                    className="h-10 cursor-pointer border-t border-line even:bg-surface-2 hover:bg-brand-soft/40"
-                    onClick={() => handleLoadExistingDay(row.record.date)}
+                    className={`h-10 border-t border-line transition-colors ${
+                      isBeingEdited
+                        ? "bg-brand-soft/50 font-semibold"
+                        : "even:bg-surface-2 hover:bg-brand-soft/30"
+                    }`}
                   >
+                    <td className="px-2 font-semibold text-ink">
+                      {weekdayName || "—"}
+                    </td>
                     <td className="px-2 tabular-nums">
                       <bdi dir="ltr">{row.record.date}</bdi>
                     </td>
@@ -877,21 +988,33 @@ function AttendanceSheetCard({
                       <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
                       <bdi dir="ltr">{formatExactDecimal(Math.abs(row.runningBalance))}</bdi>
                     </td>
-                    <td
-                      className="px-2 text-end"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                      }}
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label="حذف اليوم"
-                        onClick={() => handleDeleteRow(row.record.id)}
-                      >
-                        <Trash2 aria-hidden className="size-4 text-danger" />
-                      </Button>
+                    <td className="px-2 text-end">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {isManager ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            title="تعديل بيانات اليوم"
+                            aria-label="تعديل بيانات اليوم"
+                            onClick={() => handleLoadExistingDay(row.record.date, true)}
+                          >
+                            <Pencil aria-hidden className="size-4 text-brand" />
+                          </Button>
+                        ) : null}
+                        {isManager ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            title="حذف اليوم"
+                            aria-label="حذف اليوم"
+                            onClick={() => handleDeleteRow(row.record.id)}
+                          >
+                            <Trash2 aria-hidden className="size-4 text-danger" />
+                          </Button>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -899,7 +1022,7 @@ function AttendanceSheetCard({
             </tbody>
             <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
               <tr className="h-11">
-                <td colSpan={4} className="px-2">
+                <td colSpan={5} className="px-2">
                   الإجمالي
                 </td>
                 <td className="px-2 text-end tabular-nums">
