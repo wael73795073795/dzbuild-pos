@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Avatar } from "@/components/avatar";
 import { LanguageToggle } from "@/components/language-toggle";
 import { PinPad } from "@/components/pin-pad";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { Button } from "@/components/ui/button";
 import { DemoRibbon } from "@/app/DemoRibbon";
 import { LicenseBanner } from "@/features/license/LicenseBanner";
@@ -46,6 +47,7 @@ export function LoginScreen() {
       <DemoRibbon />
       <LicenseBanner withLink={false} />
       <header className="flex items-center gap-3 px-6 py-4">
+        <PluginSlot slot="login.logo" />
         <img src={markUrl} alt="" className="size-10" />
         <p className="text-xl font-bold">{shopName || t("common:appName")}</p>
       </header>
@@ -80,6 +82,9 @@ export function LoginScreen() {
           </section>
         ) : (
           <section className="flex w-full max-w-4xl flex-col items-center gap-6">
+            <div className="w-full">
+              <PluginSlot slot="login.banner" />
+            </div>
             <h1 className="text-3xl font-bold">{t("auth:login.title")}</h1>
             <p className="text-ink-2">{t("auth:login.subtitle")}</p>
             {tiles.data && tiles.data.length === 0 ? <p role="alert">{t("auth:login.noUsers")}</p> : null}
@@ -115,8 +120,8 @@ export function LoginScreen() {
 }
 
 /** Stand for the PINs while the sentence is split around them; never rendered. */
-const OWNER_SLOT = "\uE000";
-const CASHIER_SLOT = "\uE001";
+const OWNER_SLOT = "";
+const CASHIER_SLOT = "";
 
 /** ONB-002: the demo's PINs under the tiles, each in its own left-to-right island. */
 function DemoPins() {
@@ -124,7 +129,7 @@ function DemoPins() {
   const demo = useDemoStatus().data;
   if (!demo?.active || demo.ownerPin === null || demo.cashierPin === null) return null;
   const pinOf = { [OWNER_SLOT]: demo.ownerPin, [CASHIER_SLOT]: demo.cashierPin };
-  const parts = t("common:demo.pins", { owner: OWNER_SLOT, cashier: CASHIER_SLOT }).split(/(\uE000|\uE001)/u);
+  const parts = t("common:demo.pins", { owner: OWNER_SLOT, cashier: CASHIER_SLOT }).split(/(|)/u);
   return (
     <p className="rounded-control bg-warn-soft px-4 py-2 text-lg">
       {parts.map((part) =>
