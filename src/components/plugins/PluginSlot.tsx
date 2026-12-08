@@ -1,12 +1,21 @@
+import { RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/ipc/auth";
 import {
   createPluginHostContext,
+  CUSTOMIZE_MODE_EVENT,
+  FOLDER_FILES_KEY,
   getAllRegisteredPlugins,
+  getPluginCustomizeMode,
+  PLUGINS_CHANGED_EVENT,
+  resetPluginSettings,
+  stopPluginCustomizeMode,
+  updatePluginSettings,
 } from "@/lib/plugins/host";
 import type {
   LogoFitMode,
+  PluginCustomizeModeState,
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
@@ -93,13 +102,66 @@ function ExternalDynamicSlotRenderer({
   );
 }
 
+function CustomizeModeBanner({
+  slot,
+  customizeMode,
+  onReset,
+  onDone,
+}: {
+  slot: PluginSlotId;
+  customizeMode: PluginCustomizeModeState;
+  onReset: () => void;
+  onDone: () => void;
+}) {
+  if (!customizeMode.active || !customizeMode.pluginId) return null;
+  if (!customizeMode.targetSlots.includes(slot)) return null;
+
+  return (
+    <div
+      data-plugin-customize-banner="true"
+      data-customize-plugin-id={customizeMode.pluginId}
+      data-customize-slot={slot}
+      className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-brand/50 bg-brand/10 px-3 py-2 text-xs"
+    >
+      <div className="flex items-center gap-2 font-bold text-ink">
+        <SlidersHorizontal aria-hidden className="size-4 text-brand" />
+        <span>
+          وضع تخصيص الإضافة نشط: «{customizeMode.pluginName}» (المكان: <bdi dir="ltr">{slot}</bdi>)
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onReset}
+          className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 font-bold text-ink hover:bg-surface-2"
+        >
+          <RotateCcw aria-hidden className="size-3.5" />
+          <span>رجوع للوضع الافتراضي</span>
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="inline-flex items-center gap-1 rounded bg-brand px-2.5 py-1 font-bold text-white hover:opacity-90"
+        >
+          <X aria-hidden className="size-3.5" />
+          <span>إنهاء التخصيص</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function PluginSlot({ slot }: { slot: PluginSlotId }) {
   const session = useSession().data ?? null;
   const lang = useLang();
   const [plugins, setPlugins] = useState<RegisteredPlugin[]>(() => getAllRegisteredPlugins());
+  const [customizeMode, setCustomizeMode] = useState<PluginCustomizeModeState>(() =>
+    getPluginCustomizeMode(),
+  );
 
   const reload = useCallback(() => {
     setPlugins(getAllRegisteredPlugins());
+    setCustomizeMode(getPluginCustomizeMode());
   }, []);
 
   useEffect(() => {
@@ -107,17 +169,20 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       if (
         e.key === "dzbuild_plugins_runtime_state_v1" ||
         e.key === "dzbuild_external_plugins_registry_v1" ||
-        e.key === "dzbuild_plugins_folder_files_v1"
+        e.key === FOLDER_FILES_KEY ||
+        e.key === "dzbuild_plugins_customize_mode_v1"
       ) {
         reload();
       }
     };
     const onCustom = () => reload();
     window.addEventListener("storage", onStorage);
-    window.addEventListener("dzbuild:plugins-changed", onCustom);
+    window.addEventListener(PLUGINS_CHANGED_EVENT, onCustom);
+    window.addEventListener(CUSTOMIZE_MODE_EVENT, onCustom);
     return () => {
       window.removeEventListener("storage", onStorage);
-      window.removeEventListener("dzbuild:plugins-changed", onCustom);
+      window.removeEventListener(PLUGINS_CHANGED_EVENT, onCustom);
+      window.removeEventListener(CUSTOMIZE_MODE_EVENT, onCustom);
     };
   }, [reload]);
 
@@ -131,7 +196,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     },
     onPluginsUpdated: (nextPlugins) => {
       setPlugins(nextPlugins);
-      window.dispatchEvent(new Event("dzbuild:plugins-changed"));
+      setCustomizeMode(getPluginCustomizeMode());
     },
   });
 
@@ -144,12 +209,29 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     return true;
   });
 
-  if (matching.length === 0) {
+  const showCustomizeHere = customizeMode.active && customizeMode.targetSlots.includes(slot);
+
+  if (matching.length === 0 && !showCustomizeHere) {
     return null;
   }
 
   return (
     <>
+      <CustomizeModeBanner
+        slot={slot}
+        customizeMode={customizeMode}
+        onReset={() => {
+          if (!customizeMode.pluginId) return;
+          resetPluginSettings(customizeMode.pluginId);
+          reload();
+          toast.success("تمت إعادة إعدادات الإضافة إلى الوضع الافتراضي");
+        }}
+        onDone={() => {
+          stopPluginCustomizeMode(customizeMode.pluginId ?? undefined);
+          reload();
+          toast.info("تم إنهاء وضع التخصيص");
+        }}
+      />
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
         const Renderer =
@@ -158,13 +240,46 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
             <ExternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
           ));
 
+        const isCustomizingThis =
+          customizeMode.active && customizeMode.pluginId === plugin.definition.id;
+        const effectivePlugin: RegisteredPlugin = isCustomizingThis
+          ? {
+              ...plugin,
+              state: {
+                ...plugin.state,
+                settings: {
+                  ...plugin.state.settings,
+                  customizeMode: true,
+                },
+              },
+            }
+          : plugin;
+
+        const effectiveHost = {
+          ...host,
+          updatePluginSettings: (
+            pid: string,
+            patch: Record<string, unknown>,
+            opts?: { replace?: boolean },
+          ) => {
+            const res = updatePluginSettings(pid, patch, opts);
+            reload();
+            return res;
+          },
+          resetPluginSettings: (pid: string) => {
+            const res = resetPluginSettings(pid);
+            reload();
+            return res;
+          },
+        };
+
         return (
           <PluginErrorBoundary
             key={`${slot}:${plugin.definition.id}`}
             pluginId={plugin.definition.id}
             pluginName={plugin.definition.name}
           >
-            <Renderer plugin={plugin} host={host} />
+            <Renderer plugin={effectivePlugin} host={effectiveHost} />
           </PluginErrorBoundary>
         );
       })}
