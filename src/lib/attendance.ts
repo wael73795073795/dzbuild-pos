@@ -1,3 +1,5 @@
+import * as XLSX from "xlsx";
+
 export type Meridiem = "AM" | "PM";
 
 export interface DailyAttendanceRecord {
@@ -13,9 +15,9 @@ export interface DailyAttendanceRecord {
   checkIn24: string | null;
   /** 24h format HH:mm, or null if not entered */
   checkOut24: string | null;
-  /** Advance amount in minor/money units (same scale as monthlySalary) */
+  /** Advance amount in major units (normalized from minor units if needed) */
   advanceAmount: number;
-  /** Deduction amount in minor/money units (same scale as monthlySalary) */
+  /** Deduction amount in major units (normalized from minor units if needed) */
   deductionAmount: number;
   note?: string;
   updatedAt: number;
@@ -39,7 +41,7 @@ export interface ComputedDayRow {
   diffMinutes: number;
   /** Exact earned amount for this day based on actual worked minutes (full floating precision) */
   dayEarnedExact: number;
-  /** Earned amount rounded to 2 decimal places (or integer if minor-unit) for clean display */
+  /** Earned amount rounded to 2 decimal places for clean display */
   dayEarned: number;
   /** Net day effect before end-of-month deduction settlement (exact) */
   dayNetBeforeDeduction: number;
@@ -54,7 +56,7 @@ export interface MonthRateSummary {
   month: number; // 1..12
   monthKey: string; // YYYY-MM
   daysInMonth: number;
-  /** Base monthly salary entered in profile (based on a 30-day standard month) */
+  /** Base monthly salary entered in profile (normalized major units, 30-day standard month) */
   baseMonthlySalary: number;
   /** Effective monthly salary = (baseMonthlySalary / 30) * daysInMonth */
   effectiveMonthlySalary: number;
@@ -89,15 +91,25 @@ const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_records_v1";
 const DEFAULT_DAILY_HOURS = 8;
 const STANDARD_MONTH_DAYS = 30;
 
+/**
+ * Converts minor-unit stored amounts (cents/piastres, i.e., integer * 100) to major currency units
+ * with exact precision. Note: pos-core stores monetary fields (monthlySalary, parseAmount) in
+ * minor units (x100). Dividing by 100 restores the exact major currency figure.
+ */
+export function minorToMajorMoney(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value)) return 0;
+  return Math.round(value) / 100;
+}
+
 export function roundToTwoDecimals(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 export function formatExactDecimal(value: number): string {
-  if (!Number.isFinite(value)) return "0";
+  if (!Number.isFinite(value)) return "0.00";
   const rounded = roundToTwoDecimals(value);
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+  return rounded.toFixed(2);
 }
 
 export function readAllDailyHours(): Record<string, number> {
@@ -365,8 +377,11 @@ export function calculateMonthRates(
   const daysInMonth = getDaysInMonth(year, month);
   const safeHours = expectedDailyHours > 0 ? expectedDailyHours : DEFAULT_DAILY_HOURS;
   const expectedDailyMinutes = Math.round(safeHours * 60);
-  const baseMonthlySalary = monthlySalary && monthlySalary > 0 ? monthlySalary : 0;
 
+  // Convert minor units (stored x100 in pos-core) to exact major currency units
+  const baseMonthlySalary = monthlySalary && monthlySalary > 0 ? minorToMajorMoney(monthlySalary) : 0;
+
+  // Keep full floating precision for rates so minute-by-minute multiplication has zero rounding drift
   const dailyRate = baseMonthlySalary / STANDARD_MONTH_DAYS;
   const daysDeltaFrom30 = daysInMonth - STANDARD_MONTH_DAYS;
   const effectiveMonthlySalary =
@@ -473,13 +488,14 @@ export function buildMonthlyAttendanceSheet(params: {
     const expectedMinutes = hasAttendance ? rates.expectedDailyMinutes : 0;
     const diffMinutes = hasAttendance ? workedMinutes - expectedMinutes : 0;
 
+    // Exact calculation in full floating precision, rounded only at output
     const dayEarnedExact = workedMinutes * rates.minuteRate;
     const advanceAmount = rec.advanceAmount || 0;
     const deductionAmount = rec.deductionAmount || 0;
 
-    const dayNetBeforeDeduction = dayEarnedExact - advanceAmount;
+    const dayNetBeforeDeduction = dayEarnedExact - advanceAmount - deductionAmount;
     exactRunningBalance += dayNetBeforeDeduction;
-    exactRunningBalanceWithDeductions += dayNetBeforeDeduction - deductionAmount;
+    exactRunningBalanceWithDeductions += dayNetBeforeDeduction;
 
     totalWorkedMinutes += workedMinutes;
     totalExpectedMinutes += expectedMinutes;
@@ -513,25 +529,16 @@ export function buildMonthlyAttendanceSheet(params: {
   };
 }
 
-function escapeXml(val: string | number): string {
-  return String(val ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
 /**
- * Generates a native Right-To-Left (RTL) formatted Excel workbook (.xls / SpreadsheetML XML)
- * with real columns, borders, header fills, summary cards, zebra striping, number cells,
- * and totals row so Microsoft Excel opens it directly as a clean structured table—never
- * raw comma-separated text in a single column.
+ * Exports a genuine Right-To-Left (RTL) .xlsx workbook using SheetJS (xlsx)
+ * so Microsoft Excel opens it cleanly without any file-format mismatch warning,
+ * starting from right to left (اليوم -> التاريخ -> ... -> الرصيد التراكمي -> ملاحظات)
+ * with exact two-decimal numeric precision.
  */
 export function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   summary: MonthlyAttendanceSummary;
-  formatMoney: (amount: number) => string;
+  formatMoney?: (amount: number) => string;
 }): void {
   const { employeeName, summary } = params;
   const r = summary.rates;
@@ -548,273 +555,133 @@ export function exportAttendanceToExcelCsv(params: {
       ? `صافي مستحق للموظف (ليه): ${formatExactDecimal(summary.finalBalance)}`
       : `صافي مستحق على الموظف (عليه): ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
 
-  const dataRowsXml = summary.rows
-    .map((row, index) => {
-      const styleRow = index % 2 === 1 ? "DataAlt" : "Data";
-      const balanceStyle = row.runningBalance >= 0 ? "PosNum" : "NegNum";
-      const diffStyle =
-        row.diffMinutes > 0 ? "PosText" : row.diffMinutes < 0 ? "NegText" : styleRow;
-      const balanceText =
-        row.runningBalance >= 0
-          ? `ليه ${formatExactDecimal(row.runningBalance)}`
-          : `عليه ${formatExactDecimal(Math.abs(row.runningBalance))}`;
-      const weekday = formatWeekdayArabic(row.record.date) || "-";
-      const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
+  const sortedRows = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
 
-      return `<Row ss:Height="24">
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(weekday)}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(row.record.date)}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(dateStatus)}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(formatTime24ToArabic12h(row.record.checkIn24))}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(formatTime24ToArabic12h(row.record.checkOut24))}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(formatMinutesAsHoursText(row.workedMinutes))}</Data></Cell>
-        <Cell ss:StyleID="${diffStyle}"><Data ss:Type="String">${escapeXml(formatMinutesAsHoursText(row.diffMinutes))}</Data></Cell>
-        <Cell ss:StyleID="NumCell"><Data ss:Type="Number">${roundToTwoDecimals(row.dayEarned)}</Data></Cell>
-        <Cell ss:StyleID="NumCell"><Data ss:Type="Number">${roundToTwoDecimals(row.record.advanceAmount)}</Data></Cell>
-        <Cell ss:StyleID="NumCell"><Data ss:Type="Number">${roundToTwoDecimals(row.record.deductionAmount)}</Data></Cell>
-        <Cell ss:StyleID="${balanceStyle}"><Data ss:Type="String">${escapeXml(balanceText)}</Data></Cell>
-        <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(row.record.note ?? "")}</Data></Cell>
-      </Row>`;
-    })
-    .join("\n");
+  const aoa: (string | number)[][] = [
+    [`كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`],
+    [
+      "اسم الموظف",
+      employeeName,
+      "الشهر وأيامه",
+      `${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`,
+      "المرتب الأساسي (30 يوم)",
+      roundToTwoDecimals(r.baseMonthlySalary),
+      `مرتب الشهر (${r.daysInMonth} يوم)`,
+      roundToTwoDecimals(r.effectiveMonthlySalary),
+    ],
+    [
+      "الساعات اليومية",
+      r.expectedDailyHours,
+      "أجر اليوم (المرتب ÷ 30)",
+      roundToTwoDecimals(r.dailyRate),
+      "سعر الساعة",
+      roundToTwoDecimals(r.hourlyRate),
+      "النتيجة النهائية",
+      netStatusText,
+    ],
+    [],
+    [
+      "اليوم",
+      "التاريخ",
+      "تأكيد التاريخ",
+      "وقت الحضور",
+      "وقت الانصراف",
+      "الساعات الفعلية",
+      "الفرق (زيادة/نقص)",
+      "مستحق اليوم",
+      "السلف",
+      "الخصم",
+      "الرصيد التراكمي",
+      "ملاحظات",
+    ],
+  ];
 
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:o="urn:schemas-microsoft-com:office:office"
- xmlns:x="urn:schemas-microsoft-com:office:excel"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:html="http://www.w3.org/TR/REC-html40">
- <Styles>
-  <Style ss:ID="Default" ss:Name="Normal">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Color="#1E293B"/>
-  </Style>
-  <Style ss:ID="TitleBanner">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="14" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#1E3A5F" ss:Pattern="Solid"/>
-  </Style>
-  <Style ss:ID="MetaLabel">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#1E3A5F"/>
-   <Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="MetaValue">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
-   <Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="TableHeader">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
-   <Interior ss:Color="#0F4C81" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="Data">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Color="#0F172A"/>
-   <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="DataAlt">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Color="#0F172A"/>
-   <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="NumCell">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
-   <NumberFormat ss:Format="#,##0.00"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="PosNum">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#047857"/>
-   <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="NegNum">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#B91C1C"/>
-   <Interior ss:Color="#FEF2F2" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="PosText">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#047857"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="NegText">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="10" ss:Bold="1" ss:Color="#B91C1C"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="TotalRow">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="11" ss:Bold="1" ss:Color="#0F172A"/>
-   <Interior ss:Color="#DBEAFE" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
-   </Borders>
-  </Style>
-  <Style ss:ID="TotalNum">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:ReadingOrder="RightToLeft"/>
-   <Font ss:FontName="Tahoma" ss:Size="11" ss:Bold="1" ss:Color="#0F172A"/>
-   <NumberFormat ss:Format="#,##0.00"/>
-   <Interior ss:Color="#DBEAFE" ss:Pattern="Solid"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
-   </Borders>
-  </Style>
- </Styles>
- <Worksheet ss:Name="كشف الحضور والمرتب">
-  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
-   <DisplayRightToLeft/>
-  </WorksheetOptions>
-  <Table ss:DefaultColumnWidth="95" ss:DefaultRowHeight="22">
-   <Column ss:Index="1" ss:Width="95"/>
-   <Column ss:Index="2" ss:Width="95"/>
-   <Column ss:Index="3" ss:Width="85"/>
-   <Column ss:Index="4" ss:Width="115"/>
-   <Column ss:Index="5" ss:Width="115"/>
-   <Column ss:Index="6" ss:Width="105"/>
-   <Column ss:Index="7" ss:Width="105"/>
-   <Column ss:Index="8" ss:Width="100"/>
-   <Column ss:Index="9" ss:Width="90"/>
-   <Column ss:Index="10" ss:Width="90"/>
-   <Column ss:Index="11" ss:Width="130"/>
-   <Column ss:Index="12" ss:Width="150"/>
+  for (const row of sortedRows) {
+    const weekday = formatWeekdayArabic(row.record.date) || "-";
+    const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
+    const balanceText =
+      row.runningBalance >= 0
+        ? `ليه ${formatExactDecimal(row.runningBalance)}`
+        : `عليه ${formatExactDecimal(Math.abs(row.runningBalance))}`;
 
-   <Row ss:Height="32">
-    <Cell ss:MergeAcross="11" ss:StyleID="TitleBanner">
-     <Data ss:Type="String">${escapeXml(`كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`)}</Data>
-    </Cell>
-   </Row>
+    aoa.push([
+      weekday,
+      row.record.date,
+      dateStatus,
+      formatTime24ToArabic12h(row.record.checkIn24),
+      formatTime24ToArabic12h(row.record.checkOut24),
+      formatMinutesAsHoursText(row.workedMinutes),
+      formatMinutesAsHoursText(row.diffMinutes),
+      roundToTwoDecimals(row.dayEarned),
+      roundToTwoDecimals(row.record.advanceAmount),
+      roundToTwoDecimals(row.record.deductionAmount),
+      balanceText,
+      row.record.note ?? "",
+    ]);
+  }
 
-   <Row ss:Height="24">
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">اسم الموظف</Data></Cell>
-    <Cell ss:MergeAcross="2" ss:StyleID="MetaValue"><Data ss:Type="String">${escapeXml(employeeName)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">الشهر وأيامه</Data></Cell>
-    <Cell ss:MergeAcross="4" ss:StyleID="MetaValue"><Data ss:Type="String">${escapeXml(`${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`)}</Data></Cell>
-   </Row>
+  aoa.push([
+    "الإجمالي الشهري",
+    "",
+    "",
+    "",
+    "",
+    formatMinutesAsHoursText(summary.totalWorkedMinutes),
+    formatMinutesAsHoursText(summary.totalWorkedMinutes - summary.totalExpectedMinutes),
+    roundToTwoDecimals(summary.totalEarned),
+    roundToTwoDecimals(summary.totalAdvances),
+    roundToTwoDecimals(summary.totalDeductions),
+    netStatusText,
+    "",
+  ]);
 
-   <Row ss:Height="24">
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">المرتب الأساسي (30 يوم)</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.baseMonthlySalary)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">${escapeXml(`مرتب الشهر (${r.daysInMonth} يوم)`)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.effectiveMonthlySalary)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">الساعات اليومية المتفق عليها</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="String">${escapeXml(`${r.expectedDailyHours} ساعة`)}</Data></Cell>
-   </Row>
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
 
-   <Row ss:Height="24">
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">أجر اليوم (المرتب ÷ 30)</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.dailyRate)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">سعر الساعة</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaValue"><Data ss:Type="Number">${roundToTwoDecimals(r.hourlyRate)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="MetaLabel"><Data ss:Type="String">النتيجة النهائية</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="${summary.finalBalance >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="String">${escapeXml(netStatusText)}</Data></Cell>
-   </Row>
+  // Force sheet direction from Right to Left in Excel
+  ws["!views"] = [{ rightToLeft: true }];
 
-   <Row ss:Height="12"/>
+  // Column widths
+  ws["!cols"] = [
+    { wch: 14 }, // اليوم
+    { wch: 14 }, // التاريخ
+    { wch: 14 }, // تأكيد التاريخ
+    { wch: 22 }, // وقت الحضور
+    { wch: 22 }, // وقت الانصراف
+    { wch: 16 }, // الساعات الفعلية
+    { wch: 18 }, // الفرق
+    { wch: 15 }, // مستحق اليوم
+    { wch: 13 }, // السلف
+    { wch: 13 }, // الخصم
+    { wch: 20 }, // الرصيد التراكمي
+    { wch: 24 }, // ملاحظات
+  ];
 
-   <Row ss:Height="28">
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">اليوم</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">التاريخ</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">تأكيد التاريخ</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">وقت الحضور</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">وقت الانصراف</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">الساعات الفعلية</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">الفرق (زيادة/نقص)</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">مستحق اليوم</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">السلف</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">الخصم</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">الرصيد التراكمي</Data></Cell>
-    <Cell ss:StyleID="TableHeader"><Data ss:Type="String">ملاحظات</Data></Cell>
-   </Row>
+  // Apply exact two-decimal currency format to numeric cells
+  const moneyCols = [7, 8, 9];
+  for (let rIdx = 5; rIdx < aoa.length; rIdx++) {
+    for (const cIdx of moneyCols) {
+      const ref = XLSX.utils.encode_cell({ r: rIdx, c: cIdx });
+      const cell = ws[ref];
+      if (cell && typeof cell.v === "number") {
+        cell.t = "n";
+        cell.z = "#,##0.00";
+      }
+    }
+  }
 
-   ${dataRowsXml}
+  // Also format summary numeric cells in rows 1 and 2
+  const summaryNumRefs = ["F2", "H2", "D3", "F3"];
+  for (const ref of summaryNumRefs) {
+    const cell = ws[ref];
+    if (cell && typeof cell.v === "number") {
+      cell.t = "n";
+      cell.z = "#,##0.00";
+    }
+  }
 
-   <Row ss:Height="28">
-    <Cell ss:MergeAcross="4" ss:StyleID="TotalRow"><Data ss:Type="String">الإجمالي الشهري</Data></Cell>
-    <Cell ss:StyleID="TotalRow"><Data ss:Type="String">${escapeXml(formatMinutesAsHoursText(summary.totalWorkedMinutes))}</Data></Cell>
-    <Cell ss:StyleID="TotalRow"><Data ss:Type="String">${escapeXml(formatMinutesAsHoursText(summary.totalWorkedMinutes - summary.totalExpectedMinutes))}</Data></Cell>
-    <Cell ss:StyleID="TotalNum"><Data ss:Type="Number">${roundToTwoDecimals(summary.totalEarned)}</Data></Cell>
-    <Cell ss:StyleID="TotalNum"><Data ss:Type="Number">${roundToTwoDecimals(summary.totalAdvances)}</Data></Cell>
-    <Cell ss:StyleID="TotalNum"><Data ss:Type="Number">${roundToTwoDecimals(summary.totalDeductions)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="${summary.finalBalance >= 0 ? "PosNum" : "NegNum"}"><Data ss:Type="String">${escapeXml(netStatusText)}</Data></Cell>
-   </Row>
-  </Table>
- </Worksheet>
-</Workbook>`;
-
-  const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xls`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "كشف الحضور والمرتب");
+  XLSX.writeFile(wb, `attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xlsx`, {
+    bookType: "xlsx",
+  });
 }
