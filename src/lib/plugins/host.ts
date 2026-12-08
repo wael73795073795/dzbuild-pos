@@ -1,6 +1,7 @@
 import type {
   ExternalPluginManifest,
   ImportedAddonFile,
+  PluginCustomizeModeState,
   PluginDefinition,
   PluginHostContextValue,
   PluginRefreshResult,
@@ -12,11 +13,14 @@ import type {
 export const PLUGINS_FOLDER_NAME = "plugins";
 export const PRIMARY_PROGRAM_DIR = "C:\\Program Files\\DZBuild POS";
 export const PRIMARY_PLUGINS_DIR = `${PRIMARY_PROGRAM_DIR}\\${PLUGINS_FOLDER_NAME}`;
-export const FALLBACK_PLUGINS_DIR = "%LOCALAPPDATA%\\DZBuild POS\\plugins";
+export const FALLBACK_PLUGINS_DIR = "%APPDATA%\\dev.dzbuild.pos\\plugins";
 
-const RUNTIME_STATE_KEY = "dzbuild_plugins_runtime_state_v1";
-const FOLDER_FILES_KEY = "dzbuild_plugins_folder_files_v1";
-const EXTERNAL_MANIFESTS_KEY = "dzbuild_external_plugins_registry_v1";
+export const RUNTIME_STATE_KEY = "dzbuild_plugins_runtime_state_v1";
+export const FOLDER_FILES_KEY = "dzbuild_plugins_folder_files_v1";
+export const EXTERNAL_MANIFESTS_KEY = "dzbuild_external_plugins_registry_v1";
+export const CUSTOMIZE_MODE_KEY = "dzbuild_plugins_customize_mode_v1";
+export const PLUGINS_CHANGED_EVENT = "dzbuild:plugins-changed";
+export const CUSTOMIZE_MODE_EVENT = "dzbuild:plugin-customize-mode";
 
 interface DzbuildDesktopFsBridge {
   canWriteProgramDir?: boolean;
@@ -35,6 +39,19 @@ declare global {
   }
 }
 
+function emitPluginsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
+  }
+}
+
+function emitCustomizeModeChanged(state: PluginCustomizeModeState): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(CUSTOMIZE_MODE_EVENT, { detail: state }));
+    window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
+  }
+}
+
 function isTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -43,6 +60,7 @@ function isTauriRuntime(): boolean {
 }
 
 function getDesktopFs(): DzbuildDesktopFsBridge | undefined {
+  if (typeof window === "undefined") return undefined;
   return (window as unknown as { dzbuildFs?: DzbuildDesktopFsBridge }).dzbuildFs;
 }
 
@@ -106,7 +124,7 @@ export function detectPluginsFolderInfo(): {
   return {
     activePluginsFolderPath: PRIMARY_PLUGINS_DIR,
     usingFallbackFolder: true,
-    note: `المسار الأساسي للإضافات الخارجية هو ${PRIMARY_PLUGINS_DIR} مع دعم المسار القابل للكتابة (${FALLBACK_PLUGINS_DIR}) عند الحاجة.`,
+    note: `البرنامج التنفيذي في ${PRIMARY_PROGRAM_DIR} ويتم حفظ البيانات والإعدادات بشكل دائم في تخزين التطبيق (${FALLBACK_PLUGINS_DIR} / EBWebView).`,
   };
 }
 
@@ -183,6 +201,85 @@ function removePluginRuntimeState(pluginId: string): void {
     delete map[pluginId];
     writeRuntimeStateMap(map);
   }
+}
+
+export function getPluginCustomizeMode(): PluginCustomizeModeState {
+  const empty: PluginCustomizeModeState = {
+    active: false,
+    pluginId: null,
+    pluginName: null,
+    targetSlots: [],
+    startedAt: null,
+  };
+  try {
+    const raw = window.localStorage.getItem(CUSTOMIZE_MODE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<PluginCustomizeModeState>;
+    if (!parsed.active || typeof parsed.pluginId !== "string" || !parsed.pluginId) {
+      return empty;
+    }
+    return {
+      active: true,
+      pluginId: parsed.pluginId,
+      pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : parsed.pluginId,
+      targetSlots: normalizeSlots(parsed.targetSlots),
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : Date.now(),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function setCustomizeModeInternal(state: PluginCustomizeModeState): PluginCustomizeModeState {
+  try {
+    if (!state.active || !state.pluginId) {
+      const cleared: PluginCustomizeModeState = {
+        active: false,
+        pluginId: null,
+        pluginName: null,
+        targetSlots: [],
+        startedAt: null,
+      };
+      window.localStorage.removeItem(CUSTOMIZE_MODE_KEY);
+      emitCustomizeModeChanged(cleared);
+      return cleared;
+    }
+    window.localStorage.setItem(CUSTOMIZE_MODE_KEY, JSON.stringify(state));
+    emitCustomizeModeChanged(state);
+    return state;
+  } catch {
+    emitCustomizeModeChanged(state);
+    return state;
+  }
+}
+
+export function startPluginCustomizeMode(pluginId: string): PluginCustomizeModeState {
+  const plugins = getAllRegisteredPlugins();
+  const target = plugins.find((p) => p.definition.id === pluginId);
+  if (!target) {
+    return getPluginCustomizeMode();
+  }
+  return setCustomizeModeInternal({
+    active: true,
+    pluginId: target.definition.id,
+    pluginName: target.definition.name,
+    targetSlots: [...target.definition.slots],
+    startedAt: Date.now(),
+  });
+}
+
+export function stopPluginCustomizeMode(pluginId?: string): PluginCustomizeModeState {
+  const current = getPluginCustomizeMode();
+  if (pluginId && current.pluginId && current.pluginId !== pluginId) {
+    return current;
+  }
+  return setCustomizeModeInternal({
+    active: false,
+    pluginId: null,
+    pluginName: null,
+    targetSlots: [],
+    startedAt: null,
+  });
 }
 
 function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
@@ -375,7 +472,7 @@ function readExternalDefinitions(): Array<{
   };
 
   // 1) Runtime global hook if an external script registers a plugin at runtime
-  if (Array.isArray(window.__DZBUILD_PLUGINS__)) {
+  if (typeof window !== "undefined" && Array.isArray(window.__DZBUILD_PLUGINS__)) {
     for (const item of window.__DZBUILD_PLUGINS__) {
       if (!item || typeof item !== "object") continue;
       const fname = typeof item.fileName === "string" && item.fileName ? item.fileName : `${item.id || "addon"}.json`;
@@ -467,7 +564,44 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): Registered
     updatedAt: Date.now(),
   };
   writeRuntimeStateMap(map);
+  emitPluginsChanged();
   return getAllRegisteredPlugins();
+}
+
+export function updatePluginSettings(
+  pluginId: string,
+  patch: Record<string, unknown>,
+  options?: { replace?: boolean },
+): RegisteredPlugin[] {
+  const plugins = getAllRegisteredPlugins();
+  const target = plugins.find((p) => p.definition.id === pluginId);
+  const map = readRuntimeStateMap();
+  const existing = map[pluginId];
+  const currentSettings = options?.replace
+    ? { ...(target?.definition.defaultSettings ?? {}) }
+    : { ...(target?.definition.defaultSettings ?? {}), ...(existing?.settings ?? {}) };
+
+  const nextSettings: Record<string, unknown> = {
+    ...currentSettings,
+    ...patch,
+  };
+
+  map[pluginId] = {
+    enabled: existing ? Boolean(existing.enabled) : Boolean(target?.definition.defaultEnabled ?? false),
+    settings: nextSettings,
+    lastError: existing?.lastError ?? null,
+    updatedAt: Date.now(),
+  };
+  writeRuntimeStateMap(map);
+  emitPluginsChanged();
+  return getAllRegisteredPlugins();
+}
+
+export function resetPluginSettings(pluginId: string): RegisteredPlugin[] {
+  const plugins = getAllRegisteredPlugins();
+  const target = plugins.find((p) => p.definition.id === pluginId);
+  const defaults = { ...(target?.definition.defaultSettings ?? {}) };
+  return updatePluginSettings(pluginId, defaults, { replace: true });
 }
 
 export function setPluginError(pluginId: string, errorMessage: string | null): void {
@@ -483,6 +617,7 @@ export function setPluginError(pluginId: string, errorMessage: string | null): v
     updatedAt: Date.now(),
   };
   writeRuntimeStateMap(map);
+  emitPluginsChanged();
 }
 
 export function removePluginFileFromFolder(fileName: string): void {
@@ -525,7 +660,13 @@ export function deletePluginById(pluginId: string): {
   writeSavedExternalRegistry(savedRegistry);
   removePluginRuntimeState(pluginId);
 
+  const customizeState = getPluginCustomizeMode();
+  if (customizeState.pluginId === pluginId) {
+    stopPluginCustomizeMode(pluginId);
+  }
+
   const refreshed = refreshPluginsRegistry();
+  emitPluginsChanged();
   return {
     deletedPlugin: target,
     plugins: refreshed.plugins,
@@ -651,7 +792,9 @@ export async function importExternalAddonFiles(
   const currentFolderFiles = readStoredFolderFiles();
   writeStoredFolderFiles([...currentFolderFiles, primaryFileName]);
 
-  return refreshPluginsRegistry().result;
+  const refreshed = refreshPluginsRegistry();
+  emitPluginsChanged();
+  return refreshed.result;
 }
 
 export function refreshPluginsRegistry(): {
@@ -682,6 +825,7 @@ export function createPluginHostContext(params: {
   onPluginsUpdated?: (plugins: RegisteredPlugin[], result: PluginRefreshResult) => void;
 }): PluginHostContextValue {
   const folderInfo = detectPluginsFolderInfo();
+  const customizeMode = getPluginCustomizeMode();
 
   return {
     session: params.session,
@@ -690,6 +834,7 @@ export function createPluginHostContext(params: {
     pluginsFolderName: PLUGINS_FOLDER_NAME,
     activePluginsFolderPath: folderInfo.activePluginsFolderPath,
     usingFallbackFolder: folderInfo.usingFallbackFolder,
+    customizeMode,
     notify: params.notify,
     refreshPlugins: () => {
       const { plugins, result } = refreshPluginsRegistry();
@@ -701,6 +846,24 @@ export function createPluginHostContext(params: {
       const { plugins } = refreshPluginsRegistry();
       params.onPluginsUpdated?.(plugins, result);
       return result;
+    },
+    updatePluginSettings: (pluginId, patch, options) => {
+      const next = updatePluginSettings(pluginId, patch, options);
+      const refreshed = refreshPluginsRegistry();
+      params.onPluginsUpdated?.(refreshed.plugins, refreshed.result);
+      return next;
+    },
+    resetPluginSettings: (pluginId) => {
+      const next = resetPluginSettings(pluginId);
+      const refreshed = refreshPluginsRegistry();
+      params.onPluginsUpdated?.(refreshed.plugins, refreshed.result);
+      return next;
+    },
+    startPluginCustomizeMode: (pluginId) => {
+      return startPluginCustomizeMode(pluginId);
+    },
+    stopPluginCustomizeMode: (pluginId) => {
+      return stopPluginCustomizeMode(pluginId);
     },
   };
 }

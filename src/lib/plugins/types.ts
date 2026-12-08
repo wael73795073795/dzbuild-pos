@@ -20,6 +20,14 @@ export interface StoreLogoPluginSettings {
   customTitle: string;
 }
 
+export interface PluginCustomizeModeState {
+  active: boolean;
+  pluginId: string | null;
+  pluginName: string | null;
+  targetSlots: PluginSlotId[];
+  startedAt: number | null;
+}
+
 export interface PluginHostContextValue {
   session: Session | null;
   lang: string;
@@ -27,9 +35,18 @@ export interface PluginHostContextValue {
   pluginsFolderName: string;
   activePluginsFolderPath: string;
   usingFallbackFolder: boolean;
+  customizeMode: PluginCustomizeModeState;
   notify: (message: string, kind?: "info" | "success" | "error") => void;
   refreshPlugins: () => PluginRefreshResult;
   importExternalAddon: (files: ImportedAddonFile[], folderName?: string) => Promise<PluginRefreshResult>;
+  updatePluginSettings: (
+    pluginId: string,
+    patch: Record<string, unknown>,
+    options?: { replace?: boolean },
+  ) => RegisteredPlugin[];
+  resetPluginSettings: (pluginId: string) => RegisteredPlugin[];
+  startPluginCustomizeMode: (pluginId: string) => PluginCustomizeModeState;
+  stopPluginCustomizeMode: (pluginId?: string) => PluginCustomizeModeState;
 }
 
 export interface ImportedAddonFile {
