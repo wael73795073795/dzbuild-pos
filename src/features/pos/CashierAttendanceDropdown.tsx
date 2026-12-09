@@ -7,6 +7,8 @@ import {
   formatReadableDateArabic,
   inspectAttendanceDate,
   type Meridiem,
+  readAllAttendanceRecords,
+  roundToTwoDecimals,
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
@@ -128,6 +130,9 @@ export function CashierAttendanceDropdown({
 
   const activeEmployee = employees.find((e) => e.userId === selectedUserId) ?? employees[0];
 
+  const getExistingDayRecord = (userId: string, date: string) =>
+    readAllAttendanceRecords().find((r) => r.userId === userId && r.date === date);
+
   const commitField = (
     field: "checkIn" | "checkOut" | "advance" | "deduction",
   ): boolean => {
@@ -136,6 +141,10 @@ export function CashierAttendanceDropdown({
       return false;
     }
     if (!ensureDateIsVerified()) return false;
+
+    const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
+    const currentAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
+    const currentDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
 
     if (field === "checkIn") {
       if (!checkInDec.trim()) return false;
@@ -149,9 +158,14 @@ export function CashierAttendanceDropdown({
         date: entryDate,
         dateConfirmed: true,
         checkIn24: t24,
+        checkOut24: existing?.checkOut24,
+        advanceAmount: currentAdvance,
+        deductionAmount: currentDeduction,
+        note: existing?.note ?? "",
       });
       setLastConvertedInfo(`حضور ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل حضور ${activeEmployee.displayName} (${t24})`);
+      setCheckInDec("");
       onSaved?.();
       return true;
     }
@@ -167,10 +181,15 @@ export function CashierAttendanceDropdown({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
+        checkIn24: existing?.checkIn24,
         checkOut24: t24,
+        advanceAmount: currentAdvance,
+        deductionAmount: currentDeduction,
+        note: existing?.note ?? "",
       });
       setLastConvertedInfo(`انصراف ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل انصراف ${activeEmployee.displayName} (${t24})`);
+      setCheckOutDec("");
       onSaved?.();
       return true;
     }
@@ -182,14 +201,22 @@ export function CashierAttendanceDropdown({
         toast.error("قيمة السلفة غير صحيحة");
         return false;
       }
+      const nextAdvance = roundToTwoDecimals(currentAdvance + amt);
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
-        advanceAmount: amt,
+        checkIn24: existing?.checkIn24,
+        checkOut24: existing?.checkOut24,
+        advanceAmount: nextAdvance,
+        deductionAmount: currentDeduction,
+        note: existing?.note ?? "",
       });
-      setLastConvertedInfo(`سلفة ${activeEmployee.displayName} بتاريخ ${entryDate}: ${amt}`);
-      toast.success(`تم تسجيل السلفة لـ ${activeEmployee.displayName} (${amt})`);
+      setLastConvertedInfo(
+        `سلفة ${activeEmployee.displayName} بتاريخ ${entryDate}: +${amt} (الإجمالي: ${nextAdvance})`,
+      );
+      toast.success(`تم إضافة سلفة (${amt}) لـ ${activeEmployee.displayName}`);
+      setAdvanceText("");
       onSaved?.();
       return true;
     }
@@ -200,14 +227,22 @@ export function CashierAttendanceDropdown({
       toast.error("قيمة الخصم غير صحيحة");
       return false;
     }
+    const nextDeduction = roundToTwoDecimals(currentDeduction + ded);
     upsertAttendanceRecord({
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
-      deductionAmount: ded,
+      checkIn24: existing?.checkIn24,
+      checkOut24: existing?.checkOut24,
+      advanceAmount: currentAdvance,
+      deductionAmount: nextDeduction,
+      note: existing?.note ?? "",
     });
-    setLastConvertedInfo(`خصم ${activeEmployee.displayName} بتاريخ ${entryDate}: ${ded}`);
-    toast.success(`تم تسجيل الخصم على ${activeEmployee.displayName} (${ded})`);
+    setLastConvertedInfo(
+      `خصم ${activeEmployee.displayName} بتاريخ ${entryDate}: +${ded} (الإجمالي: ${nextDeduction})`,
+    );
+    toast.success(`تم إضافة خصم (${ded}) على ${activeEmployee.displayName}`);
+    setDeductionText("");
     onSaved?.();
     return true;
   };
@@ -217,10 +252,19 @@ export function CashierAttendanceDropdown({
     if (!activeEmployee) return;
     if (!ensureDateIsVerified()) return;
 
+    const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
+    let nextAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
+    let nextDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
+
     const patch: Parameters<typeof upsertAttendanceRecord>[0] = {
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
+      checkIn24: existing?.checkIn24,
+      checkOut24: existing?.checkOut24,
+      advanceAmount: nextAdvance,
+      deductionAmount: nextDeduction,
+      note: existing?.note ?? "",
     };
 
     if (checkInDec.trim()) {
@@ -239,30 +283,46 @@ export function CashierAttendanceDropdown({
       }
       patch.checkOut24 = t24;
     }
+
+    let addedAdvance: number | undefined;
     if (advanceText.trim()) {
       const amt = parseExactNumber(advanceText);
       if (amt === null || amt < 0) {
         toast.error("قيمة السلفة غير صحيحة");
         return;
       }
-      patch.advanceAmount = amt;
+      addedAdvance = amt;
+      nextAdvance = roundToTwoDecimals(nextAdvance + amt);
+      patch.advanceAmount = nextAdvance;
     }
+
+    let addedDeduction: number | undefined;
     if (deductionText.trim()) {
       const ded = parseExactNumber(deductionText);
       if (ded === null || ded < 0) {
         toast.error("قيمة الخصم غير صحيحة");
         return;
       }
-      patch.deductionAmount = ded;
+      addedDeduction = ded;
+      nextDeduction = roundToTwoDecimals(nextDeduction + ded);
+      patch.deductionAmount = nextDeduction;
     }
 
     upsertAttendanceRecord(patch);
     const summaryParts: string[] = [];
-    if (patch.advanceAmount !== undefined) summaryParts.push(`سلفة: ${patch.advanceAmount}`);
-    if (patch.deductionAmount !== undefined) summaryParts.push(`خصم: ${patch.deductionAmount}`);
+    if (addedAdvance !== undefined) {
+      summaryParts.push(`سلفة: +${addedAdvance} (الإجمالي: ${nextAdvance})`);
+    }
+    if (addedDeduction !== undefined) {
+      summaryParts.push(`خصم: +${addedDeduction} (الإجمالي: ${nextDeduction})`);
+    }
     if (summaryParts.length > 0) {
       setLastConvertedInfo(`${activeEmployee.displayName} (${entryDate}) — ${summaryParts.join(" | ")}`);
     }
+    setCheckInDec("");
+    setCheckOutDec("");
+    setAdvanceText("");
+    setDeductionText("");
     toast.success(`تم حفظ بيانات يوم ${entryDate} لـ ${activeEmployee.displayName}`);
     onSaved?.();
   };
@@ -453,7 +513,7 @@ export function CashierAttendanceDropdown({
 
             <div className="grid grid-cols-2 gap-1.5">
               <label className="flex flex-col gap-1 font-semibold">
-                <span>السلف (Enter)</span>
+                <span>إضافة سلفة (Enter)</span>
                 <input
                   type="text"
                   dir="ltr"
@@ -472,7 +532,7 @@ export function CashierAttendanceDropdown({
               </label>
 
               <label className="flex flex-col gap-1 font-semibold">
-                <span>الخصم (Enter)</span>
+                <span>إضافة خصم (Enter)</span>
                 <input
                   type="text"
                   dir="ltr"
