@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, CalendarCheck, Check, Download, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Check, CheckCircle2, Download, Image as ImageIcon, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -772,6 +772,504 @@ interface RowEditDraft {
   deduction: string;
 }
 
+
+function nextMonthKeyFrom(monthKey: string): string {
+  const parts = monthKey.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return "";
+  }
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}`;
+}
+
+async function exportMonthlyScheduleAsPng(params: {
+  employeeName: string;
+  roleName?: string;
+  monthKey: string;
+  daysInMonth: number;
+  daysDeltaFrom30: number;
+  expectedDailyHours: number;
+  baseMonthlySalary: number;
+  effectiveMonthlySalary: number;
+  dailyRate: number;
+  hourlyRate: number;
+  avatarDataUrl: string | null;
+  rows: Array<{
+    id: string;
+    date: string;
+    dateConfirmed: boolean;
+    checkIn24: string | null;
+    checkOut24: string | null;
+    workedMinutes: number;
+    diffMinutes: number;
+    dayEarned: number;
+    advanceAmount: number;
+    deductionAmount: number;
+    runningBalance: number;
+  }>;
+  totalWorkedMinutes: number;
+  totalDiffMinutes: number;
+  totalEarned: number;
+  totalAdvances: number;
+  totalDeductions: number;
+  finalBalance: number;
+  previousMonthBalance: number;
+  actualEmployeeSalary: number;
+  paidSalary: number;
+  remainingOrCarryNextMonth: number;
+}): Promise<void> {
+  const {
+    employeeName,
+    roleName,
+    monthKey,
+    daysInMonth,
+    daysDeltaFrom30,
+    expectedDailyHours,
+    baseMonthlySalary,
+    effectiveMonthlySalary,
+    dailyRate,
+    hourlyRate,
+    avatarDataUrl,
+    rows,
+    totalWorkedMinutes,
+    totalDiffMinutes,
+    totalEarned,
+    totalAdvances,
+    totalDeductions,
+    finalBalance,
+    previousMonthBalance,
+    actualEmployeeSalary,
+    paidSalary,
+    remainingOrCarryNextMonth,
+  } = params;
+
+  const colWidths = [96, 108, 92, 134, 134, 114, 118, 112, 98, 98, 152, 162];
+  const tableWidth = colWidths.reduce((a, b) => a + b, 0);
+  const padX = 24;
+  const padY = 24;
+  const width = tableWidth + padX * 2;
+
+  const titleH = 54;
+  const metaRowH = 40;
+  const metaBlockH = metaRowH * 3;
+  const gap1H = 14;
+  const headerRowH = 44;
+  const dataRowH = 38;
+  const totalRowH = 44;
+  const gap2H = 14;
+  const settleRowH = 46;
+  const footerNoteH = 28;
+
+  const height =
+    padY * 2 +
+    titleH +
+    metaBlockH +
+    gap1H +
+    headerRowH +
+    Math.max(rows.length, 1) * dataRowH +
+    totalRowH +
+    gap2H +
+    settleRowH +
+    footerNoteH;
+
+  const scale = 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.scale(scale, scale);
+
+  // Outer background
+  ctx.fillStyle = "#F8FAFC";
+  ctx.fillRect(0, 0, width, height);
+
+  const startX = padX;
+  let y = padY;
+
+  const drawCell = (
+    x: number,
+    cellY: number,
+    w: number,
+    h: number,
+    text: string,
+    opts?: {
+      bg?: string;
+      color?: string;
+      font?: string;
+      borderColor?: string;
+      align?: CanvasTextAlign;
+      pad?: number;
+    },
+  ) => {
+    const bg = opts?.bg ?? "#FFFFFF";
+    const color = opts?.color ?? "#0F172A";
+    const font = opts?.font ?? "600 13px Tahoma, Arial, sans-serif";
+    const borderColor = opts?.borderColor ?? "#CBD5E1";
+    const align = opts?.align ?? "center";
+    const pad = opts?.pad ?? 6;
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(x, cellY, w, h);
+
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, cellY + 0.5, w - 1, h - 1);
+
+    ctx.fillStyle = color;
+    ctx.font = font;
+    ctx.textAlign = align;
+    ctx.textBaseline = "middle";
+
+    let tx = x + w / 2;
+    if (align === "right") tx = x + w - pad;
+    else if (align === "left") tx = x + pad;
+
+    const maxTextW = Math.max(10, w - pad * 2);
+    let display = text;
+    if (ctx.measureText(display).width > maxTextW) {
+      while (display.length > 1 && ctx.measureText(`${display}…`).width > maxTextW) {
+        display = display.slice(0, -1);
+      }
+      display = `${display}…`;
+    }
+    ctx.fillText(display, tx, cellY + h / 2 + 0.5);
+  };
+
+  // Title banner
+  drawCell(
+    startX,
+    y,
+    tableWidth,
+    titleH,
+    `كشف الحضور والانصراف واليومية الشهرية — ${employeeName}${roleName ? ` (${roleName})` : ""}`,
+    {
+      bg: "#1E3A5F",
+      color: "#FFFFFF",
+      font: "bold 19px Tahoma, Arial, sans-serif",
+      borderColor: "#1E3A5F",
+    },
+  );
+  y += titleH;
+
+  // Load avatar if present
+  let avatarImg: HTMLImageElement | null = null;
+  if (avatarDataUrl && avatarDataUrl.trim()) {
+    avatarImg = await new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = avatarDataUrl;
+    });
+  }
+
+  // Right-to-left metadata grid (3 rows, avatar on the right side in RTL)
+  const avatarColW = colWidths[0]! + colWidths[1]!;
+  const metaRightX = startX + tableWidth - avatarColW;
+  const metaAreaW = tableWidth - avatarColW;
+
+  ctx.fillStyle = "#F1F5F9";
+  ctx.fillRect(metaRightX, y, avatarColW, metaBlockH);
+  ctx.strokeStyle = "#94A3B8";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(metaRightX + 0.5, y + 0.5, avatarColW - 1, metaBlockH - 1);
+
+  const imgSize = 92;
+  const imgX = metaRightX + (avatarColW - imgSize) / 2;
+  const imgY = y + (metaBlockH - imgSize) / 2;
+
+  if (avatarImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(imgX, imgY, imgSize, imgSize, 10);
+    ctx.clip();
+    const iw = avatarImg.naturalWidth || avatarImg.width;
+    const ih = avatarImg.naturalHeight || avatarImg.height;
+    const side = Math.min(iw, ih);
+    const sx = (iw - side) / 2;
+    const sy = (ih - side) / 2;
+    ctx.drawImage(avatarImg, sx, sy, side, side, imgX, imgY, imgSize, imgSize);
+    ctx.restore();
+    ctx.strokeStyle = "#1E3A5F";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(imgX, imgY, imgSize, imgSize);
+  } else {
+    ctx.fillStyle = "#1E3A5F";
+    ctx.beginPath();
+    ctx.roundRect(imgX, imgY, imgSize, imgSize, 10);
+    ctx.fill();
+    const initials =
+      employeeName
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p[0] ?? "")
+        .join("")
+        .toUpperCase() || "؟";
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "bold 28px Tahoma, Arial, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(initials, imgX + imgSize / 2, imgY + imgSize / 2 + 1);
+  }
+
+  const deltaText =
+    daysDeltaFrom30 > 0
+      ? ` (+${daysDeltaFrom30} يوم)`
+      : daysDeltaFrom30 < 0
+        ? ` (${daysDeltaFrom30} يوم)`
+        : " (30 يوم)";
+  const netLabel =
+    finalBalance >= 0
+      ? `صافي ليه: ${formatExactDecimal(finalBalance)}`
+      : `صافي عليه: ${formatExactDecimal(Math.abs(finalBalance))}`;
+
+  const metaLayout: Array<
+    Array<{ text: string; ratio: number; bg: string; color: string; bold?: boolean }>
+  > = [
+    [
+      { text: `${monthKey} (${daysInMonth} يوم${deltaText})`, ratio: 0.24, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "الشهر وأيامه", ratio: 0.14, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+      { text: employeeName, ratio: 0.44, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "اسم الموظف", ratio: 0.18, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+    ],
+    [
+      { text: `${expectedDailyHours} ساعة`, ratio: 0.14, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "الساعات اليومية", ratio: 0.16, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+      { text: formatExactDecimal(effectiveMonthlySalary), ratio: 0.18, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: `مرتب (${daysInMonth} يوم)`, ratio: 0.16, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+      { text: formatExactDecimal(baseMonthlySalary), ratio: 0.18, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "المرتب الأساسي", ratio: 0.18, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+    ],
+    [
+      {
+        text: netLabel,
+        ratio: 0.24,
+        bg: finalBalance >= 0 ? "#ECFDF5" : "#FEF2F2",
+        color: finalBalance >= 0 ? "#047857" : "#B91C1C",
+        bold: true,
+      },
+      { text: "نتيجة الشهر", ratio: 0.14, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+      { text: formatExactDecimal(hourlyRate), ratio: 0.14, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "سعر الساعة", ratio: 0.12, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+      { text: formatExactDecimal(dailyRate), ratio: 0.18, bg: "#FFFFFF", color: "#0F172A", bold: true },
+      { text: "أجر اليوم (÷30)", ratio: 0.18, bg: "#E2E8F0", color: "#1E3A5F", bold: true },
+    ],
+  ];
+
+  metaLayout.forEach((rowItems, rIdx) => {
+    let cursorX = startX;
+    rowItems.forEach((item) => {
+      const segW = metaAreaW * item.ratio;
+      drawCell(cursorX, y + rIdx * metaRowH, segW, metaRowH, item.text, {
+        bg: item.bg,
+        color: item.color,
+        font: `${item.bold ? "bold" : "600"} 13px Tahoma, Arial, sans-serif`,
+        borderColor: "#94A3B8",
+      });
+      cursorX += segW;
+    });
+  });
+
+  y += metaBlockH + gap1H;
+
+  // Table headers in RTL order (right-most column is index 0)
+  const headers = [
+    "اليوم",
+    "التاريخ",
+    "تأكيد التاريخ",
+    "الحضور (24س)",
+    "الانصراف (24س)",
+    "الفعلي",
+    "الفرق",
+    "مستحق اليوم",
+    "السلف",
+    "الخصم",
+    "الرصيد التراكمي",
+    "ملاحظات",
+  ];
+
+  let rtlCursorX = startX + tableWidth;
+  headers.forEach((hText, idx) => {
+    const cw = colWidths[idx]!;
+    rtlCursorX -= cw;
+    drawCell(rtlCursorX, y, cw, headerRowH, hText, {
+      bg: "#0F4C81",
+      color: "#FFFFFF",
+      font: "bold 13px Tahoma, Arial, sans-serif",
+      borderColor: "#CBD5E1",
+    });
+  });
+  y += headerRowH;
+
+  // Rows
+  if (rows.length === 0) {
+    drawCell(startX, y, tableWidth, dataRowH, `لا توجد سجلات حضور أو سلف أو خصومات في شهر ${monthKey}`, {
+      bg: "#FFFFFF",
+      color: "#475569",
+      font: "bold 13px Tahoma, Arial, sans-serif",
+    });
+    y += dataRowH;
+  } else {
+    rows.forEach((r, idx) => {
+      const rowBg = idx % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
+      const balPositive = r.runningBalance >= 0;
+      const balText = balPositive
+        ? `ليه ${formatExactDecimal(r.runningBalance)}`
+        : `عليه ${formatExactDecimal(Math.abs(r.runningBalance))}`;
+      const diffColor =
+        r.diffMinutes > 0 ? "#047857" : r.diffMinutes < 0 ? "#B91C1C" : "#0F172A";
+
+      const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
+        { text: formatWeekdayArabic(r.date) || "—", bold: true },
+        { text: r.date, bold: true },
+        {
+          text: r.dateConfirmed ? "مؤكد" : "غير مؤكد",
+          color: r.dateConfirmed ? "#047857" : "#B45309",
+          bold: true,
+        },
+        { text: r.checkIn24 ?? "—" },
+        { text: r.checkOut24 ?? "—" },
+        { text: formatMinutesAsHoursText(r.workedMinutes), bold: true },
+        { text: formatMinutesAsHoursText(r.diffMinutes), color: diffColor, bold: r.diffMinutes !== 0 },
+        { text: formatExactDecimal(r.dayEarned), bold: true },
+        { text: formatExactDecimal(r.advanceAmount) },
+        { text: formatExactDecimal(r.deductionAmount) },
+        {
+          text: balText,
+          bg: balPositive ? "#ECFDF5" : "#FEF2F2",
+          color: balPositive ? "#047857" : "#B91C1C",
+          bold: true,
+        },
+        { text: r.dateConfirmed && !r.checkIn24 && !r.checkOut24 && (r.advanceAmount > 0 || r.deductionAmount > 0) ? "مالية" : "" },
+      ];
+
+      let rx = startX + tableWidth;
+      values.forEach((cell, cIdx) => {
+        const cw = colWidths[cIdx]!;
+        rx -= cw;
+        drawCell(rx, y, cw, dataRowH, cell.text, {
+          bg: cell.bg ?? rowBg,
+          color: cell.color ?? "#0F172A",
+          font: `${cell.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
+        });
+      });
+      y += dataRowH;
+    });
+  }
+
+  // Monthly total row
+  const totalSpanRightW = colWidths.slice(0, 5).reduce((a, b) => a + b, 0);
+  const totalSpanLeftW = colWidths.slice(10, 12).reduce((a, b) => a + b, 0);
+  let txCursor = startX + tableWidth;
+
+  txCursor -= totalSpanRightW;
+  drawCell(txCursor, y, totalSpanRightW, totalRowH, "الإجمالي الشهري", {
+    bg: "#DBEAFE",
+    color: "#0F172A",
+    font: "bold 14px Tahoma, Arial, sans-serif",
+    borderColor: "#1E3A5F",
+  });
+
+  const totCells: Array<{ idx: number; text: string }> = [
+    { idx: 5, text: formatMinutesAsHoursText(totalWorkedMinutes) },
+    { idx: 6, text: formatMinutesAsHoursText(totalDiffMinutes) },
+    { idx: 7, text: formatExactDecimal(totalEarned) },
+    { idx: 8, text: formatExactDecimal(totalAdvances) },
+    { idx: 9, text: formatExactDecimal(totalDeductions) },
+  ];
+
+  totCells.forEach((tc) => {
+    const cw = colWidths[tc.idx]!;
+    txCursor -= cw;
+    drawCell(txCursor, y, cw, totalRowH, tc.text, {
+      bg: "#DBEAFE",
+      color: "#0F172A",
+      font: "bold 13px Tahoma, Arial, sans-serif",
+      borderColor: "#1E3A5F",
+    });
+  });
+
+  txCursor -= totalSpanLeftW;
+  drawCell(txCursor, y, totalSpanLeftW, totalRowH, netLabel, {
+    bg: finalBalance >= 0 ? "#ECFDF5" : "#FEF2F2",
+    color: finalBalance >= 0 ? "#047857" : "#B91C1C",
+    font: "bold 13.5px Tahoma, Arial, sans-serif",
+    borderColor: "#1E3A5F",
+  });
+
+  y += totalRowH + gap2H;
+
+  // Settlement summary bar at bottom
+  const settleItems: Array<{ label: string; value: string; bg: string; color: string }> = [
+    {
+      label: "رصيد سابق",
+      value: formatExactDecimal(previousMonthBalance),
+      bg: previousMonthBalance >= 0 ? "#ECFDF5" : "#FEF2F2",
+      color: previousMonthBalance >= 0 ? "#047857" : "#B91C1C",
+    },
+    {
+      label: "الراتب الفعلي",
+      value: formatExactDecimal(actualEmployeeSalary),
+      bg: "#FFFFFF",
+      color: "#0F172A",
+    },
+    {
+      label: "ما تم قبضه",
+      value: formatExactDecimal(paidSalary),
+      bg: "#FFFFFF",
+      color: "#0F172A",
+    },
+    {
+      label: remainingOrCarryNextMonth >= 0 ? "المتبقي / مرحّل" : "مرحّل عليه",
+      value: formatExactDecimal(remainingOrCarryNextMonth),
+      bg: remainingOrCarryNextMonth >= 0 ? "#ECFDF5" : "#FEF2F2",
+      color: remainingOrCarryNextMonth >= 0 ? "#047857" : "#B91C1C",
+    },
+  ];
+
+  const eachBoxW = tableWidth / (settleItems.length * 2);
+  let sxCursor = startX + tableWidth;
+  settleItems.forEach((item) => {
+    sxCursor -= eachBoxW;
+    drawCell(sxCursor, y, eachBoxW, settleRowH, item.label, {
+      bg: "#E2E8F0",
+      color: "#1E3A5F",
+      font: "bold 13px Tahoma, Arial, sans-serif",
+      borderColor: "#94A3B8",
+    });
+    sxCursor -= eachBoxW;
+    drawCell(sxCursor, y, eachBoxW, settleRowH, item.value, {
+      bg: item.bg,
+      color: item.color,
+      font: "bold 14px Tahoma, Arial, sans-serif",
+      borderColor: "#94A3B8",
+    });
+  });
+
+  y += settleRowH + 6;
+  ctx.fillStyle = "#64748B";
+  ctx.font = "600 11.5px Tahoma, Arial, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillText(
+    `تم استخراج كشف الشهر الكامل (${monthKey}) للموظف: ${employeeName} — جميع الخانات والأرصدة مضمّنة بدون نقصان`,
+    startX + tableWidth,
+    y + 12,
+  );
+
+  const pngUrl = canvas.toDataURL("image/png");
+  const link = document.createElement("a");
+  link.href = pngUrl;
+  link.download = `schedule-${employeeName.replace(/\s+/g, "_")}-${monthKey}.png`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 function parseMajorMoneyInput(raw: string): number | null {
   const cleaned = raw.trim().replace(/,/g, "").replace(/٬/g, "").replace(/٫/g, ".");
   if (cleaned === "") return 0;
@@ -1121,6 +1619,76 @@ function AttendanceSheetCard({
     toast.success("تم حذف اليوم من السجل");
   };
 
+  const handleExportScheduleImage = async () => {
+    const avatarMap = readUserAvatarsMap();
+    const avatarDataUrl = avatarMap[employee.userId] ?? null;
+    await exportMonthlyScheduleAsPng({
+      employeeName: employee.displayName,
+      roleName: employee.roleName,
+      monthKey: selectedMonth,
+      daysInMonth: rates.daysInMonth,
+      daysDeltaFrom30: rates.daysDeltaFrom30,
+      expectedDailyHours: rates.expectedDailyHours,
+      baseMonthlySalary: rates.baseMonthlySalary,
+      effectiveMonthlySalary: rates.effectiveMonthlySalary,
+      dailyRate: rates.dailyRate,
+      hourlyRate: rates.hourlyRate,
+      avatarDataUrl,
+      rows: summary.rows.map((r) => ({
+        id: r.record.id,
+        date: r.record.date,
+        dateConfirmed: r.record.dateConfirmed !== false,
+        checkIn24: r.record.checkIn24,
+        checkOut24: r.record.checkOut24,
+        workedMinutes: r.workedMinutes,
+        diffMinutes: r.diffMinutes,
+        dayEarned: r.dayEarned,
+        advanceAmount: r.record.advanceAmount,
+        deductionAmount: r.record.deductionAmount,
+        runningBalance: r.runningBalance,
+      })),
+      totalWorkedMinutes: summary.totalWorkedMinutes,
+      totalDiffMinutes: summary.totalWorkedMinutes - summary.totalExpectedMinutes,
+      totalEarned: summary.totalEarned,
+      totalAdvances: summary.totalAdvances,
+      totalDeductions: summary.totalDeductions,
+      finalBalance: summary.finalBalance,
+      previousMonthBalance,
+      actualEmployeeSalary,
+      paidSalary: paidSalaryValue,
+      remainingOrCarryNextMonth,
+    });
+    toast.success("تم حفظ جدول الشهر كاملاً كصورة PNG بدون نقصان أي خانة");
+  };
+
+  const handleFullSalaryReceived = () => {
+    const targetFullSalary = roundToTwoDecimals(actualEmployeeSalary);
+    const nextMap: Record<string, number> = {
+      ...paidMap,
+      [monthKeyId]: targetFullSalary,
+    };
+    const nextMonth = nextMonthKeyFrom(selectedMonth);
+    let nextOverrides = prevOverrideMap;
+    if (nextMonth) {
+      const nextMonthId = `${employee.userId}::${nextMonth}`;
+      nextOverrides = {
+        ...nextOverrides,
+        [nextMonthId]: 0,
+      };
+      setPrevOverrideMap(nextOverrides);
+      writeSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY, nextOverrides);
+    }
+    onPaidMapChange(nextMap);
+    writeSignedMoneyMap(PAID_SALARY_STORAGE_KEY, nextMap);
+    setIsEditingPaidSalary(false);
+    setPaidSalaryInput(formatExactDecimal(targetFullSalary));
+    toast.success(
+      nextMonth
+        ? `تم تسجيل استلام المرتب كاملاً (${formatExactDecimal(targetFullSalary)}) وتصفير الرصيد المرحّل لشهر ${nextMonth}`
+        : `تم تسجيل استلام المرتب كاملاً (${formatExactDecimal(targetFullSalary)})`,
+    );
+  };
+
   const handleExportExcel = async () => {
     const avatarMap = readUserAvatarsMap();
     const avatarDataUrl = avatarMap[employee.userId] ?? null;
@@ -1155,6 +1723,10 @@ function AttendanceSheetCard({
               className="w-40"
             />
           </label>
+          <Button type="button" variant="outline" onClick={() => void handleExportScheduleImage()}>
+            <ImageIcon aria-hidden />
+            حفظ الجدول كصورة
+          </Button>
           <Button type="button" variant="outline" onClick={() => void handleExportExcel()}>
             <Download aria-hidden />
             تصدير Excel
@@ -1684,24 +2256,35 @@ function AttendanceSheetCard({
           </span>
         </div>
 
-        <Field
-          id="staff-paid-salary"
-          label="الراتب الذي تم قبضه"
-          hint="أدخل المبلغ الذي تم صرفه فعلياً"
-        >
-          <Input
+        <div className="flex flex-col gap-2">
+          <Field
             id="staff-paid-salary"
-            dir="ltr"
-            type="text"
-            inputMode="decimal"
-            placeholder="0.00"
-            value={paidSalaryInput}
-            onFocus={() => setIsEditingPaidSalary(true)}
-            onChange={(e) => handlePaidSalaryChange(e.target.value)}
-            onBlur={handlePaidSalaryBlur}
-            className="font-bold tabular-nums"
-          />
-        </Field>
+            label="الراتب الذي تم قبضه"
+            hint="أدخل المبلغ الذي تم صرفه فعلياً"
+          >
+            <Input
+              id="staff-paid-salary"
+              dir="ltr"
+              type="text"
+              inputMode="decimal"
+              placeholder="0.00"
+              value={paidSalaryInput}
+              onFocus={() => setIsEditingPaidSalary(true)}
+              onChange={(e) => handlePaidSalaryChange(e.target.value)}
+              onBlur={handlePaidSalaryBlur}
+              className="font-bold tabular-nums"
+            />
+          </Field>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleFullSalaryReceived}
+            className="w-full justify-center gap-1.5"
+          >
+            <CheckCircle2 aria-hidden className="size-4 text-emerald-600" />
+            <span>تم استلام المرتب كاملا</span>
+          </Button>
+        </div>
 
         <div className="flex flex-col justify-between rounded-control border border-line bg-surface p-3">
           <span className="text-xs font-semibold text-ink-2">
