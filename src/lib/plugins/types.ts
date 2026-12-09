@@ -90,6 +90,8 @@ export interface ExternalPluginManifest {
   showTitleBesideLogo?: boolean;
 }
 
+export type InternalPluginManifest = ExternalPluginManifest;
+
 export interface PluginDefinition {
   id: string;
   name: string;
@@ -114,7 +116,7 @@ export interface PluginRuntimeState {
 export interface RegisteredPlugin {
   definition: PluginDefinition;
   state: PluginRuntimeState;
-  source: "external-folder";
+  source: "internal-folder" | "external-folder";
   fileName: string;
   folderName?: string;
   presentInFolder: boolean;
