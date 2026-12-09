@@ -603,7 +603,7 @@ export function exportAttendanceToExcelCsv(params: {
         <Cell ss:StyleID="${styleRow}"><Data ss:Type="String">${escapeXml(row.record.note ?? "")}</Data></Cell>
       </Row>`;
     })
-    .join("\\n");
+    .join("\n");
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
