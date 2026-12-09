@@ -224,6 +224,117 @@ export function StaffPage({ userId }: { userId: string }) {
   );
 }
 
+interface QuickActionDialogProps {
+  title: string;
+  description: string;
+  label: string;
+  hint?: string;
+  submitLabel: string;
+  onClose: () => void;
+  onConfirm: (amount: number, note: string) => void;
+}
+
+function QuickStaffAmountDialog({
+  title,
+  description,
+  label,
+  hint,
+  submitLabel,
+  onClose,
+  onConfirm,
+}: QuickActionDialogProps) {
+  const [amountText, setAmountText] = useState<string>("");
+  const [noteText, setNoteText] = useState<string>("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const submitForm = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = amountText.trim().replace(/,/g, "").replace(/٬/g, "").replace(/٫/g, ".");
+    const parsed = Number(cleaned);
+    if (!cleaned || !Number.isFinite(parsed) || parsed <= 0) {
+      setErrorMsg("أدخل مبلغاً صحيحاً أكبر من صفر ثم اضغط Enter");
+      return;
+    }
+    onConfirm(roundToTwoDecimals(parsed), noteText.trim());
+    onClose();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
+      <Card className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
+          <div>
+            <h3 className="text-lg font-bold">{title}</h3>
+            <p className="mt-0.5 text-xs text-ink-2">{description}</p>
+          </div>
+          <Button type="button" variant="ghost" size="icon" aria-label="إغلاق" onClick={onClose}>
+            <X aria-hidden className="size-4" />
+          </Button>
+        </div>
+
+        <form onSubmit={submitForm} className="mt-4 flex flex-col gap-4">
+          <Field id="quick-staff-amount" label={label} hint={hint} error={errorMsg ?? undefined}>
+            <Input
+              ref={inputRef}
+              id="quick-staff-amount"
+              dir="ltr"
+              type="text"
+              inputMode="decimal"
+              placeholder="0.00"
+              value={amountText}
+              onChange={(e) => {
+                setAmountText(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitForm(e as unknown as FormEvent);
+                }
+              }}
+              className="text-lg font-bold tabular-nums"
+            />
+          </Field>
+
+          <Field id="quick-staff-note" label="ملاحظة (اختياري)">
+            <Input
+              id="quick-staff-note"
+              dir="auto"
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+            />
+          </Field>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              إلغاء
+            </Button>
+            <Button type="submit" variant="primary">
+              {submitLabel}
+            </Button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  );
+}
+
 function EmployeeFile({
   employee,
   permissions,
@@ -239,6 +350,12 @@ function EmployeeFile({
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
   const [dailyHours, setDailyHours] = useState<number>(() => getEmployeeDailyHours(employee.userId));
+  const [records, setRecords] = useState(() => readAllAttendanceRecords());
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
+  const [sheetDateInput, setSheetDateInput] = useState<string>(() => todayDateString());
+  const [paidMap, setPaidMap] = useState<Record<string, number>>(() =>
+    readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
+  );
   const owes = employee.owed > 0;
 
   if (!isManager) {
@@ -255,6 +372,97 @@ function EmployeeFile({
   const handleDailyHoursChange = (nextHours: number) => {
     setEmployeeDailyHours(employee.userId, nextHours);
     setDailyHours(nextHours);
+  };
+
+  const applyQuickActionToSheet = (
+    kind: "advance" | "repay" | "deduct",
+    amount: number,
+    note: string,
+  ) => {
+    const cleanAmount = roundToTwoDecimals(amount);
+    const targetDate = sheetDateInput && /^\d{4}-\d{2}-\d{2}$/.test(sheetDateInput)
+      ? sheetDateInput
+      : todayDateString();
+    const existing = records.find((r) => r.userId === employee.userId && r.date === targetDate);
+    const currentAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
+    const currentDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
+
+    if (kind === "advance") {
+      const nextAdvance = roundToTwoDecimals(currentAdvance + cleanAmount);
+      const updated = upsertAttendanceRecord({
+        userId: employee.userId,
+        date: targetDate,
+        dateConfirmed: true,
+        checkIn24: existing?.checkIn24,
+        checkOut24: existing?.checkOut24,
+        advanceAmount: nextAdvance,
+        deductionAmount: currentDeduction,
+        note: note || existing?.note || "",
+      });
+      setRecords(updated);
+      if (targetDate.slice(0, 7) !== selectedMonth) {
+        setSelectedMonth(targetDate.slice(0, 7));
+      }
+      toast.success(`تم إضافة سلفة ${formatExactDecimal(cleanAmount)} إلى سلفة اليوم في الجدول`);
+      return;
+    }
+
+    if (kind === "deduct") {
+      const nextDeduction = roundToTwoDecimals(currentDeduction + cleanAmount);
+      const updated = upsertAttendanceRecord({
+        userId: employee.userId,
+        date: targetDate,
+        dateConfirmed: true,
+        checkIn24: existing?.checkIn24,
+        checkOut24: existing?.checkOut24,
+        advanceAmount: currentAdvance,
+        deductionAmount: nextDeduction,
+        note: note || existing?.note || "",
+      });
+      setRecords(updated);
+      if (targetDate.slice(0, 7) !== selectedMonth) {
+        setSelectedMonth(targetDate.slice(0, 7));
+      }
+      toast.success(`تم إضافة خصم ${formatExactDecimal(cleanAmount)} إلى خصم اليوم في الجدول`);
+      return;
+    }
+
+    // repay: يخصم من السلفة المسجلة في اليوم أو يقلل السلفة/المدفوع ليخفف ما على الموظف
+    const targetMonthKey = targetDate.slice(0, 7);
+    const mKeyId = `${employee.userId}::${targetMonthKey}`;
+    let remainingToOffset = cleanAmount;
+    let nextAdvance = currentAdvance;
+
+    if (nextAdvance > 0) {
+      const reducedFromAdvance = Math.min(nextAdvance, remainingToOffset);
+      nextAdvance = roundToTwoDecimals(nextAdvance - reducedFromAdvance);
+      remainingToOffset = roundToTwoDecimals(remainingToOffset - reducedFromAdvance);
+    }
+
+    const updated = upsertAttendanceRecord({
+      userId: employee.userId,
+      date: targetDate,
+      dateConfirmed: true,
+      checkIn24: existing?.checkIn24,
+      checkOut24: existing?.checkOut24,
+      advanceAmount: nextAdvance,
+      deductionAmount: currentDeduction,
+      note: note || existing?.note || "",
+    });
+    setRecords(updated);
+
+    if (remainingToOffset > 0) {
+      const prevPaid = paidMap[mKeyId] ?? 0;
+      const nextPaid = roundToTwoDecimals(prevPaid + remainingToOffset);
+      const nextPaidMap = { ...paidMap, [mKeyId]: nextPaid };
+      setPaidMap(nextPaidMap);
+      writeSignedMoneyMap(PAID_SALARY_STORAGE_KEY, nextPaidMap);
+    }
+
+    if (targetMonthKey !== selectedMonth) {
+      setSelectedMonth(targetMonthKey);
+    }
+    toast.success(`تم تسجيل سداد ${formatExactDecimal(cleanAmount)} وتحديث المستحق في الجدول`);
   };
 
   return (
@@ -296,12 +504,53 @@ function EmployeeFile({
         dailyHours={dailyHours}
         onDailyHoursChange={handleDailyHoursChange}
       />
-      <AttendanceSheetCard employee={employee} dailyHours={dailyHours} />
+      <AttendanceSheetCard
+        employee={employee}
+        dailyHours={dailyHours}
+        records={records}
+        onRecordsChange={setRecords}
+        selectedMonth={selectedMonth}
+        onSelectedMonthChange={setSelectedMonth}
+        activeDate={sheetDateInput}
+        onActiveDateChange={setSheetDateInput}
+        paidMap={paidMap}
+        onPaidMapChange={setPaidMap}
+      />
       <Ledger userId={employee.userId} />
       {can("reports.cash") ? <Shifts userId={employee.userId} /> : null}
-      {open === "advance" ? <AdvanceDialog employee={employee} onClose={() => setOpen(null)} /> : null}
-      {open === "repay" ? <RepayDialog employee={employee} onClose={() => setOpen(null)} /> : null}
-      {open === "deduct" ? <DeductDialog employee={employee} onClose={() => setOpen(null)} /> : null}
+      {open === "advance" ? (
+        <QuickStaffAmountDialog
+          title={t("staff:advance.give")}
+          description="أدخل قيمة السلفة واضغط Enter لإضافتها مباشرة إلى سلفة اليوم في الجدول"
+          label="قيمة السلفة"
+          hint="تُضاف إلى سلفة اليوم في الجدول وتُخصم من صافي المستحق"
+          submitLabel="حفظ السلفة"
+          onClose={() => setOpen(null)}
+          onConfirm={(amount, note) => applyQuickActionToSheet("advance", amount, note)}
+        />
+      ) : null}
+      {open === "repay" ? (
+        <QuickStaffAmountDialog
+          title={t("staff:advance.repay")}
+          description="أدخل المبلغ المسدد واضغط Enter ليُخصم مما على الموظف في الجدول"
+          label="قيمة السداد"
+          hint="يقلّل السلفة المسجلة أو الرصيد المستحق عليه في الجدول"
+          submitLabel="تأكيد السداد"
+          onClose={() => setOpen(null)}
+          onConfirm={(amount, note) => applyQuickActionToSheet("repay", amount, note)}
+        />
+      ) : null}
+      {open === "deduct" ? (
+        <QuickStaffAmountDialog
+          title={t("staff:advance.deduct")}
+          description="أدخل قيمة الخصم واضغط Enter لإضافتها مباشرة إلى خصم اليوم في الجدول"
+          label="قيمة الخصم"
+          hint="تُضاف إلى خصم اليوم في الجدول وتُخصم من صافي المستحق"
+          submitLabel="حفظ الخصم"
+          onClose={() => setOpen(null)}
+          onConfirm={(amount, note) => applyQuickActionToSheet("deduct", amount, note)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -501,24 +750,36 @@ interface RowEditDraft {
 }
 
 function parseMajorMoneyInput(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") return 0;
-  const minor = parseAmount(trimmed);
-  if (minor === null || minor < 0) return null;
-  return minorToMajorMoney(minor);
+  const cleaned = raw.trim().replace(/,/g, "").replace(/٬/g, "").replace(/٫/g, ".");
+  if (cleaned === "") return 0;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return roundToTwoDecimals(num);
 }
 
 function AttendanceSheetCard({
   employee,
   dailyHours,
+  records,
+  onRecordsChange,
+  selectedMonth,
+  onSelectedMonthChange,
+  activeDate,
+  onActiveDateChange,
+  paidMap,
+  onPaidMapChange,
 }: {
   employee: StaffProfile;
   dailyHours: number;
+  records: ReturnType<typeof readAllAttendanceRecords>;
+  onRecordsChange: (next: ReturnType<typeof readAllAttendanceRecords>) => void;
+  selectedMonth: string;
+  onSelectedMonthChange: (nextMonth: string) => void;
+  activeDate: string;
+  onActiveDateChange: (nextDate: string) => void;
+  paidMap: Record<string, number>;
+  onPaidMapChange: (nextMap: Record<string, number>) => void;
 }) {
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
-  const [records, setRecords] = useState(() => readAllAttendanceRecords());
-
-  const [dateInput, setDateInput] = useState<string>(() => todayDateString());
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
   const [checkInDec, setCheckInDec] = useState<string>("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
@@ -531,9 +792,6 @@ function AttendanceSheetCard({
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
 
-  const [paidMap, setPaidMap] = useState<Record<string, number>>(() =>
-    readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
-  );
   const [prevOverrideMap, setPrevOverrideMap] = useState<Record<string, number>>(() =>
     readSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY),
   );
@@ -574,18 +832,21 @@ function AttendanceSheetCard({
   const [paidSalaryInput, setPaidSalaryInput] = useState<string>(() =>
     paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "",
   );
+  const [isEditingPaidSalary, setIsEditingPaidSalary] = useState<boolean>(false);
 
   useEffect(() => {
     setPrevBalanceInput(previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0");
   }, [monthKeyId, previousMonthBalance]);
 
   useEffect(() => {
-    setPaidSalaryInput(paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "");
-  }, [monthKeyId, paidMap]);
+    if (!isEditingPaidSalary) {
+      setPaidSalaryInput(paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "");
+    }
+  }, [isEditingPaidSalary, monthKeyId, paidMap]);
 
   const dateCheck = useMemo(
-    () => inspectAttendanceDate(dateInput, dateConfirmed),
-    [dateConfirmed, dateInput],
+    () => inspectAttendanceDate(activeDate, dateConfirmed),
+    [dateConfirmed, activeDate],
   );
 
   const rates = useMemo(
@@ -635,12 +896,23 @@ function AttendanceSheetCard({
     const parsed = parseSignedMoneyInput(raw);
     if (parsed === null) return;
     const nextMap = { ...paidMap, [monthKeyId]: parsed };
-    setPaidMap(nextMap);
+    onPaidMapChange(nextMap);
     writeSignedMoneyMap(PAID_SALARY_STORAGE_KEY, nextMap);
   };
 
+  const handlePaidSalaryBlur = () => {
+    setIsEditingPaidSalary(false);
+    const parsed = parseSignedMoneyInput(paidSalaryInput);
+    if (parsed !== null) {
+      const nextMap = { ...paidMap, [monthKeyId]: parsed };
+      onPaidMapChange(nextMap);
+      writeSignedMoneyMap(PAID_SALARY_STORAGE_KEY, nextMap);
+      setPaidSalaryInput(parsed === 0 ? "" : formatExactDecimal(parsed));
+    }
+  };
+
   const handleLoadExistingDay = (dateStr: string) => {
-    setDateInput(dateStr);
+    onActiveDateChange(dateStr);
     const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
     setDateConfirmed(existing ? existing.dateConfirmed !== false : dateStr === todayDateString());
     if (existing) {
@@ -658,7 +930,7 @@ function AttendanceSheetCard({
 
   const handleSaveDay = (e: FormEvent) => {
     e.preventDefault();
-    if (!dateInput || !dateCheck.validFormat) {
+    if (!activeDate || !dateCheck.validFormat) {
       toast.error(dateCheck.warningMessage ?? "اختر تاريخاً صحيحاً أولاً");
       return;
     }
@@ -687,13 +959,21 @@ function AttendanceSheetCard({
       checkOut24 = parsedOut;
     }
 
-    const adv = parseMajorMoneyInput(advanceInput);
+    const existing = records.find((r) => r.userId === employee.userId && r.date === activeDate);
+
+    const adv =
+      advanceInput.trim() === ""
+        ? roundToTwoDecimals(existing?.advanceAmount ?? 0)
+        : parseMajorMoneyInput(advanceInput);
     if (adv === null) {
       toast.error("قيمة السلفة غير صحيحة");
       return;
     }
 
-    const ded = parseMajorMoneyInput(deductionInput);
+    const ded =
+      deductionInput.trim() === ""
+        ? roundToTwoDecimals(existing?.deductionAmount ?? 0)
+        : parseMajorMoneyInput(deductionInput);
     if (ded === null) {
       toast.error("قيمة الخصم غير صحيحة");
       return;
@@ -701,17 +981,17 @@ function AttendanceSheetCard({
 
     const updated = upsertAttendanceRecord({
       userId: employee.userId,
-      date: dateInput,
+      date: activeDate,
       dateConfirmed: true,
-      checkIn24,
-      checkOut24,
+      checkIn24: checkIn24 !== undefined ? checkIn24 : existing?.checkIn24,
+      checkOut24: checkOut24 !== undefined ? checkOut24 : existing?.checkOut24,
       advanceAmount: roundToTwoDecimals(adv),
       deductionAmount: roundToTwoDecimals(ded),
-      note: noteInput.trim(),
+      note: noteInput.trim() || existing?.note || "",
     });
-    setRecords(updated);
-    if (dateInput.slice(0, 7) !== selectedMonth) {
-      setSelectedMonth(dateInput.slice(0, 7));
+    onRecordsChange(updated);
+    if (activeDate.slice(0, 7) !== selectedMonth) {
+      onSelectedMonthChange(activeDate.slice(0, 7));
     }
     setCheckInDec("");
     setCheckOutDec("");
@@ -796,9 +1076,9 @@ function AttendanceSheetCard({
       note: originalNote ?? "",
     });
 
-    setRecords(nextRecords);
+    onRecordsChange(nextRecords);
     if (editDraft.date.slice(0, 7) !== selectedMonth) {
-      setSelectedMonth(editDraft.date.slice(0, 7));
+      onSelectedMonthChange(editDraft.date.slice(0, 7));
     }
     setEditingRecordId(null);
     setEditDraft(null);
@@ -810,7 +1090,7 @@ function AttendanceSheetCard({
       cancelEditRow();
     }
     const updated = deleteAttendanceRecord(recordId);
-    setRecords(updated);
+    onRecordsChange(updated);
     toast.success("تم حذف اليوم من السجل");
   };
 
@@ -841,7 +1121,7 @@ function AttendanceSheetCard({
               type="month"
               dir="ltr"
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value || currentMonthKey())}
+              onChange={(e) => onSelectedMonthChange(e.target.value || currentMonthKey())}
               className="w-40"
             />
           </label>
@@ -907,10 +1187,10 @@ function AttendanceSheetCard({
               id="att-date"
               type="date"
               dir="ltr"
-              value={dateInput}
+              value={activeDate}
               onChange={(e) => {
                 const next = e.target.value;
-                setDateInput(next);
+                onActiveDateChange(next);
                 setDateConfirmed(next === todayDateString());
               }}
             />
@@ -980,7 +1260,7 @@ function AttendanceSheetCard({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 font-bold text-ink">
               <CalendarCheck aria-hidden className="size-4 text-emerald-600" />
-              <span>{formatReadableDateArabic(dateInput)}</span>
+              <span>{formatReadableDateArabic(activeDate)}</span>
             </span>
             <span
               className={`rounded-full px-2 py-0.5 font-bold ${
@@ -1014,7 +1294,7 @@ function AttendanceSheetCard({
                 variant="outline"
                 onClick={() => {
                   const nowStr = todayDateString();
-                  setDateInput(nowStr);
+                  onActiveDateChange(nowStr);
                   setDateConfirmed(true);
                 }}
               >
@@ -1382,10 +1662,13 @@ function AttendanceSheetCard({
           <Input
             id="staff-paid-salary"
             dir="ltr"
+            type="text"
             inputMode="decimal"
             placeholder="0.00"
             value={paidSalaryInput}
+            onFocus={() => setIsEditingPaidSalary(true)}
             onChange={(e) => handlePaidSalaryChange(e.target.value)}
+            onBlur={handlePaidSalaryBlur}
             className="font-bold tabular-nums"
           />
         </Field>
