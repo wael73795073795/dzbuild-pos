@@ -1,5 +1,7 @@
 export type Meridiem = "AM" | "PM";
 
+export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
+
 export interface DailyAttendanceRecord {
   id: string;
   userId: string;
@@ -9,6 +11,8 @@ export interface DailyAttendanceRecord {
   dateConfirmed?: boolean;
   /** Timestamp (ms) when date was verified/confirmed */
   dateVerifiedAt?: number;
+  /** Shift recorded on this specific day */
+  shift?: EmployeeShiftType;
   /** 24h format HH:mm, or null if not entered */
   checkIn24: string | null;
   /** 24h format HH:mm, or null if not entered */
@@ -33,6 +37,7 @@ export interface DateCheckResult {
 
 export interface ComputedDayRow {
   record: DailyAttendanceRecord;
+  shift: EmployeeShiftType;
   workedMinutes: number;
   expectedMinutes: number;
   /** Difference in minutes: positive = overtime, negative = shortage */
@@ -86,8 +91,109 @@ export interface MonthlyAttendanceSummary {
 
 const HOURS_STORAGE_KEY = "dzbuild_staff_daily_hours_v1";
 const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_records_v1";
+const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_staff_shift_v1";
+export const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-changed";
 const DEFAULT_DAILY_HOURS = 8;
 const STANDARD_MONTH_DAYS = 30;
+
+export function normalizeEmployeeShift(raw: unknown): EmployeeShiftType {
+  if (raw === "morning" || raw === "evening" || raw === "between_shifts") {
+    return raw;
+  }
+  return "morning";
+}
+
+export function getEmployeeShiftLabel(shift: EmployeeShiftType): string {
+  switch (shift) {
+    case "evening":
+      return "وردية مسائية";
+    case "between_shifts":
+      return "بين الصباح والمساء";
+    case "morning":
+    default:
+      return "وردية صباحية";
+  }
+}
+
+export function getShiftDefaultMeridiems(shift: EmployeeShiftType): {
+  checkIn: Meridiem;
+  checkOut: Meridiem;
+} {
+  // الوردية الصباحية: الحضور صباحاً والانصراف مساءً
+  // الوردية المسائية وبين الصباح والمساء: الحضور مساءً والانصراف صباحاً
+  if (shift === "morning") {
+    return { checkIn: "AM", checkOut: "PM" };
+  }
+  return { checkIn: "PM", checkOut: "AM" };
+}
+
+export function readEmployeeShiftsMap(): Record<string, EmployeeShiftType> {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, EmployeeShiftType> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      out[k] = normalizeEmployeeShift(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getEmployeeShift(userId: string): EmployeeShiftType {
+  const map = readEmployeeShiftsMap();
+  return map[userId] ?? "morning";
+}
+
+export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void {
+  const normalized = normalizeEmployeeShift(shift);
+  const map = readEmployeeShiftsMap();
+  map[userId] = normalized;
+  try {
+    window.localStorage.setItem(EMPLOYEE_SHIFT_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(
+      new CustomEvent(EMPLOYEE_SHIFT_EVENT_NAME, {
+        detail: { userId, shift: normalized },
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function parseRowShiftFromNote(
+  note: string | undefined,
+  fallback: EmployeeShiftType = "morning",
+): EmployeeShiftType {
+  if (!note) return fallback;
+  const match = note.match(/\[shift:(morning|evening|between_shifts)\]/);
+  if (match?.[1]) return normalizeEmployeeShift(match[1]);
+  return fallback;
+}
+
+export function stripShiftTagFromNote(note: string | undefined): string {
+  if (!note) return "";
+  return note.replace(/\s*\[shift:(morning|evening|between_shifts)\]\s*/g, " ").trim();
+}
+
+export function composeNoteWithShift(note: string | undefined, shift: EmployeeShiftType): string {
+  const cleanText = stripShiftTagFromNote(note);
+  return cleanText ? `${cleanText} [shift:${shift}]` : `[shift:${shift}]`;
+}
+
+export function resolveRecordShift(
+  record: Pick<DailyAttendanceRecord, "shift" | "note" | "userId">,
+): EmployeeShiftType {
+  if (record.shift === "morning" || record.shift === "evening" || record.shift === "between_shifts") {
+    return record.shift;
+  }
+  if (record.note && /\[shift:(morning|evening|between_shifts)\]/.test(record.note)) {
+    return parseRowShiftFromNote(record.note, "morning");
+  }
+  return getEmployeeShift(record.userId);
+}
 
 /**
  * Normalizes any Eastern Arabic (٠-٩) or Persian (۰-۹) digits to Western/English digits (0-9)
@@ -161,7 +267,15 @@ export function readAllAttendanceRecords(): DailyAttendanceRecord[] {
     const raw = window.localStorage.getItem(ATTENDANCE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as DailyAttendanceRecord[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((rec) => {
+      const shift = resolveRecordShift(rec);
+      return {
+        ...rec,
+        shift,
+        note: composeNoteWithShift(rec.note, shift),
+      };
+    });
   } catch {
     return [];
   }
@@ -433,9 +547,19 @@ export function upsertAttendanceRecord(
 
   if (idx >= 0) {
     const existing = all[idx]!;
+    const resolvedShift =
+      patch.shift !== undefined
+        ? normalizeEmployeeShift(patch.shift)
+        : patch.note !== undefined && /\[shift:(morning|evening|between_shifts)\]/.test(patch.note)
+          ? parseRowShiftFromNote(patch.note, resolveRecordShift(existing))
+          : resolveRecordShift(existing);
+
+    const rawNote = patch.note !== undefined ? patch.note : existing.note;
+
     const updated: DailyAttendanceRecord = {
       ...existing,
       ...patch,
+      shift: resolvedShift,
       dateConfirmed: confirmed,
       dateVerifiedAt: confirmed ? (patch.dateVerifiedAt ?? now) : existing.dateVerifiedAt,
       checkIn24: patch.checkIn24 !== undefined ? patch.checkIn24 : existing.checkIn24,
@@ -444,7 +568,7 @@ export function upsertAttendanceRecord(
         patch.advanceAmount !== undefined ? patch.advanceAmount : existing.advanceAmount,
       deductionAmount:
         patch.deductionAmount !== undefined ? patch.deductionAmount : existing.deductionAmount,
-      note: patch.note !== undefined ? patch.note : existing.note,
+      note: composeNoteWithShift(rawNote, resolvedShift),
       updatedAt: now,
     };
     const next = [...all];
@@ -453,17 +577,25 @@ export function upsertAttendanceRecord(
     return next;
   }
 
+  const createdShift =
+    patch.shift !== undefined
+      ? normalizeEmployeeShift(patch.shift)
+      : patch.note && /\[shift:(morning|evening|between_shifts)\]/.test(patch.note)
+        ? parseRowShiftFromNote(patch.note, getEmployeeShift(patch.userId))
+        : getEmployeeShift(patch.userId);
+
   const created: DailyAttendanceRecord = {
     id: `${patch.userId}_${patch.date}`,
     userId: patch.userId,
     date: patch.date,
+    shift: createdShift,
     dateConfirmed: confirmed,
     dateVerifiedAt: confirmed ? now : undefined,
     checkIn24: patch.checkIn24 ?? null,
     checkOut24: patch.checkOut24 ?? null,
     advanceAmount: patch.advanceAmount ?? 0,
     deductionAmount: patch.deductionAmount ?? 0,
-    note: patch.note ?? "",
+    note: composeNoteWithShift(patch.note ?? "", createdShift),
     updatedAt: now,
   };
   const next = [...all, created];
@@ -500,6 +632,7 @@ export function buildMonthlyAttendanceSheet(params: {
   let totalDeductions = 0;
 
   const rows: ComputedDayRow[] = monthRecords.map((rec) => {
+    const recShift = resolveRecordShift(rec);
     const workedMinutes = computeWorkedMinutes(rec.checkIn24, rec.checkOut24);
     const hasAttendance = workedMinutes > 0;
     const expectedMinutes = hasAttendance ? rates.expectedDailyMinutes : 0;
@@ -521,7 +654,12 @@ export function buildMonthlyAttendanceSheet(params: {
     totalDeductions += deductionAmount;
 
     return {
-      record: rec,
+      record: {
+        ...rec,
+        shift: recShift,
+        note: composeNoteWithShift(rec.note, recShift),
+      },
+      shift: recShift,
       workedMinutes,
       expectedMinutes,
       diffMinutes,
@@ -703,11 +841,14 @@ export async function exportAttendanceToExcelCsv(params: {
           : `عليه ${formatExactDecimal(Math.abs(row.runningBalance))}`;
       const weekday = formatWeekdayArabic(row.record.date) || "-";
       const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
+      const rowShiftLabel = getEmployeeShiftLabel(row.shift);
+      const cleanNote = stripShiftTagFromNote(row.record.note);
 
       return `<tr style="height:26pt; background-color:${rowBg};">
         <td class="cell">${escapeHtml(weekday)}</td>
         <td class="cell">${escapeHtml(row.record.date)}</td>
         <td class="cell">${escapeHtml(dateStatus)}</td>
+        <td class="cell">${escapeHtml(rowShiftLabel)}</td>
         <td class="cell">${escapeHtml(formatTime24ToArabic12h(row.record.checkIn24))}</td>
         <td class="cell">${escapeHtml(formatTime24ToArabic12h(row.record.checkOut24))}</td>
         <td class="cell">${escapeHtml(formatMinutesAsHoursText(row.workedMinutes))}</td>
@@ -716,7 +857,7 @@ export async function exportAttendanceToExcelCsv(params: {
         <td class="num-cell">${formatExactDecimal(row.record.advanceAmount)}</td>
         <td class="num-cell">${formatExactDecimal(row.record.deductionAmount)}</td>
         <td class="cell" style="background-color:${balanceBg}; color:${balanceColor}; font-weight:bold;">${escapeHtml(balanceText)}</td>
-        <td class="cell">${escapeHtml(row.record.note ?? "")}</td>
+        <td class="cell">${escapeHtml(cleanNote)}</td>
       </tr>`;
     })
     .join("\n");
@@ -849,6 +990,7 @@ export async function exportAttendanceToExcelCsv(params: {
     <col width="95" />
     <col width="95" />
     <col width="85" />
+    <col width="105" />
     <col width="120" />
     <col width="120" />
     <col width="105" />
@@ -860,7 +1002,7 @@ export async function exportAttendanceToExcelCsv(params: {
     <col width="150" />
 
     <tr style="height:34pt;">
-      <td colspan="12" class="title-banner">
+      <td colspan="13" class="title-banner">
         ${escapeHtml(`كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`)}
       </td>
     </tr>
@@ -870,7 +1012,7 @@ export async function exportAttendanceToExcelCsv(params: {
       <td colspan="2" class="meta-label">اسم الموظف</td>
       <td colspan="3" class="meta-value">${escapeHtml(employeeName)}</td>
       <td colspan="2" class="meta-label">الشهر وأيامه</td>
-      <td colspan="3" class="meta-value">${escapeHtml(`${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`)}</td>
+      <td colspan="4" class="meta-value">${escapeHtml(`${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`)}</td>
     </tr>
 
     <tr style="height:26pt;">
@@ -879,7 +1021,7 @@ export async function exportAttendanceToExcelCsv(params: {
       <td colspan="2" class="meta-label">${escapeHtml(`مرتب الشهر (${r.daysInMonth} يوم)`)}</td>
       <td colspan="2" class="meta-num">${formatExactDecimal(r.effectiveMonthlySalary)}</td>
       <td colspan="2" class="meta-label">الساعات اليومية المتفق عليها</td>
-      <td colspan="1" class="meta-value">${escapeHtml(`${r.expectedDailyHours} ساعة`)}</td>
+      <td colspan="2" class="meta-value">${escapeHtml(`${r.expectedDailyHours} ساعة`)}</td>
     </tr>
 
     <tr style="height:26pt;">
@@ -888,15 +1030,16 @@ export async function exportAttendanceToExcelCsv(params: {
       <td colspan="2" class="meta-label">سعر الساعة</td>
       <td colspan="2" class="meta-num">${formatExactDecimal(r.hourlyRate)}</td>
       <td colspan="2" class="meta-label">النتيجة النهائية للشهر</td>
-      <td colspan="1" class="meta-value" style="background-color:${netCellBg}; color:${netCellColor};">${escapeHtml(netStatusText)}</td>
+      <td colspan="2" class="meta-value" style="background-color:${netCellBg}; color:${netCellColor};">${escapeHtml(netStatusText)}</td>
     </tr>
 
-    <tr style="height:12pt;"><td colspan="12"></td></tr>
+    <tr style="height:12pt;"><td colspan="13"></td></tr>
 
     <tr style="height:30pt;">
       <th class="tbl-header">اليوم</th>
       <th class="tbl-header">التاريخ</th>
       <th class="tbl-header">تأكيد التاريخ</th>
+      <th class="tbl-header">الوردية</th>
       <th class="tbl-header">وقت الحضور</th>
       <th class="tbl-header">وقت الانصراف</th>
       <th class="tbl-header">الساعات الفعلية</th>
@@ -911,7 +1054,7 @@ export async function exportAttendanceToExcelCsv(params: {
     ${dataRowsHtml}
 
     <tr style="height:28pt;">
-      <td colspan="5" class="total-row">الإجمالي الشهري</td>
+      <td colspan="6" class="total-row">الإجمالي الشهري</td>
       <td class="total-row">${escapeHtml(formatMinutesAsHoursText(summary.totalWorkedMinutes))}</td>
       <td class="total-row">${escapeHtml(formatMinutesAsHoursText(summary.totalWorkedMinutes - summary.totalExpectedMinutes))}</td>
       <td class="total-num">${formatExactDecimal(summary.totalEarned)}</td>
@@ -920,7 +1063,7 @@ export async function exportAttendanceToExcelCsv(params: {
       <td colspan="2" class="total-row" style="background-color:${netCellBg}; color:${netCellColor};">${escapeHtml(netStatusText)}</td>
     </tr>
 
-    <tr style="height:12pt;"><td colspan="12"></td></tr>
+    <tr style="height:12pt;"><td colspan="13"></td></tr>
 
     <tr style="height:26pt;">
       <td colspan="2" class="meta-label">رصيد من الشهر السابق</td>
@@ -930,7 +1073,7 @@ export async function exportAttendanceToExcelCsv(params: {
       <td colspan="2" class="meta-label">الراتب الذي تم قبضه</td>
       <td class="meta-num">${formatExactDecimal(paidSalary)}</td>
       <td colspan="2" class="meta-label">المتبقي / مرحّل للشهر التالي</td>
-      <td class="meta-num" style="background-color:${remBalBg}; color:${remBalColor};">${formatExactDecimal(remainingOrCarryNextMonth)}</td>
+      <td colspan="2" class="meta-num" style="background-color:${remBalBg}; color:${remBalColor};">${formatExactDecimal(remainingOrCarryNextMonth)}</td>
     </tr>
   </table>
 </body>
