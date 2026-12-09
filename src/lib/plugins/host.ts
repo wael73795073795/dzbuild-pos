@@ -89,7 +89,11 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
     };
 
     if (typeof viteMeta.glob === "function") {
-      const modules = viteMeta.glob(
+      const globFn = viteMeta.glob as unknown as (
+        pattern: string | readonly string[],
+        options?: { eager?: boolean },
+      ) => Record<string, Record<string, unknown>>;
+      const modules = globFn(
         ["./**/*.{ts,tsx,js,jsx,mjs,json}", "!./types.ts", "!./host.ts", "!./index.ts"],
         { eager: true },
       );
