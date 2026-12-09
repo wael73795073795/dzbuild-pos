@@ -27,7 +27,6 @@ import {
   formatWeekdayArabic,
   getEmployeeDailyHours,
   inspectAttendanceDate,
-  minorToMajorMoney,
   readAllAttendanceRecords,
   roundToTwoDecimals,
   setEmployeeDailyHours,
@@ -43,7 +42,6 @@ import type { Permission, ShiftRow, StaffEntry, StaffProfile } from "@/lib/ipc/t
 import { parseAmount } from "@/lib/numeric";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
-import { AdvanceDialog, DeductDialog, RepayDialog } from "./AdvanceDialog";
 
 type Open = "advance" | "repay" | "deduct" | null;
 
