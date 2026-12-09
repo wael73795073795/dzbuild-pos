@@ -90,6 +90,18 @@ const DEFAULT_DAILY_HOURS = 8;
 const STANDARD_MONTH_DAYS = 30;
 
 /**
+ * Normalizes any Eastern Arabic (٠-٩) or Persian (۰-۹) digits to Western/English digits (0-9)
+ * while preserving Arabic letters, names, days, and headers untouched.
+ */
+export function toWesternDigits(value: string | number): string {
+  const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
+  const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
+  return String(value ?? "")
+    .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)));
+}
+
+/**
  * Converts minor-unit stored amounts (cents/piastres, i.e., integer * 100) to major currency units
  * with exact precision. Note: pos-core stores monetary fields (monthlySalary, parseAmount) in
  * minor units (x100). Dividing by 100 restores the exact major currency figure.
@@ -107,7 +119,7 @@ export function roundToTwoDecimals(value: number): number {
 export function formatExactDecimal(value: number): string {
   if (!Number.isFinite(value)) return "0.00";
   const rounded = roundToTwoDecimals(value);
-  return rounded.toFixed(2);
+  return toWesternDigits(rounded.toFixed(2));
 }
 
 export function readAllDailyHours(): Record<string, number> {
@@ -171,29 +183,33 @@ export function todayDateString(now = new Date()): string {
 }
 
 export function formatReadableDateArabic(dateStr: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
-  const [y, m, d] = dateStr.split("-").map(Number);
+  const normalizedDate = toWesternDigits(dateStr);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedDate)) return normalizedDate;
+  const [y, m, d] = normalizedDate.split("-").map(Number);
   const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
-  if (Number.isNaN(dt.getTime())) return dateStr;
+  if (Number.isNaN(dt.getTime())) return normalizedDate;
   try {
-    return dt.toLocaleDateString("ar-EG", {
-      weekday: "long",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
+    return toWesternDigits(
+      dt.toLocaleDateString("ar-EG-u-nu-latn", {
+        weekday: "long",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+    );
   } catch {
-    return dateStr;
+    return normalizedDate;
   }
 }
 
 export function formatWeekdayArabic(dateStr: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return "";
-  const [y, m, d] = dateStr.split("-").map(Number);
+  const normalizedDate = toWesternDigits(dateStr);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedDate)) return "";
+  const [y, m, d] = normalizedDate.split("-").map(Number);
   const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
   if (Number.isNaN(dt.getTime())) return "";
   try {
-    return dt.toLocaleDateString("ar-EG", { weekday: "long" });
+    return dt.toLocaleDateString("ar-EG-u-nu-latn", { weekday: "long" });
   } catch {
     return "";
   }
@@ -264,7 +280,7 @@ export function inspectAttendanceDate(
 }
 
 export function parseDecimalClockInput(raw: string): { hours: number; minutes: number } | null {
-  const cleaned = raw.trim().replace(",", ".");
+  const cleaned = toWesternDigits(raw).trim().replace(/،/g, ".").replace(",", ".");
   if (!cleaned) return null;
   if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(cleaned)) return null;
 
@@ -300,10 +316,11 @@ export function decimalAndMeridiemTo24h(raw: string, meridiem: Meridiem): string
 export function time24hToDecimalAndMeridiem(
   time24: string | null | undefined,
 ): { decimalText: string; meridiem: Meridiem } {
-  if (!time24 || !/^\d{2}:\d{2}$/.test(time24)) {
+  const normalized = time24 ? toWesternDigits(time24) : "";
+  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) {
     return { decimalText: "", meridiem: "AM" };
   }
-  const [hhStr, mmStr] = time24.split(":");
+  const [hhStr, mmStr] = normalized.split(":");
   const h24 = Number(hhStr);
   const mm = Number(mmStr);
   const meridiem: Meridiem = h24 >= 12 ? "PM" : "AM";
@@ -315,18 +332,20 @@ export function time24hToDecimalAndMeridiem(
 }
 
 export function formatTime24ToArabic12h(time24: string | null | undefined): string {
-  if (!time24 || !/^\d{2}:\d{2}$/.test(time24)) return "-";
-  const [hhStr, mmStr] = time24.split(":");
+  const normalized = time24 ? toWesternDigits(time24) : "";
+  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) return "-";
+  const [hhStr, mmStr] = normalized.split(":");
   const h24 = Number(hhStr);
   const suffix = h24 >= 12 ? "م" : "ص";
   let h12 = h24 % 12;
   if (h12 === 0) h12 = 12;
-  return `${h12}:${mmStr} ${suffix} (${time24})`;
+  return toWesternDigits(`${h12}:${mmStr} ${suffix} (${normalized})`);
 }
 
 export function time24hToMinutes(time24: string | null): number | null {
-  if (!time24 || !/^\d{2}:\d{2}$/.test(time24)) return null;
-  const [hStr, mStr] = time24.split(":");
+  const normalized = time24 ? toWesternDigits(time24) : "";
+  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) return null;
+  const [hStr, mStr] = normalized.split(":");
   const h = Number(hStr);
   const m = Number(mStr);
   if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
@@ -351,7 +370,7 @@ export function formatMinutesAsHoursText(totalMinutes: number): string {
   const abs = Math.abs(Math.round(totalMinutes));
   const h = Math.floor(abs / 60);
   const m = abs % 60;
-  return `${sign}${h} س ${String(m).padStart(2, "0")} د`;
+  return toWesternDigits(`${sign}${h} س ${String(m).padStart(2, "0")} د`);
 }
 
 export function getDaysInMonth(year: number, month1To12: number): number {
@@ -369,7 +388,7 @@ export function calculateMonthRates(
   expectedDailyHours: number,
   monthKey: string,
 ): MonthRateSummary {
-  const [yStr, mStr] = monthKey.split("-");
+  const [yStr, mStr] = toWesternDigits(monthKey).split("-");
   const year = Number(yStr) || new Date().getFullYear();
   const month = Number(mStr) || new Date().getMonth() + 1;
   const daysInMonth = getDaysInMonth(year, month);
@@ -528,7 +547,7 @@ export function buildMonthlyAttendanceSheet(params: {
 }
 
 function escapeXml(val: string | number): string {
-  return String(val ?? "")
+  return toWesternDigits(val ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -540,7 +559,7 @@ function escapeXml(val: string | number): string {
  * Generates a native Right-To-Left (RTL) formatted Excel workbook (.xls / SpreadsheetML XML)
  * with zero external package dependencies so `tsc --noEmit` and Vite/Tauri builds never fail,
  * starting from right to left (اليوم -> التاريخ -> ... -> الرصيد التراكمي -> ملاحظات)
- * with exact two-decimal numeric precision.
+ * with exact two-decimal numeric precision and Western/English digits (0-9) for all numbers.
  */
 export function exportAttendanceToExcelCsv(params: {
   employeeName: string;
@@ -851,11 +870,12 @@ export function exportAttendanceToExcelCsv(params: {
  </Worksheet>
 </Workbook>`;
 
-  const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+  const normalizedXml = toWesternDigits(xml);
+  const blob = new Blob([normalizedXml], { type: "application/vnd.ms-excel;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xls`;
+  link.download = toWesternDigits(`attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xls`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
