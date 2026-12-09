@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
-import { Avatar, writeUserAvatar } from "@/components/avatar";
+import { Avatar, readUserAvatar, writeUserAvatar } from "@/components/avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";
@@ -1121,16 +1121,18 @@ function AttendanceSheetCard({
     toast.success("تم حذف اليوم من السجل");
   };
 
-  const handleExportExcel = () => {
-    exportAttendanceToExcelCsv({
+  const handleExportExcel = async () => {
+    const avatarDataUrl = readUserAvatar(employee.userId);
+    await exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
+      avatarDataUrl,
       summary,
       previousMonthBalance,
       actualEmployeeSalary,
       paidSalary: paidSalaryValue,
       remainingOrCarryNextMonth,
     });
-    toast.success("تم تصدير كشف اليومية إلى ملف Excel باتجاه من اليمين لليسار");
+    toast.success("تم تصدير كشف اليومية وصورة الموظف إلى ملف Excel باتجاه من اليمين لليسار");
   };
 
   return (
@@ -1152,7 +1154,7 @@ function AttendanceSheetCard({
               className="w-40"
             />
           </label>
-          <Button type="button" variant="outline" onClick={handleExportExcel}>
+          <Button type="button" variant="outline" onClick={() => void handleExportExcel()}>
             <Download aria-hidden />
             تصدير Excel
           </Button>
