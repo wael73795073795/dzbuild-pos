@@ -10,8 +10,42 @@ import {
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
-import { parseAmount } from "@/lib/numeric";
 import { cn } from "@/lib/utils";
+
+/**
+ * Parses an amount as-is (without multiplying by 100).
+ * Supports Arabic/Eastern digits, Arabic decimal comma (،), and comma separators.
+ */
+function parseExactNumber(raw: string): number | null {
+  const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
+  const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
+
+  let normalized = raw
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)))
+    .replace(/،/g, ".")
+    .replace(/\s+/g, "");
+
+  if (!normalized) return null;
+
+  // If there is a comma and a dot, treat comma as thousands separator
+  if (normalized.includes(",") && normalized.includes(".")) {
+    normalized = normalized.replace(/,/g, "");
+  } else if (normalized.includes(",")) {
+    // If single comma with up to 2 trailing digits, treat as decimal separator; otherwise thousands
+    const parts = normalized.split(",");
+    if (parts.length === 2 && parts[1]!.length > 0 && parts[1]!.length <= 2) {
+      normalized = `${parts[0]}.${parts[1]}`;
+    } else {
+      normalized = normalized.replace(/,/g, "");
+    }
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  return parsed;
+}
 
 /**
  * Quick POS attendance/advance/deduction dropdown:
@@ -143,7 +177,7 @@ export function CashierAttendanceDropdown({
 
     if (field === "advance") {
       if (!advanceText.trim()) return false;
-      const amt = parseAmount(advanceText);
+      const amt = parseExactNumber(advanceText);
       if (amt === null || amt < 0) {
         toast.error("قيمة السلفة غير صحيحة");
         return false;
@@ -154,14 +188,14 @@ export function CashierAttendanceDropdown({
         dateConfirmed: true,
         advanceAmount: amt,
       });
-      setLastConvertedInfo(`سلفة ${activeEmployee.displayName} بتاريخ ${entryDate}: ${advanceText}`);
-      toast.success(`تم تسجيل السلفة لـ ${activeEmployee.displayName}`);
+      setLastConvertedInfo(`سلفة ${activeEmployee.displayName} بتاريخ ${entryDate}: ${amt}`);
+      toast.success(`تم تسجيل السلفة لـ ${activeEmployee.displayName} (${amt})`);
       onSaved?.();
       return true;
     }
 
     if (!deductionText.trim()) return false;
-    const ded = parseAmount(deductionText);
+    const ded = parseExactNumber(deductionText);
     if (ded === null || ded < 0) {
       toast.error("قيمة الخصم غير صحيحة");
       return false;
@@ -172,8 +206,8 @@ export function CashierAttendanceDropdown({
       dateConfirmed: true,
       deductionAmount: ded,
     });
-    setLastConvertedInfo(`خصم ${activeEmployee.displayName} بتاريخ ${entryDate}: ${deductionText}`);
-    toast.success(`تم تسجيل الخصم على ${activeEmployee.displayName}`);
+    setLastConvertedInfo(`خصم ${activeEmployee.displayName} بتاريخ ${entryDate}: ${ded}`);
+    toast.success(`تم تسجيل الخصم على ${activeEmployee.displayName} (${ded})`);
     onSaved?.();
     return true;
   };
@@ -206,7 +240,7 @@ export function CashierAttendanceDropdown({
       patch.checkOut24 = t24;
     }
     if (advanceText.trim()) {
-      const amt = parseAmount(advanceText);
+      const amt = parseExactNumber(advanceText);
       if (amt === null || amt < 0) {
         toast.error("قيمة السلفة غير صحيحة");
         return;
@@ -214,7 +248,7 @@ export function CashierAttendanceDropdown({
       patch.advanceAmount = amt;
     }
     if (deductionText.trim()) {
-      const ded = parseAmount(deductionText);
+      const ded = parseExactNumber(deductionText);
       if (ded === null || ded < 0) {
         toast.error("قيمة الخصم غير صحيحة");
         return;
@@ -223,6 +257,12 @@ export function CashierAttendanceDropdown({
     }
 
     upsertAttendanceRecord(patch);
+    const summaryParts: string[] = [];
+    if (patch.advanceAmount !== undefined) summaryParts.push(`سلفة: ${patch.advanceAmount}`);
+    if (patch.deductionAmount !== undefined) summaryParts.push(`خصم: ${patch.deductionAmount}`);
+    if (summaryParts.length > 0) {
+      setLastConvertedInfo(`${activeEmployee.displayName} (${entryDate}) — ${summaryParts.join(" | ")}`);
+    }
     toast.success(`تم حفظ بيانات يوم ${entryDate} لـ ${activeEmployee.displayName}`);
     onSaved?.();
   };
