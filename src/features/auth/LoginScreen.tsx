@@ -43,15 +43,14 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-bg text-ink">
+    <div className="relative flex min-h-dvh flex-col bg-bg text-ink">
       <DemoRibbon />
       <LicenseBanner withLink={false} />
-      <header className="flex items-center gap-3 px-6 py-4">
-        <PluginSlot slot="login.logo" />
+      <header className="relative z-10 flex items-center gap-3 px-6 py-4">
         <img src={markUrl} alt="" className="size-10" />
         <p className="text-xl font-bold">{shopName || t("common:appName")}</p>
       </header>
-      <main className="flex flex-1 flex-col items-center justify-center gap-6 px-4 pb-[var(--osk-inset,0px)]">
+      <main className="relative z-10 flex flex-1 flex-col items-center justify-center gap-6 px-4 pb-[var(--osk-inset,0px)]">
         {selected ? (
           <section className="flex w-full max-w-xs flex-col items-center gap-4">
             <Avatar name={selected.displayName} userId={selected.id} size="lg" />
@@ -85,6 +84,9 @@ export function LoginScreen() {
             <div className="w-full">
               <PluginSlot slot="login.banner" />
             </div>
+            <div className="flex w-full flex-col items-center">
+              <PluginSlot slot="login.logo" />
+            </div>
             <h1 className="text-3xl font-bold">{t("auth:login.title")}</h1>
             <p className="text-ink-2">{t("auth:login.subtitle")}</p>
             {tiles.data && tiles.data.length === 0 ? <p role="alert">{t("auth:login.noUsers")}</p> : null}
@@ -112,7 +114,7 @@ export function LoginScreen() {
           </section>
         )}
       </main>
-      <footer className="flex justify-center p-4">
+      <footer className="relative z-10 flex justify-center p-4">
         <LanguageToggle value={lang} onChange={setLoginLang} size="lg" />
       </footer>
     </div>
