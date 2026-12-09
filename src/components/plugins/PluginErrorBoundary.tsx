@@ -23,7 +23,7 @@ export class PluginErrorBoundary extends Component<Props, State> {
     const message =
       error instanceof Error && error.message
         ? error.message
-        : "حدث خطأ غير متوقع داخل الإضافة الخارجية.";
+        : "حدث خطأ غير متوقع داخل الإضافة.";
     return { hasError: true, errorMessage: message };
   }
 

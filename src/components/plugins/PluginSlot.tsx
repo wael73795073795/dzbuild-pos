@@ -5,7 +5,6 @@ import { useSession } from "@/lib/ipc/auth";
 import {
   createPluginHostContext,
   CUSTOMIZE_MODE_EVENT,
-  FOLDER_FILES_KEY,
   getAllRegisteredPlugins,
   getPluginCustomizeMode,
   PLUGINS_CHANGED_EVENT,
@@ -23,7 +22,7 @@ import type {
 import { useLang } from "@/lib/use-language";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 
-function ExternalDynamicSlotRenderer({
+function InternalDynamicSlotRenderer({
   plugin,
   slot,
 }: {
@@ -73,8 +72,8 @@ function ExternalDynamicSlotRenderer({
 
   return (
     <div
-      data-external-plugin-id={plugin.definition.id}
-      data-external-plugin-slot={slot}
+      data-plugin-id={plugin.definition.id}
+      data-plugin-slot={slot}
       className="my-2 flex flex-wrap items-center justify-between gap-3 rounded-control border border-brand/35 bg-surface px-4 py-2.5 shadow-sm"
     >
       <div className="flex flex-wrap items-center gap-3">
@@ -168,8 +167,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     const onStorage = (e: StorageEvent) => {
       if (
         e.key === "dzbuild_plugins_runtime_state_v1" ||
-        e.key === "dzbuild_external_plugins_registry_v1" ||
-        e.key === FOLDER_FILES_KEY ||
+        e.key === "dzbuild_plugins_registry_v1" ||
         e.key === "dzbuild_plugins_customize_mode_v1"
       ) {
         reload();
@@ -237,7 +235,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
         const Renderer =
           CustomRenderer ??
           ((props: PluginSlotViewProps) => (
-            <ExternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
+            <InternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
           ));
 
         const isCustomizingThis =
