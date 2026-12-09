@@ -4,11 +4,19 @@ import { toast } from "sonner";
 import { useStaff } from "@/lib/ipc/staff";
 import {
   decimalAndMeridiemTo24h,
+  EMPLOYEE_SHIFT_EVENT_NAME,
+  type EmployeeShiftType,
   formatReadableDateArabic,
+  getEmployeeShift,
+  getEmployeeShiftLabel,
+  getShiftDefaultMeridiems,
   inspectAttendanceDate,
   type Meridiem,
   readAllAttendanceRecords,
+  resolveRecordShift,
   roundToTwoDecimals,
+  setEmployeeShift,
+  time24hToDecimalAndMeridiem,
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
@@ -53,7 +61,7 @@ function parseExactNumber(raw: string): number | null {
  * Quick POS attendance/advance/deduction dropdown:
  * Stays accessible on SaleScreen without permission gating so cashiers can
  * record daily attendance smoothly, while enforcing date verification/confirmation
- * against wrong or unconfirmed dates.
+ * against wrong or unconfirmed dates and syncing employee shift meridiems.
  */
 export function CashierAttendanceDropdown({
   onSaved,
@@ -69,6 +77,7 @@ export function CashierAttendanceDropdown({
 
   const [entryDate, setEntryDate] = useState<string>(() => todayDateString());
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
+  const [shift, setShift] = useState<EmployeeShiftType>("morning");
   const [checkInDec, setCheckInDec] = useState("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
   const [checkOutDec, setCheckOutDec] = useState("");
@@ -83,6 +92,39 @@ export function CashierAttendanceDropdown({
     [entryDate, dateConfirmed],
   );
 
+  const activeEmployee = employees.find((e) => e.userId === selectedUserId) ?? employees[0];
+  const activeUserId = activeEmployee?.userId ?? "";
+
+  const getExistingDayRecord = (userId: string, date: string) =>
+    readAllAttendanceRecords().find((r) => r.userId === userId && r.date === date);
+
+  const syncShiftAndFields = (userId: string, targetDate: string) => {
+    if (!userId) return;
+    const existing = getExistingDayRecord(userId, targetDate);
+    const resolvedShift = existing
+      ? resolveRecordShift(existing)
+      : getEmployeeShift(userId);
+    const defaults = getShiftDefaultMeridiems(resolvedShift);
+
+    setShift(resolvedShift);
+
+    if (existing?.checkIn24) {
+      const parsedIn = time24hToDecimalAndMeridiem(existing.checkIn24);
+      setCheckInDec(parsedIn.decimalText);
+      setCheckInMeridiem(parsedIn.meridiem);
+    } else {
+      setCheckInMeridiem(defaults.checkIn);
+    }
+
+    if (existing?.checkOut24) {
+      const parsedOut = time24hToDecimalAndMeridiem(existing.checkOut24);
+      setCheckOutDec(parsedOut.decimalText);
+      setCheckOutMeridiem(parsedOut.meridiem);
+    } else {
+      setCheckOutMeridiem(defaults.checkOut);
+    }
+  };
+
   useEffect(() => {
     if (!selectedUserId && employees.length > 0) {
       setSelectedUserId(employees[0]!.userId);
@@ -90,10 +132,41 @@ export function CashierAttendanceDropdown({
   }, [employees, selectedUserId]);
 
   useEffect(() => {
+    if (activeUserId) {
+      syncShiftAndFields(activeUserId, entryDate);
+    }
+  }, [activeUserId, entryDate]);
+
+  useEffect(() => {
+    const handleExternalShiftChange = (event: Event) => {
+      const customEvent = event as CustomEvent<{ userId?: string; shift?: EmployeeShiftType }>;
+      if (customEvent.detail?.userId && customEvent.detail.userId === activeUserId && customEvent.detail?.shift) {
+        const nextShift = customEvent.detail.shift;
+        const defaults = getShiftDefaultMeridiems(nextShift);
+        setShift(nextShift);
+        if (!checkInDec.trim()) {
+          setCheckInMeridiem(defaults.checkIn);
+        }
+        if (!checkOutDec.trim()) {
+          setCheckOutMeridiem(defaults.checkOut);
+        }
+      }
+    };
+
+    window.addEventListener(EMPLOYEE_SHIFT_EVENT_NAME, handleExternalShiftChange);
+    return () => {
+      window.removeEventListener(EMPLOYEE_SHIFT_EVENT_NAME, handleExternalShiftChange);
+    };
+  }, [activeUserId, checkInDec, checkOutDec]);
+
+  useEffect(() => {
     if (!open) return;
     const currentNow = todayDateString();
     setEntryDate(currentNow);
     setDateConfirmed(true);
+    if (activeUserId) {
+      syncShiftAndFields(activeUserId, currentNow);
+    }
 
     const onPointerDown = (e: globalThis.PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -109,7 +182,17 @@ export function CashierAttendanceDropdown({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, activeUserId]);
+
+  const handleShiftSelect = (nextShift: EmployeeShiftType) => {
+    setShift(nextShift);
+    if (activeEmployee) {
+      setEmployeeShift(activeEmployee.userId, nextShift);
+    }
+    const defaults = getShiftDefaultMeridiems(nextShift);
+    setCheckInMeridiem(defaults.checkIn);
+    setCheckOutMeridiem(defaults.checkOut);
+  };
 
   const handleDateChange = (nextDate: string) => {
     setEntryDate(nextDate);
@@ -127,11 +210,6 @@ export function CashierAttendanceDropdown({
     }
     return true;
   };
-
-  const activeEmployee = employees.find((e) => e.userId === selectedUserId) ?? employees[0];
-
-  const getExistingDayRecord = (userId: string, date: string) =>
-    readAllAttendanceRecords().find((r) => r.userId === userId && r.date === date);
 
   const commitField = (
     field: "checkIn" | "checkOut" | "advance" | "deduction",
@@ -157,6 +235,7 @@ export function CashierAttendanceDropdown({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
+        shift,
         checkIn24: t24,
         checkOut24: existing?.checkOut24,
         advanceAmount: currentAdvance,
@@ -181,6 +260,7 @@ export function CashierAttendanceDropdown({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
+        shift,
         checkIn24: existing?.checkIn24,
         checkOut24: t24,
         advanceAmount: currentAdvance,
@@ -206,6 +286,7 @@ export function CashierAttendanceDropdown({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
+        shift,
         checkIn24: existing?.checkIn24,
         checkOut24: existing?.checkOut24,
         advanceAmount: nextAdvance,
@@ -232,6 +313,7 @@ export function CashierAttendanceDropdown({
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
+      shift,
       checkIn24: existing?.checkIn24,
       checkOut24: existing?.checkOut24,
       advanceAmount: currentAdvance,
@@ -260,6 +342,7 @@ export function CashierAttendanceDropdown({
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
+      shift,
       checkIn24: existing?.checkIn24,
       checkOut24: existing?.checkOut24,
       advanceAmount: nextAdvance,
@@ -403,6 +486,20 @@ export function CashierAttendanceDropdown({
                   )}
                 />
               </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/60 px-2 py-1.5">
+              <span className="text-[11px] font-bold text-ink-2">الوردية:</span>
+              <select
+                aria-label="الوردية"
+                value={shift}
+                onChange={(e) => handleShiftSelect(e.target.value as EmployeeShiftType)}
+                className="h-7 rounded border border-line bg-surface px-2 text-[11px] font-bold text-ink focus:border-brand focus:outline-none"
+              >
+                <option value="morning">{getEmployeeShiftLabel("morning")}</option>
+                <option value="evening">{getEmployeeShiftLabel("evening")}</option>
+                <option value="between_shifts">{getEmployeeShiftLabel("between_shifts")}</option>
+              </select>
             </div>
 
             <div className="rounded-lg border border-line bg-surface-2/80 p-2 text-[11px]">
