@@ -6,6 +6,14 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      output_mode:
+        description: "Output files: all_three (الكبير + الصغير + الهاش) | single_large (الكبير فقط) | single_small (الصغير فقط)"
+        type: choice
+        options:
+          - all_three
+          - single_large
+          - single_small
+        default: all_three
       arch:
         description: Windows architectures to build
         type: choice
@@ -39,6 +47,7 @@ jobs:
       release_title: ${{ steps.plan.outputs.release_title }}
       arches: ${{ steps.plan.outputs.arches }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      output_mode: ${{ steps.plan.outputs.output_mode }}
       skip: ${{ steps.existing.outputs.skip }}
     steps:
       - uses: actions/checkout@v7
@@ -73,6 +82,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           ARCH_INPUT: ${{ inputs.arch }}
           PRERELEASE_INPUT: ${{ inputs.prerelease }}
+          OUTPUT_MODE_INPUT: ${{ inputs.output_mode }}
         run: |
           set -euo pipefail
           check="$(node scripts/release/version.mjs --check)"
@@ -89,6 +99,10 @@ jobs:
             x64) arches='["x64"]' ;;
             x86) arches='["x86"]' ;;
             *) echo "::error::unknown arch $ARCH_INPUT"; exit 1 ;;
+          esac
+          case "${OUTPUT_MODE_INPUT:-all_three}" in
+            all_three|single_large|single_small) output_mode="${OUTPUT_MODE_INPUT:-all_three}" ;;
+            *) echo "::error::unknown output_mode $OUTPUT_MODE_INPUT"; exit 1 ;;
           esac
           prerelease=false
           if [[ "$version" == *-* ]] || [ "$PRERELEASE_INPUT" = "true" ]; then prerelease=true; fi
@@ -111,8 +125,9 @@ jobs:
             echo "release_title=$release_title"
             echo "arches=$arches"
             echo "prerelease=$prerelease"
+            echo "output_mode=$output_mode"
           } >> "$GITHUB_OUTPUT"
-          echo "DZBuild POS $version ($release_tag): arches $arches, prerelease $prerelease" >> "$GITHUB_STEP_SUMMARY"
+          echo "DZBuild POS $version ($release_tag): arches $arches, mode $output_mode, prerelease $prerelease" >> "$GITHUB_STEP_SUMMARY"
 
   installers:
     name: Installers (${{ matrix.arch }})
@@ -145,6 +160,7 @@ jobs:
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
+          OUTPUT_MODE: ${{ needs.prepare.outputs.output_mode }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           DZPOS_SIGN_PROVIDER: ${{ secrets.DZPOS_SIGN_PROVIDER }}
@@ -159,7 +175,19 @@ jobs:
           ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
           ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
           CODESIGNTOOL_DIR: ${{ secrets.CODESIGNTOOL_DIR }}
-        run: pnpm release:build --arch $env:ARCH
+        run: |
+          pnpm release:build --arch $env:ARCH
+          if ($env:OUTPUT_MODE -ne "all_three") {
+            $exes = @(Get-ChildItem -Path "dist-release" -Recurse -File -Filter "*.exe")
+            if ($exes.Count -gt 0) {
+              $keep = if ($env:OUTPUT_MODE -eq "single_large") {
+                $exes | Sort-Object Length -Descending | Select-Object -First 1
+              } else {
+                $exes | Sort-Object Length | Select-Object -First 1
+              }
+              Get-ChildItem -Path "dist-release" -Recurse -File | Where-Object { $_.FullName -ne $keep.FullName } | Remove-Item -Force
+            }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ matrix.arch }}
@@ -181,6 +209,7 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
       RELEASE_TITLE: ${{ needs.prepare.outputs.release_title }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      OUTPUT_MODE: ${{ needs.prepare.outputs.output_mode }}
       EVENT_NAME: ${{ github.event_name }}
       RUN_NUMBER: ${{ github.run_number }}
     steps:
@@ -213,11 +242,24 @@ jobs:
             $sources = @(Get-ChildItem $root -Directory | Sort-Object Name | ForEach-Object { $_.FullName })
             node scripts/release/collect.mjs $env:VERSION @sources
           }
+
+          $outDir = "dist-release/$env:VERSION"
           if ($env:EVENT_NAME -eq "workflow_dispatch") {
-            $outDir = "dist-release/$env:VERSION"
             Get-ChildItem -Path $outDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
               $newName = "$($_.BaseName)-r$($env:RUN_NUMBER)$($_.Extension)"
               Rename-Item -LiteralPath $_.FullName -NewName $newName
+            }
+          }
+
+          if ($env:OUTPUT_MODE -ne "all_three") {
+            $exes = @(Get-ChildItem -Path $outDir -File -Filter "*.exe")
+            if ($exes.Count -gt 0) {
+              $keep = if ($env:OUTPUT_MODE -eq "single_large") {
+                $exes | Sort-Object Length -Descending | Select-Object -First 1
+              } else {
+                $exes | Sort-Object Length | Select-Object -First 1
+              }
+              Get-ChildItem -Path $outDir -File | Where-Object { $_.FullName -ne $keep.FullName } | Remove-Item -Force
             }
           }
       - name: Update manifests (pnpm release:manifest)
@@ -274,4 +316,4 @@ jobs:
             gh release create $tag @files --draft --target $env:GITHUB_SHA --title $env:RELEASE_TITLE --notes-file $notes --repo $env:GITHUB_REPOSITORY @flags
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "Release $tag ready: $($files.Count) files" >> $env:GITHUB_STEP_SUMMARY
+          "Release $tag ready ($env:OUTPUT_MODE): $($files.Count) files" >> $env:GITHUB_STEP_SUMMARY
