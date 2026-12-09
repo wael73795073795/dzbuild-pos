@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
-import { Avatar, readUserAvatar, writeUserAvatar } from "@/components/avatar";
+import { Avatar, readUserAvatarsMap, writeUserAvatar } from "@/components/avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";
@@ -1122,7 +1122,8 @@ function AttendanceSheetCard({
   };
 
   const handleExportExcel = async () => {
-    const avatarDataUrl = readUserAvatar(employee.userId);
+    const avatarMap = readUserAvatarsMap();
+    const avatarDataUrl = avatarMap[employee.userId] ?? null;
     await exportAttendanceToExcelCsv({
       employeeName: employee.displayName,
       avatarDataUrl,
