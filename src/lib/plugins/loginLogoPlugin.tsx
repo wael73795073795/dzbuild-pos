@@ -208,7 +208,8 @@ function LoginLogoSettingsComponent({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
-        setForm((prev) => ({ ...prev, logoDataUrl: reader.result }));
+        const dataUrl = file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml") ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}` : reader.result;
+        setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
         host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
       } else {
         host.notify("تعذر قراءة ملف الصورة المختار.", "error");
