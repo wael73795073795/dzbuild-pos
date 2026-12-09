@@ -45,6 +45,76 @@ import { useLang } from "@/lib/use-language";
 
 type Open = "advance" | "repay" | "deduct" | null;
 
+export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
+
+const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_staff_shift_v1";
+const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-changed";
+
+export function normalizeEmployeeShift(raw: unknown): EmployeeShiftType {
+  if (raw === "morning" || raw === "evening" || raw === "between_shifts") return raw;
+  return "morning";
+}
+
+export function getEmployeeShiftLabel(shift: EmployeeShiftType): string {
+  switch (shift) {
+    case "evening":
+      return "وردية مسائية";
+    case "between_shifts":
+      return "بين الصباح والمساء";
+    case "morning":
+    default:
+      return "وردية صباحية";
+  }
+}
+
+export function getShiftDefaultMeridiems(shift: EmployeeShiftType): {
+  checkIn: Meridiem;
+  checkOut: Meridiem;
+} {
+  // الوردية الصباحية: الحضور صباحاً والانصراف مساءً
+  // الوردية المسائية وبين الصباح والمساء: الحضور مساءً والانصراف صباحاً
+  if (shift === "morning") {
+    return { checkIn: "AM", checkOut: "PM" };
+  }
+  return { checkIn: "PM", checkOut: "AM" };
+}
+
+export function readEmployeeShiftsMap(): Record<string, EmployeeShiftType> {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, EmployeeShiftType> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      out[k] = normalizeEmployeeShift(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getEmployeeShift(userId: string): EmployeeShiftType {
+  const map = readEmployeeShiftsMap();
+  return map[userId] ?? "morning";
+}
+
+export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void {
+  const normalized = normalizeEmployeeShift(shift);
+  const map = readEmployeeShiftsMap();
+  map[userId] = normalized;
+  try {
+    window.localStorage.setItem(EMPLOYEE_SHIFT_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(
+      new CustomEvent(EMPLOYEE_SHIFT_EVENT_NAME, {
+        detail: { userId, shift: normalized },
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /** The highest commission a profile takes (pos-core `staff::COMMISSION_MAX_BP`, 50 %). */
 const COMMISSION_MAX_BP = 5_000;
 
@@ -348,6 +418,9 @@ function EmployeeFile({
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
   const [dailyHours, setDailyHours] = useState<number>(() => getEmployeeDailyHours(employee.userId));
+  const [employeeShift, setEmployeeShiftState] = useState<EmployeeShiftType>(() =>
+    getEmployeeShift(employee.userId),
+  );
   const [records, setRecords] = useState(() => readAllAttendanceRecords());
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
   const [sheetDateInput, setSheetDateInput] = useState<string>(() => todayDateString());
@@ -355,6 +428,26 @@ function EmployeeFile({
     readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
   );
   const owes = employee.owed > 0;
+
+  useEffect(() => {
+    const syncShift = (event: Event) => {
+      const custom = event as CustomEvent<{ userId?: string; shift?: EmployeeShiftType }>;
+      if (!custom.detail?.userId || custom.detail.userId === employee.userId) {
+        setEmployeeShiftState(getEmployeeShift(employee.userId));
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === EMPLOYEE_SHIFT_STORAGE_KEY) {
+        setEmployeeShiftState(getEmployeeShift(employee.userId));
+      }
+    };
+    window.addEventListener(EMPLOYEE_SHIFT_EVENT_NAME, syncShift);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(EMPLOYEE_SHIFT_EVENT_NAME, syncShift);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [employee.userId]);
 
   if (!isManager) {
     return (
@@ -370,6 +463,11 @@ function EmployeeFile({
   const handleDailyHoursChange = (nextHours: number) => {
     setEmployeeDailyHours(employee.userId, nextHours);
     setDailyHours(nextHours);
+  };
+
+  const handleShiftChange = (nextShift: EmployeeShiftType) => {
+    setEmployeeShift(employee.userId, nextShift);
+    setEmployeeShiftState(normalizeEmployeeShift(nextShift));
   };
 
   const applyQuickActionToSheet = (
@@ -499,6 +597,9 @@ function EmployeeFile({
             <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
               {employee.displayName}
               {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
+              <Badge tone={employeeShift === "morning" ? "ok" : "warn"}>
+                {getEmployeeShiftLabel(employeeShift)}
+              </Badge>
             </h1>
             <p className="text-ink-2">{employee.roleName}</p>
             <p className="text-xl font-bold" role="status">
@@ -527,10 +628,14 @@ function EmployeeFile({
         employee={employee}
         dailyHours={dailyHours}
         onDailyHoursChange={handleDailyHoursChange}
+        shift={employeeShift}
+        onShiftChange={handleShiftChange}
       />
       <AttendanceSheetCard
         employee={employee}
         dailyHours={dailyHours}
+        shift={employeeShift}
+        onShiftChange={handleShiftChange}
         records={records}
         onRecordsChange={setRecords}
         selectedMonth={selectedMonth}
@@ -584,10 +689,14 @@ function ProfileCard({
   employee,
   dailyHours,
   onDailyHoursChange,
+  shift,
+  onShiftChange,
 }: {
   employee: StaffProfile;
   dailyHours: number;
   onDailyHoursChange: (hours: number) => void;
+  shift: EmployeeShiftType;
+  onShiftChange: (nextShift: EmployeeShiftType) => void;
 }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -600,9 +709,14 @@ function ProfileCard({
     employee.monthlySalary === null ? "" : formatAmountInput(employee.monthlySalary, lang),
   );
   const [hoursInput, setHoursInput] = useState(String(dailyHours));
+  const [shiftInput, setShiftInput] = useState<EmployeeShiftType>(shift);
   const [commission, setCommission] = useState(formatPercentInput(employee.commissionBp, lang));
   const [note, setNote] = useState(employee.note ?? "");
   const [tried, setTried] = useState(false);
+
+  useEffect(() => {
+    setShiftInput(shift);
+  }, [shift]);
 
   const salaryValue = salary.trim() === "" ? null : parseAmount(salary);
   const salaryOk = salary.trim() === "" || (salaryValue !== null && salaryValue >= 0);
@@ -632,6 +746,7 @@ function ProfileCard({
     setTried(true);
     if (!salaryOk || !hoursOk || commissionBp === null || !commissionOk) return;
     onDailyHoursChange(parsedHours);
+    onShiftChange(shiftInput);
     save.mutate(
       {
         userId: employee.userId,
@@ -680,7 +795,7 @@ function ProfileCard({
         </div>
       </div>
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
           <Field id="staff-phone" label={t("staff:profile.phone")}>
             <Input
               id="staff-phone"
@@ -725,6 +840,25 @@ function ProfileCard({
             />
           </Field>
           <Field
+            id="staff-shift"
+            label="الوردية / الشفت"
+            hint="تتحول تلقائياً مع جدول الحضور والانصراف"
+          >
+            <NativeSelect
+              id="staff-shift"
+              value={shiftInput}
+              onChange={(event) => {
+                const next = normalizeEmployeeShift(event.target.value);
+                setShiftInput(next);
+                onShiftChange(next);
+              }}
+            >
+              <option value="morning">وردية صباحية</option>
+              <option value="evening">وردية مسائية</option>
+              <option value="between_shifts">بين الصباح والمساء</option>
+            </NativeSelect>
+          </Field>
+          <Field
             id="staff-commission"
             label={t("staff:profile.commission")}
             hint={t("staff:profile.commissionHint")}
@@ -764,6 +898,7 @@ function ProfileCard({
 interface RowEditDraft {
   date: string;
   dateConfirmed: boolean;
+  shift: EmployeeShiftType;
   checkInDec: string;
   checkInMeridiem: Meridiem;
   checkOutDec: string;
@@ -801,6 +936,7 @@ async function exportMonthlyScheduleAsPng(params: {
     id: string;
     date: string;
     dateConfirmed: boolean;
+    shiftLabel: string;
     checkIn24: string | null;
     checkOut24: string | null;
     workedMinutes: number;
@@ -846,7 +982,7 @@ async function exportMonthlyScheduleAsPng(params: {
     remainingOrCarryNextMonth,
   } = params;
 
-  const colWidths = [96, 108, 92, 134, 134, 114, 118, 112, 98, 98, 152, 162];
+  const colWidths = [96, 108, 92, 116, 134, 134, 114, 118, 112, 98, 98, 152, 162];
   const tableWidth = colWidths.reduce((a, b) => a + b, 0);
   const padX = 24;
   const padY = 24;
@@ -1082,6 +1218,7 @@ async function exportMonthlyScheduleAsPng(params: {
     "اليوم",
     "التاريخ",
     "تأكيد التاريخ",
+    "الوردية",
     "الحضور (24س)",
     "الانصراف (24س)",
     "الفعلي",
@@ -1132,6 +1269,7 @@ async function exportMonthlyScheduleAsPng(params: {
           color: r.dateConfirmed ? "#047857" : "#B45309",
           bold: true,
         },
+        { text: r.shiftLabel, bold: true },
         { text: r.checkIn24 ?? "—" },
         { text: r.checkOut24 ?? "—" },
         { text: formatMinutesAsHoursText(r.workedMinutes), bold: true },
@@ -1163,8 +1301,8 @@ async function exportMonthlyScheduleAsPng(params: {
   }
 
   // Monthly total row
-  const totalSpanRightW = colWidths.slice(0, 5).reduce((a, b) => a + b, 0);
-  const totalSpanLeftW = colWidths.slice(10, 12).reduce((a, b) => a + b, 0);
+  const totalSpanRightW = colWidths.slice(0, 6).reduce((a, b) => a + b, 0);
+  const totalSpanLeftW = colWidths.slice(11, 13).reduce((a, b) => a + b, 0);
   let txCursor = startX + tableWidth;
 
   txCursor -= totalSpanRightW;
@@ -1176,11 +1314,11 @@ async function exportMonthlyScheduleAsPng(params: {
   });
 
   const totCells: Array<{ idx: number; text: string }> = [
-    { idx: 5, text: formatMinutesAsHoursText(totalWorkedMinutes) },
-    { idx: 6, text: formatMinutesAsHoursText(totalDiffMinutes) },
-    { idx: 7, text: formatExactDecimal(totalEarned) },
-    { idx: 8, text: formatExactDecimal(totalAdvances) },
-    { idx: 9, text: formatExactDecimal(totalDeductions) },
+    { idx: 6, text: formatMinutesAsHoursText(totalWorkedMinutes) },
+    { idx: 7, text: formatMinutesAsHoursText(totalDiffMinutes) },
+    { idx: 8, text: formatExactDecimal(totalEarned) },
+    { idx: 9, text: formatExactDecimal(totalAdvances) },
+    { idx: 10, text: formatExactDecimal(totalDeductions) },
   ];
 
   totCells.forEach((tc) => {
@@ -1278,9 +1416,28 @@ function parseMajorMoneyInput(raw: string): number | null {
   return roundToTwoDecimals(num);
 }
 
+function parseRowShiftFromNote(note: string | undefined, fallback: EmployeeShiftType): EmployeeShiftType {
+  if (!note) return fallback;
+  const match = note.match(/\[shift:(morning|evening|between_shifts)\]/);
+  if (match?.[1]) return normalizeEmployeeShift(match[1]);
+  return fallback;
+}
+
+function stripShiftTagFromNote(note: string | undefined): string {
+  if (!note) return "";
+  return note.replace(/\s*\[shift:(morning|evening|between_shifts)\]\s*/g, " ").trim();
+}
+
+function composeNoteWithShift(note: string | undefined, shift: EmployeeShiftType): string {
+  const cleanText = stripShiftTagFromNote(note);
+  return cleanText ? `${cleanText} [shift:${shift}]` : `[shift:${shift}]`;
+}
+
 function AttendanceSheetCard({
   employee,
   dailyHours,
+  shift,
+  onShiftChange,
   records,
   onRecordsChange,
   selectedMonth,
@@ -1292,6 +1449,8 @@ function AttendanceSheetCard({
 }: {
   employee: StaffProfile;
   dailyHours: number;
+  shift: EmployeeShiftType;
+  onShiftChange: (nextShift: EmployeeShiftType) => void;
   records: ReturnType<typeof readAllAttendanceRecords>;
   onRecordsChange: (next: ReturnType<typeof readAllAttendanceRecords>) => void;
   selectedMonth: string;
@@ -1301,17 +1460,24 @@ function AttendanceSheetCard({
   paidMap: Record<string, number>;
   onPaidMapChange: (nextMap: Record<string, number>) => void;
 }) {
+  const initialMeridiems = getShiftDefaultMeridiems(shift);
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
   const [checkInDec, setCheckInDec] = useState<string>("");
-  const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
+  const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>(initialMeridiems.checkIn);
   const [checkOutDec, setCheckOutDec] = useState<string>("");
-  const [checkOutMeridiem, setCheckOutMeridiem] = useState<Meridiem>("PM");
+  const [checkOutMeridiem, setCheckOutMeridiem] = useState<Meridiem>(initialMeridiems.checkOut);
   const [advanceInput, setAdvanceInput] = useState<string>("");
   const [deductionInput, setDeductionInput] = useState<string>("");
   const [noteInput, setNoteInput] = useState<string>("");
 
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
+
+  useEffect(() => {
+    const nextMeridiems = getShiftDefaultMeridiems(shift);
+    setCheckInMeridiem(nextMeridiems.checkIn);
+    setCheckOutMeridiem(nextMeridiems.checkOut);
+  }, [shift]);
 
   const [prevOverrideMap, setPrevOverrideMap] = useState<Record<string, number>>(() =>
     readSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY),
@@ -1437,15 +1603,18 @@ function AttendanceSheetCard({
     const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
     setDateConfirmed(existing ? existing.dateConfirmed !== false : dateStr === todayDateString());
     if (existing) {
+      const rowShift = parseRowShiftFromNote(existing.note, shift);
+      onShiftChange(rowShift);
       const inParsed = time24hToDecimalAndMeridiem(existing.checkIn24);
       const outParsed = time24hToDecimalAndMeridiem(existing.checkOut24);
+      const defaults = getShiftDefaultMeridiems(rowShift);
       setCheckInDec(inParsed.decimalText);
-      setCheckInMeridiem(inParsed.meridiem);
+      setCheckInMeridiem(existing.checkIn24 ? inParsed.meridiem : defaults.checkIn);
       setCheckOutDec(outParsed.decimalText);
-      setCheckOutMeridiem(outParsed.meridiem);
+      setCheckOutMeridiem(existing.checkOut24 ? outParsed.meridiem : defaults.checkOut);
       setAdvanceInput("");
       setDeductionInput("");
-      setNoteInput(existing.note ?? "");
+      setNoteInput(stripShiftTagFromNote(existing.note));
     }
   };
 
@@ -1503,6 +1672,7 @@ function AttendanceSheetCard({
 
     const nextAdvance = roundToTwoDecimals(currentAdvance + addedAdv);
     const nextDeduction = roundToTwoDecimals(currentDeduction + addedDed);
+    const rawNote = noteInput.trim() || stripShiftTagFromNote(existing?.note);
 
     const updated = upsertAttendanceRecord({
       userId: employee.userId,
@@ -1512,31 +1682,37 @@ function AttendanceSheetCard({
       checkOut24: checkOut24 !== undefined ? checkOut24 : existing?.checkOut24,
       advanceAmount: nextAdvance,
       deductionAmount: nextDeduction,
-      note: noteInput.trim() || existing?.note || "",
+      note: composeNoteWithShift(rawNote, shift),
     });
     onRecordsChange(updated);
     if (activeDate.slice(0, 7) !== selectedMonth) {
       onSelectedMonthChange(activeDate.slice(0, 7));
     }
+    const defaults = getShiftDefaultMeridiems(shift);
     setCheckInDec("");
     setCheckOutDec("");
+    setCheckInMeridiem(defaults.checkIn);
+    setCheckOutMeridiem(defaults.checkOut);
     setAdvanceInput("");
     setDeductionInput("");
     setNoteInput("");
-    toast.success("تم تأكيد التاريخ وحفظ يومية الموظف وتجميع السلف والخصومات");
+    toast.success("تم تأكيد التاريخ وحفظ يومية الموظف والوردية وتجميع السلف والخصومات");
   };
 
   const beginEditRow = (row: (typeof summary.rows)[number]) => {
+    const rowShift = parseRowShiftFromNote(row.record.note, shift);
     const inParsed = time24hToDecimalAndMeridiem(row.record.checkIn24);
     const outParsed = time24hToDecimalAndMeridiem(row.record.checkOut24);
+    const defaults = getShiftDefaultMeridiems(rowShift);
     setEditingRecordId(row.record.id);
     setEditDraft({
       date: row.record.date,
       dateConfirmed: row.record.dateConfirmed !== false,
+      shift: rowShift,
       checkInDec: inParsed.decimalText,
-      checkInMeridiem: inParsed.meridiem,
+      checkInMeridiem: row.record.checkIn24 ? inParsed.meridiem : defaults.checkIn,
       checkOutDec: outParsed.decimalText,
-      checkOutMeridiem: outParsed.meridiem,
+      checkOutMeridiem: row.record.checkOut24 ? outParsed.meridiem : defaults.checkOut,
       advance: row.record.advanceAmount ? formatExactDecimal(row.record.advanceAmount) : "0",
       deduction: row.record.deductionAmount ? formatExactDecimal(row.record.deductionAmount) : "0",
     });
@@ -1598,7 +1774,7 @@ function AttendanceSheetCard({
       checkOut24,
       advanceAmount: roundToTwoDecimals(adv),
       deductionAmount: roundToTwoDecimals(ded),
-      note: originalNote ?? "",
+      note: composeNoteWithShift(originalNote, editDraft.shift),
     });
 
     onRecordsChange(nextRecords);
@@ -1638,6 +1814,7 @@ function AttendanceSheetCard({
         id: r.record.id,
         date: r.record.date,
         dateConfirmed: r.record.dateConfirmed !== false,
+        shiftLabel: getEmployeeShiftLabel(parseRowShiftFromNote(r.record.note, shift)),
         checkIn24: r.record.checkIn24,
         checkOut24: r.record.checkOut24,
         workedMinutes: r.workedMinutes,
@@ -1713,6 +1890,19 @@ function AttendanceSheetCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            <span>الوردية:</span>
+            <NativeSelect
+              aria-label="الوردية الحالية للموظف"
+              value={shift}
+              onChange={(e) => onShiftChange(normalizeEmployeeShift(e.target.value))}
+              className="w-40"
+            >
+              <option value="morning">وردية صباحية</option>
+              <option value="evening">وردية مسائية</option>
+              <option value="between_shifts">بين الصباح والمساء</option>
+            </NativeSelect>
+          </label>
           <label className="flex items-center gap-2 text-sm font-semibold">
             <span>الشهر:</span>
             <Input
@@ -1864,6 +2054,9 @@ function AttendanceSheetCard({
               <CalendarCheck aria-hidden className="size-4 text-emerald-600" />
               <span>{formatReadableDateArabic(activeDate)}</span>
             </span>
+            <span className="rounded-full bg-brand/15 px-2 py-0.5 font-bold text-brand">
+              {getEmployeeShiftLabel(shift)}
+            </span>
             <span
               className={`rounded-full px-2 py-0.5 font-bold ${
                 dateCheck.isTrusted
@@ -1924,6 +2117,9 @@ function AttendanceSheetCard({
                   تأكيد التاريخ
                 </th>
                 <th scope="col" className="px-2 text-start font-semibold">
+                  الوردية
+                </th>
+                <th scope="col" className="px-2 text-start font-semibold">
                   الحضور (24س)
                 </th>
                 <th scope="col" className="px-2 text-start font-semibold">
@@ -1960,6 +2156,9 @@ function AttendanceSheetCard({
                 const isConfirmedRow = isEditing
                   ? editDraft.dateConfirmed
                   : row.record.dateConfirmed !== false;
+                const rowShift = isEditing
+                  ? editDraft.shift
+                  : parseRowShiftFromNote(row.record.note, shift);
 
                 return (
                   <tr
@@ -2008,6 +2207,34 @@ function AttendanceSheetCard({
                           }`}
                         >
                           {isConfirmedRow ? "مؤكد" : "غير مؤكد"}
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-2 whitespace-nowrap" onClick={(e) => isEditing && e.stopPropagation()}>
+                      {isEditing ? (
+                        <NativeSelect
+                          aria-label="تعديل وردية اليوم"
+                          value={editDraft.shift}
+                          onChange={(e) => {
+                            const nextShift = normalizeEmployeeShift(e.target.value);
+                            const defaults = getShiftDefaultMeridiems(nextShift);
+                            setEditDraft({
+                              ...editDraft,
+                              shift: nextShift,
+                              checkInMeridiem: defaults.checkIn,
+                              checkOutMeridiem: defaults.checkOut,
+                            });
+                          }}
+                          className="h-8 w-32"
+                        >
+                          <option value="morning">وردية صباحية</option>
+                          <option value="evening">وردية مسائية</option>
+                          <option value="between_shifts">بين الصباح والمساء</option>
+                        </NativeSelect>
+                      ) : (
+                        <span className="inline-block rounded bg-brand/10 px-2 py-0.5 text-xs font-semibold text-brand">
+                          {getEmployeeShiftLabel(rowShift)}
                         </span>
                       )}
                     </td>
@@ -2187,7 +2414,7 @@ function AttendanceSheetCard({
             </tbody>
             <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
               <tr className="h-11">
-                <td colSpan={5} className="px-2">
+                <td colSpan={6} className="px-2">
                   الإجمالي
                 </td>
                 <td className="px-2 text-end tabular-nums">
