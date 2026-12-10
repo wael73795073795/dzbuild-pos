@@ -1100,3 +1100,42 @@ export async function exportAttendanceToExcelCsv(params: {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+
+export interface EmployeeLoanAdvanceSummary {
+  userId: string;
+  monthKey: string;
+  totalAdvances: number;
+  dayAdvances: number;
+  records: DailyAttendanceRecord[];
+}
+
+export function computeLoanAdvancesForEmployee(params: {
+  userId: string;
+  monthKey?: string;
+  date?: string;
+  records?: DailyAttendanceRecord[];
+}): EmployeeLoanAdvanceSummary {
+  const targetMonth = params.monthKey ?? currentMonthKey();
+  const source = (params.records ?? readAllAttendanceRecords()).filter(
+    (r) => r.userId === params.userId && r.date.startsWith(targetMonth),
+  );
+  const totalAdvances = roundToTwoDecimals(
+    source.reduce((sum, r) => sum + (Number(r.advanceAmount) || 0), 0),
+  );
+  const dayAdvances = params.date
+    ? roundToTwoDecimals(
+        source
+          .filter((r) => r.date === params.date)
+          .reduce((sum, r) => sum + (Number(r.advanceAmount) || 0), 0),
+      )
+    : 0;
+
+  return {
+    userId: params.userId,
+    monthKey: targetMonth,
+    totalAdvances,
+    dayAdvances,
+    records: source,
+  };
+}
