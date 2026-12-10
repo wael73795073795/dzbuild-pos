@@ -1129,3 +1129,20 @@ export function computeStaffAdvancesForEmployee(params: {
 }): EmployeeLoanAdvanceSummary {
   return computeLoanAdvancesForEmployee(params);
 }
+
+export function computeLiveAdvancesForEmployee(
+  input:
+    | string
+    | {
+        userId: string;
+        monthKey?: string;
+        date?: string;
+        records?: DailyAttendanceRecord[];
+      },
+): number {
+  const params = typeof input === "string" ? { userId: input } : input;
+  const summary = computeLoanAdvancesForEmployee(params);
+  return summary.totalAdvances;
+}): EmployeeLoanAdvanceSummary {
+  return computeLoanAdvancesForEmployee(params);
+}
