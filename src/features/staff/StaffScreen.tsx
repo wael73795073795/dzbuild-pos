@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Route, Routes, useNavigate, useParams } from "react-router";
 import { Amount } from "@/components/amount";
@@ -11,6 +12,7 @@ import type { Permission, Session } from "@/lib/ipc/types";
 import { formatRate } from "@/lib/numeric";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
+import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "./attendance";
 import { Shifts, StaffPage } from "./StaffPage";
 
 /** `/staff/*` (EMP lite): the staff list, and `/staff/:userId` the employee's file. */
@@ -74,6 +76,18 @@ function Employees() {
   const errorText = useErrorText();
   const navigate = useNavigate();
   const staff = useStaff();
+  const [, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    const onAttendanceChange = () => setSyncTick((prev) => prev + 1);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
+    window.addEventListener("storage", onAttendanceChange);
+    return () => {
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
+      window.removeEventListener("storage", onAttendanceChange);
+    };
+  }, []);
+
   if (staff.error) {
     return (
       <p role="alert" className="text-danger">
@@ -118,39 +132,43 @@ function Employees() {
           </tr>
         </thead>
         <tbody>
-          {rows.map((p) => (
-            <tr
-              key={p.userId}
-              className="h-14 cursor-pointer border-t border-line hover:bg-brand-soft"
-              onClick={() => void navigate(`/staff/${p.userId}`)}
-            >
-              <th scope="row" className="px-3 py-1.5 text-start font-semibold">
-                <div className="flex items-center gap-2.5">
-                  <Avatar name={p.displayName} userId={p.userId} />
-                  <Link to={`/staff/${p.userId}`} className="hover:underline">
-                    {p.displayName}
-                  </Link>
-                  {p.active ? null : <Badge>{t("staff:inactive")}</Badge>}
-                </div>
-              </th>
-              <td className="px-3">{p.roleName}</td>
-              <td className="px-3 max-lg:hidden">{p.phone ? <bdi dir="ltr">{p.phone}</bdi> : null}</td>
-              <td className="px-3 max-lg:hidden">
-                {p.hireDate ? <bdi dir="ltr">{formatDate(dayToMs(p.hireDate), lang)}</bdi> : null}
-              </td>
-              <td className="px-3 text-end">
-                {p.monthlySalary === null ? null : <Amount value={p.monthlySalary} />}
-              </td>
-              <td className="px-3 text-end">
-                <bdi dir="ltr" className="tabular-nums">
-                  {formatRate(p.commissionBp, lang)}
-                </bdi>
-              </td>
-              <td className="px-3 text-end">
-                <Amount value={p.owed} className={p.owed > 0 ? "font-bold" : "text-ink-2"} />
-              </td>
-            </tr>
-          ))}
+          {rows.map((p) => {
+            const liveAdvance = computeLiveAdvancesForEmployee(p.userId);
+            const owedAmount = liveAdvance > 0 ? Math.max(p.owed, liveAdvance) : p.owed;
+            return (
+              <tr
+                key={p.userId}
+                className="h-14 cursor-pointer border-t border-line hover:bg-brand-soft"
+                onClick={() => void navigate(`/staff/${p.userId}`)}
+              >
+                <th scope="row" className="px-3 py-1.5 text-start font-semibold">
+                  <div className="flex items-center gap-2.5">
+                    <Avatar name={p.displayName} userId={p.userId} />
+                    <Link to={`/staff/${p.userId}`} className="hover:underline">
+                      {p.displayName}
+                    </Link>
+                    {p.active ? null : <Badge>{t("staff:inactive")}</Badge>}
+                  </div>
+                </th>
+                <td className="px-3">{p.roleName}</td>
+                <td className="px-3 max-lg:hidden">{p.phone ? <bdi dir="ltr">{p.phone}</bdi> : null}</td>
+                <td className="px-3 max-lg:hidden">
+                  {p.hireDate ? <bdi dir="ltr">{formatDate(dayToMs(p.hireDate), lang)}</bdi> : null}
+                </td>
+                <td className="px-3 text-end">
+                  {p.monthlySalary === null ? null : <Amount value={p.monthlySalary} />}
+                </td>
+                <td className="px-3 text-end">
+                  <bdi dir="ltr" className="tabular-nums">
+                    {formatRate(p.commissionBp, lang)}
+                  </bdi>
+                </td>
+                <td className="px-3 text-end">
+                  <Amount value={owedAmount} className={owedAmount > 0 ? "font-bold" : "text-ink-2"} />
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
