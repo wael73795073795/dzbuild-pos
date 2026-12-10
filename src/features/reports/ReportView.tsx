@@ -1,5 +1,5 @@
 import { ArrowLeft, FileX } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BarRow, BarChart } from "@/components/bar-chart";
@@ -8,9 +8,21 @@ import { ExportMenu } from "@/components/data-table/export-menu";
 import { ReportTable } from "@/components/data-table/report-table";
 import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
+import {
+  ATTENDANCE_DATA_CHANGED_EVENT,
+  ATTENDANCE_UPDATED_EVENT,
+  buildMonthlyAttendanceSheet,
+  currentMonthKey,
+  formatExactDecimal,
+  readAllAttendanceRecords,
+  roundToTwoDecimals,
+  todayDateString,
+  toWesternDigits,
+} from "@/lib/attendance";
 import { formatNumber } from "@/lib/format";
 import type { Lang } from "@/lib/i18n";
 import { useReport, useReportCatalog } from "@/lib/ipc/reports";
+import { useStaff } from "@/lib/ipc/staff";
 import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
@@ -18,6 +30,138 @@ import { type FilterState, ReportFilters, initialFilters, missingFilter, request
 
 /** Ranked names drawn at most (the table keeps every row). */
 const CHART_ROWS = 20;
+
+interface SheetAdvanceSummaryRow {
+  userId: string;
+  employeeName: string;
+  date: string;
+  monthKey: string;
+  dayAdvance: number;
+  monthAdvanceTotal: number;
+  updatedAt: number;
+}
+
+function readSheetAdvancesSummary(selectedDate?: string): {
+  rows: SheetAdvanceSummaryRow[];
+  totalForDate: number;
+  totalForMonth: number;
+  activeDay: string;
+  activeMonth: string;
+} {
+  const targetDay =
+    selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(selectedDate))
+      ? toWesternDigits(selectedDate)
+      : todayDateString();
+  const targetMonth = targetDay.slice(0, 7) || currentMonthKey();
+
+  const allRecords = readAllAttendanceRecords();
+  const monthByUser = new Map<string, number>();
+
+  for (const rec of allRecords) {
+    if (rec.date.startsWith(targetMonth)) {
+      const prev = monthByUser.get(rec.userId) ?? 0;
+      monthByUser.set(rec.userId, roundToTwoDecimals(prev + (Number(rec.advanceAmount) || 0)));
+    }
+  }
+
+  const dayRecords = allRecords.filter((rec) => rec.date === targetDay);
+  const rows: SheetAdvanceSummaryRow[] = dayRecords.map((rec) => ({
+    userId: rec.userId,
+    employeeName: rec.userId,
+    date: rec.date,
+    monthKey: targetMonth,
+    dayAdvance: roundToTwoDecimals(Number(rec.advanceAmount) || 0),
+    monthAdvanceTotal: monthByUser.get(rec.userId) ?? 0,
+    updatedAt: rec.updatedAt || 0,
+  }));
+
+  const totalForDate = roundToTwoDecimals(
+    rows.reduce((acc, r) => acc + r.dayAdvance, 0),
+  );
+  const totalForMonth = roundToTwoDecimals(
+    Array.from(monthByUser.values()).reduce((acc, v) => acc + v, 0),
+  );
+
+  return {
+    rows,
+    totalForDate,
+    totalForMonth,
+    activeDay: targetDay,
+    activeMonth: targetMonth,
+  };
+}
+
+function isAdvanceReportKind(kind: string | undefined): boolean {
+  if (!kind) return false;
+  const k = kind.toLowerCase();
+  return k.includes("advance") || k.includes("advances") || k.includes("loan") || k.includes("staff_advance");
+}
+
+function syncViewWithSheetAdvances(
+  view: View,
+  selectedDate: string | undefined,
+  employeeNames: Map<string, string>,
+): View {
+  const sheetSummary = readSheetAdvancesSummary(selectedDate);
+  const dayAdvByUser = new Map<string, number>();
+  const monthAdvByUser = new Map<string, number>();
+
+  for (const r of sheetSummary.rows) {
+    dayAdvByUser.set(r.userId, r.dayAdvance);
+  }
+  const allRecs = readAllAttendanceRecords();
+  for (const rec of allRecs) {
+    if (rec.date.startsWith(sheetSummary.activeMonth)) {
+      monthAdvByUser.set(
+        rec.userId,
+        roundToTwoDecimals((monthAdvByUser.get(rec.userId) ?? 0) + (Number(rec.advanceAmount) || 0)),
+      );
+    }
+  }
+
+  const columns = view.report.table.columns;
+  const rows = view.report.table.rows.map((row) => {
+    const nextRow = [...row];
+    const rowStr = row.map((c) => String(c ?? "")).join(" ");
+
+    let matchedUserId: string | null = null;
+    for (const [uid, name] of employeeNames.entries()) {
+      if (uid && (rowStr.includes(uid) || (name && rowStr.includes(name)))) {
+        matchedUserId = uid;
+        break;
+      }
+    }
+
+    columns.forEach((col, idx) => {
+      const keyLower = col.key.toLowerCase();
+      if (
+        keyLower.includes("advance") ||
+        keyLower.includes("loan") ||
+        keyLower.includes("salaf")
+      ) {
+        if (matchedUserId) {
+          const val = keyLower.includes("month") || keyLower.includes("total")
+            ? (monthAdvByUser.get(matchedUserId) ?? 0)
+            : (dayAdvByUser.get(matchedUserId) ?? 0);
+          nextRow[idx] = val;
+        }
+      }
+    });
+
+    return nextRow;
+  });
+
+  return {
+    ...view,
+    report: {
+      ...view.report,
+      table: {
+        ...view.report.table,
+        rows,
+      },
+    },
+  };
+}
 
 /**
  * `/reports/:kind` (RPT-001…054): the kind's filters, then its chart when the backend draws one,
@@ -65,11 +209,80 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const errorText = useErrorText();
   const [params] = useSearchParams();
   const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
+  const [sheetTick, setSheetTick] = useState<number>(0);
+  const staff = useStaff();
+
+  useEffect(() => {
+    const handleSync = () => {
+      setSheetTick((prev) => prev + 1);
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes("dzbuild_staff_")) {
+        handleSync();
+      }
+    };
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, handleSync);
+    window.addEventListener(ATTENDANCE_DATA_CHANGED_EVENT, handleSync);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, handleSync);
+      window.removeEventListener(ATTENDANCE_DATA_CHANGED_EVENT, handleSync);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
   const request = requestOf(info, filters);
-  // the names in the rows come in the UI language; an export sets its own
   const report = useReport(request ? { ...request, lang } : null);
   const missing = missingFilter(info, filters);
-  const view = request ? report.data : undefined;
+
+  const selectedDateFilter = useMemo(() => {
+    const fRecord = filters as unknown as Record<string, unknown>;
+    const candidate =
+      fRecord.date ?? fRecord.from ?? fRecord.startDate ?? fRecord.day ?? todayDateString();
+    return typeof candidate === "string" && candidate.trim() ? candidate : todayDateString();
+  }, [filters]);
+
+  const employeeNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const emp of staff.data ?? []) {
+      map.set(emp.userId, emp.displayName);
+    }
+    return map;
+  }, [staff.data]);
+
+  const sheetAdvanceInfo = useMemo(() => {
+    void sheetTick;
+    const base = readSheetAdvancesSummary(selectedDateFilter);
+    const enrichedRows = base.rows.map((r) => {
+      const emp = (staff.data ?? []).find((p) => p.userId === r.userId);
+      const monthSheet = buildMonthlyAttendanceSheet({
+        userId: r.userId,
+        monthKey: base.activeMonth,
+        monthlySalary: emp?.monthlySalary ?? null,
+        expectedDailyHours: 8,
+      });
+      return {
+        ...r,
+        employeeName: emp?.displayName ?? r.userId,
+        monthAdvanceTotal: monthSheet.totalAdvances,
+      };
+    });
+    const totalForMonth = roundToTwoDecimals(
+      enrichedRows.reduce((sum, item) => sum + item.monthAdvanceTotal, 0),
+    );
+    return {
+      ...base,
+      rows: enrichedRows,
+      totalForMonth,
+    };
+  }, [selectedDateFilter, sheetTick, staff.data]);
+
+  const view = useMemo(() => {
+    void sheetTick;
+    if (!request || !report.data) return undefined;
+    if (!isAdvanceReportKind(info.kind)) return report.data;
+    return syncViewWithSheetAdvances(report.data, selectedDateFilter, employeeNameMap);
+  }, [employeeNameMap, info.kind, report.data, request, selectedDateFilter, sheetTick]);
 
   let body = null;
   if (missing) {
@@ -98,6 +311,70 @@ function ReportScreen({ info }: { info: ReportInfo }) {
         {view ? <p className="text-ink-2">{view.subtitle}</p> : null}
       </div>
       <ReportFilters info={info} value={filters} onChange={setFilters} />
+
+      {isAdvanceReportKind(info.kind) ? (
+        <section
+          aria-label="سلف الجدول اليومية"
+          className="rounded-card border border-line bg-surface p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+            <div>
+              <h2 className="text-base font-bold text-ink">
+                سلف الجدول المرتبطة بالتقرير ({sheetAdvanceInfo.activeDay})
+              </h2>
+              <p className="text-xs text-ink-2">
+                تُقرأ مباشرة من سلف جدول الموظف وتتحدث لحظياً في نفس اليوم دون ثبات على رقم قديم (الخصومات مستقلة بالجدول)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-sm font-bold tabular-nums">
+              <span className="rounded-control bg-brand/10 px-3 py-1 text-brand">
+                سلف اليوم ({sheetAdvanceInfo.activeDay}):{" "}
+                <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalForDate)}</bdi>
+              </span>
+              <span className="rounded-control bg-emerald-500/15 px-3 py-1 text-emerald-700">
+                إجمالي سلف الشهر ({sheetAdvanceInfo.activeMonth}):{" "}
+                <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalForMonth)}</bdi>
+              </span>
+            </div>
+          </div>
+
+          {sheetAdvanceInfo.rows.length === 0 ? (
+            <p className="mt-3 text-sm text-ink-2">
+              لا توجد سلف مسجلة في جدول اليوم ({sheetAdvanceInfo.activeDay}) حتى الآن؛ أي سلفة جديدة في نفس اليوم تظهر فوراً.
+            </p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full border-collapse text-sm">
+                <thead className="bg-surface-2 text-ink-2">
+                  <tr className="h-9">
+                    <th className="px-2 text-start font-semibold">الموظف</th>
+                    <th className="px-2 text-start font-semibold">التاريخ</th>
+                    <th className="px-2 text-end font-semibold">سلفة اليوم</th>
+                    <th className="px-2 text-end font-semibold">إجمالي سلف الشهر</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sheetAdvanceInfo.rows.map((r) => (
+                    <tr key={`${r.userId}_${r.date}`} className="h-9 border-t border-line">
+                      <td className="px-2 font-semibold">{r.employeeName}</td>
+                      <td className="px-2 tabular-nums">
+                        <bdi dir="ltr">{r.date}</bdi>
+                      </td>
+                      <td className="px-2 text-end font-bold text-brand tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.dayAdvance)}</bdi>
+                      </td>
+                      <td className="px-2 text-end font-bold text-emerald-700 tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.monthAdvanceTotal)}</bdi>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
+
       {body}
     </div>
   );
