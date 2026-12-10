@@ -26,11 +26,11 @@ const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   definition: PluginDefinition;
 }> = [
   {
-    fileName: "loginLogoPlugin.ts",
+    fileName: "loginLogoPlugin.tsx",
     definition: loginLogoPlugin,
   },
   {
-    fileName: "posMenuIconsPlugin.ts",
+    fileName: "posMenuIconsPlugin.tsx",
     definition: posMenuIconsPlugin,
   },
 ];
@@ -105,7 +105,11 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
     };
 
     if (typeof viteMeta.glob === "function") {
-      const modules = viteMeta.glob(
+      const globFn = viteMeta.glob as unknown as (
+        pattern: string | readonly string[],
+        options?: { eager?: boolean },
+      ) => Record<string, Record<string, unknown>>;
+      const modules = globFn(
         ["./**/*.{ts,tsx,js,jsx,mjs,json}", "!./types.ts", "!./host.ts", "!./index.ts"],
         { eager: true },
       );
@@ -138,7 +142,7 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
       const fname =
         typeof item.fileName === "string" && item.fileName.trim()
           ? item.fileName.trim()
-          : `${String(item.id ?? "internal-plugin")}.ts`;
+          : `${String(item.id ?? "internal-plugin")}.tsx`;
       entries.push({
         fileName: fname,
         exports: { default: item, plugin: item },

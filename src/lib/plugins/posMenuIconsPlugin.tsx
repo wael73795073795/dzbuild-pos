@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PluginDefinition, PluginSettingsProps } from "./types";
@@ -20,6 +20,20 @@ function PosMenuIconsSettingsComponent({
       ? s.defaultScalePercent
       : 100,
   );
+
+  useEffect(() => {
+    const curr = plugin.state.settings ?? {};
+    setDefaultShape(
+      curr.defaultShape === "square" || curr.defaultShape === "circle"
+        ? curr.defaultShape
+        : "auto",
+    );
+    setDefaultScalePercent(
+      typeof curr.defaultScalePercent === "number" && Number.isFinite(curr.defaultScalePercent)
+        ? curr.defaultScalePercent
+        : 100,
+    );
+  }, [plugin.state.settings]);
 
   const handleSave = () => {
     host.updatePluginSettings(plugin.definition.id, {

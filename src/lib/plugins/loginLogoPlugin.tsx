@@ -1,4 +1,4 @@
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { RotateCcw, Save, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type {
@@ -7,6 +7,8 @@ import type {
   PluginSettingsProps,
   PluginSlotViewProps,
 } from "./types";
+
+export const LOGIN_LOGO_PLUGIN_ID = "internal.login.logo";
 
 export type LoginLogoShape = "auto" | "square" | "circle" | "fullscreen";
 
@@ -23,7 +25,7 @@ export interface LoginLogoPluginSettings {
   customTitle: string;
 }
 
-const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
+export const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   logoDataUrl: null,
   shape: "auto",
   sizePreset: "md",
@@ -36,7 +38,9 @@ const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   customTitle: "",
 };
 
-function normalizeLoginLogoSettings(raw: Record<string, unknown> | undefined): LoginLogoPluginSettings {
+export function normalizeLoginLogoSettings(
+  raw: Record<string, unknown> | undefined,
+): LoginLogoPluginSettings {
   const s = raw ?? {};
   const logoDataUrl =
     typeof s.logoDataUrl === "string" && s.logoDataUrl.trim() ? s.logoDataUrl.trim() : null;
@@ -200,6 +204,10 @@ function LoginLogoSettingsComponent({
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setForm(normalizeLoginLogoSettings(plugin.state.settings));
+  }, [plugin.state.settings]);
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -208,7 +216,10 @@ function LoginLogoSettingsComponent({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
-        const dataUrl = file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml") ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}` : reader.result;
+        const dataUrl =
+          file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
+            ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}`
+            : reader.result;
         setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
         host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
       } else {
@@ -236,18 +247,20 @@ function LoginLogoSettingsComponent({
   };
 
   const handleSave = () => {
+    const normalized = normalizeLoginLogoSettings(form as unknown as Record<string, unknown>);
     host.updatePluginSettings(plugin.definition.id, {
-      ...form,
+      ...normalized,
     });
+    setForm(normalized);
     onSaved();
     host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
   };
 
   const handleClearImage = () => {
-    const next: LoginLogoPluginSettings = {
+    const next: LoginLogoPluginSettings = normalizeLoginLogoSettings({
       ...form,
       logoDataUrl: null,
-    };
+    } as unknown as Record<string, unknown>);
     setForm(next);
     host.updatePluginSettings(plugin.definition.id, { ...next });
     onSaved();
@@ -255,7 +268,9 @@ function LoginLogoSettingsComponent({
   };
 
   const handleResetDefault = () => {
-    const defaults = { ...DEFAULT_LOGIN_LOGO_SETTINGS };
+    const defaults = normalizeLoginLogoSettings(
+      DEFAULT_LOGIN_LOGO_SETTINGS as unknown as Record<string, unknown>,
+    );
     setForm(defaults);
     host.resetPluginSettings(plugin.definition.id);
     onSaved();
@@ -479,7 +494,7 @@ function LoginLogoSettingsComponent({
 }
 
 export const loginLogoPlugin: PluginDefinition = {
-  id: "internal.login.logo",
+  id: LOGIN_LOGO_PLUGIN_ID,
   name: "لوجو شاشة تسجيل الدخول",
   version: "1.0.0",
   author: "Internal POS Plugin",
