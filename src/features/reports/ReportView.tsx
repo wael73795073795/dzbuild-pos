@@ -14,7 +14,7 @@ import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
-import { ATTENDANCE_UPDATED_EVENT, applyLiveAttendanceToReportView } from "./attendance";
+import { ATTENDANCE_UPDATED_EVENT, applyLiveAttendanceToReportView } from "@/lib/attendance";
 import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
 
 /** Ranked names drawn at most (the table keeps every row). */
