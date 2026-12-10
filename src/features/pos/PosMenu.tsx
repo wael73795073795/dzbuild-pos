@@ -19,12 +19,11 @@ import {
   resetPluginSettings,
   updatePluginSettings,
 } from "@/lib/plugins/host";
+import { POS_MENU_ICONS_PLUGIN_ID } from "@/lib/plugins/posMenuIconsPlugin";
 import type { RegisteredPlugin } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
 import { useCart } from "./cart-store";
 import type { PosContext } from "./PosDialogs";
-
-export const POS_MENU_ICONS_PLUGIN_ID = "internal.pos.menu.icons";
 
 export type PosCardShape = "auto" | "square" | "circle";
 
