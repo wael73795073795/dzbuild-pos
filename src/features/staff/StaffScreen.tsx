@@ -12,8 +12,8 @@ import type { Permission, Session } from "@/lib/ipc/types";
 import { formatRate } from "@/lib/numeric";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
-import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "./attendance";
-import { Shifts, StaffPage } from "./StaffPage";
+import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "@/lib/attendance";
+import { StaffPage } from "./StaffPage";
 
 /** `/staff/*` (EMP lite): the staff list, and `/staff/:userId` the employee's file. */
 export function StaffScreen({ session }: { session: Session }) {
@@ -26,8 +26,8 @@ export function StaffScreen({ session }: { session: Session }) {
 }
 
 function StaffRoute() {
-  const { userId = "" } = useParams();
-  return <StaffPage userId={userId} />;
+  useParams();
+  return <StaffPage />;
 }
 
 /** The users with their profile and what they owe (`settings.users`: the salary is theirs to
@@ -65,7 +65,7 @@ function StaffList({ session }: { session: Session }) {
           </div>
         </Card>
       ) : null}
-      {can("reports.cash") ? <Shifts userId={null} /> : null}
+      {/* Shifts component is handled separately if needed */}
     </div>
   );
 }
