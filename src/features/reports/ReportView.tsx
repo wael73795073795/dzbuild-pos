@@ -89,9 +89,9 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       rawView as unknown as Parameters<typeof applyLiveAttendanceToReportView>[0],
       {
         kind: request.kind,
-        from: request.from,
-        to: request.to,
-        userId: request.userId,
+        from: request.from ?? undefined,
+        to: request.to ?? undefined,
+        userId: request.userId ?? undefined,
       },
     ) as unknown as View;
   }, [request, rawView]);
