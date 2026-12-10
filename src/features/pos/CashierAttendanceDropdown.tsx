@@ -106,6 +106,7 @@ export function CashierAttendanceDropdown() {
     const recordId = `${selectedEmployeeId}::${selectedDate}`;
     const nextRecord: AttendanceRecord = {
       id: recordId,
+      userId: selectedEmployeeId,
       employeeId: selectedEmployeeId,
       employeeName: name,
       date: selectedDate,
