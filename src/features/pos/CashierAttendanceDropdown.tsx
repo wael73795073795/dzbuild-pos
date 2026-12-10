@@ -53,8 +53,9 @@ export function CashierAttendanceDropdown() {
   const [paidSalaryDraft, setPaidSalaryDraft] = useState<string>("0");
 
   useEffect(() => {
-    if (!selectedEmployeeId && employees.length > 0) {
-      setSelectedEmployeeId(employees[0].userId);
+    const firstEmployee = employees[0];
+    if (!selectedEmployeeId && firstEmployee) {
+      setSelectedEmployeeId(firstEmployee.userId);
     }
   }, [employees, selectedEmployeeId]);
 
