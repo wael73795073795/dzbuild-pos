@@ -2,24 +2,32 @@ import { readUserAvatarsMap } from "@/components/avatar";
 
 export const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_v1";
 export const ATTENDANCE_UPDATED_EVENT = "dzbuild:attendance-updated";
+export const ATTENDANCE_DATA_CHANGED_EVENT = ATTENDANCE_UPDATED_EVENT;
+export const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-updated";
 export const PAID_SALARY_STORAGE_KEY = "dzbuild_staff_paid_salary_v1";
 
 export type AttendanceShiftType = "morning" | "evening" | "full" | "custom";
+export type EmployeeShiftType = "morning" | "evening" | "between_shifts" | "full" | "custom";
 
 export interface AttendanceRecord {
   id: string;
+  userId: string;
   employeeId: string;
   employeeName: string;
-  date: string; // YYYY-MM-DD
+  date: string;
+  shift?: EmployeeShiftType;
   shiftType: AttendanceShiftType;
-  checkInTime: string; // HH:mm
-  checkOutTime: string; // HH:mm
+  checkInTime: string;
+  checkOutTime: string;
+  checkIn24?: string;
+  checkOut24?: string;
   scheduledHours: number;
   actualHours: number;
   dailySalary: number;
   advanceAmount: number;
   deductionAmount: number;
   notes?: string;
+  note?: string;
 }
 
 export interface MonthlyAttendanceSheetRow {
@@ -40,6 +48,16 @@ export interface MonthlyAttendanceSheetRow {
   dayNetText: string;
   cumulativeBalanceText: string;
   notesText: string;
+  record: {
+    id: string;
+    date: string;
+    advanceAmount: number;
+    deductionAmount: number;
+  };
+  shift: EmployeeShiftType;
+  workedMinutes: number;
+  diffMinutes: number;
+  dayEarned: number;
 }
 
 export interface MonthlyAttendanceSheetSummary {
@@ -73,13 +91,90 @@ export interface EmployeeLiveAttendanceMetrics {
   recordCount: number;
 }
 
+const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_employee_shift_map_v1";
+const EMPLOYEE_HOURS_STORAGE_KEY = "dzbuild_employee_daily_hours_v1";
+
+export function roundToTwoDecimals(val: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Number(n.toFixed(2));
+}
+
+export function formatExactDecimal(val: number): string {
+  return roundToTwoDecimals(val).toFixed(2);
+}
+
+export function todayDateString(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function currentMonthKey(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+export function getEmployeeShiftLabel(shift: EmployeeShiftType): string {
+  switch (shift) {
+    case "morning":
+      return "صباحية";
+    case "evening":
+      return "مسائية";
+    case "between_shifts":
+      return "بين الصباح والمساء";
+    case "full":
+      return "وردية كاملة";
+    default:
+      return "مخصصة";
+  }
+}
+
+export function getEmployeeShift(userId: string): EmployeeShiftType | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, EmployeeShiftType>;
+    return map[userId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void {
+  try {
+    const raw = globalThis.localStorage?.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, EmployeeShiftType>) : {};
+    map[userId] = shift;
+    globalThis.localStorage?.setItem(EMPLOYEE_SHIFT_STORAGE_KEY, JSON.stringify(map));
+    if (typeof globalThis.window !== "undefined") {
+      globalThis.window.dispatchEvent(
+        new CustomEvent(EMPLOYEE_SHIFT_EVENT_NAME, { detail: { userId, shift } }),
+      );
+      globalThis.window.dispatchEvent(
+        new CustomEvent(ATTENDANCE_UPDATED_EVENT, { detail: { userId, shift } }),
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getEmployeeDailyHours(userId: string): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(EMPLOYEE_HOURS_STORAGE_KEY);
+    if (!raw) return 8;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const h = Number(map[userId]);
+    return Number.isFinite(h) && h > 0 ? h : 8;
+  } catch {
+    return 8;
+  }
+}
+
 export function formatMinutesAsHoursText(totalMinutes: number): string {
   const safeMinutes = Math.round(Number(totalMinutes) || 0);
   const sign = safeMinutes < 0 ? "-" : "";
   const absMinutes = Math.abs(safeMinutes);
   const hours = Math.floor(absMinutes / 60);
   const mins = absMinutes % 60;
-  // Isolate directional runs so Arabic units ("س" / "د") never flip against numbers.
   return `\u2067${sign}${hours} س : ${mins} د\u2069`;
 }
 
@@ -105,11 +200,21 @@ export function readAttendanceRecords(): AttendanceRecord[] {
     const raw = globalThis.localStorage?.getItem(ATTENDANCE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AttendanceRecord[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as AttendanceRecord[]).map((r) => ({
+      ...r,
+      userId: r.userId || r.employeeId || "",
+      employeeId: r.employeeId || r.userId || "",
+      checkIn24: r.checkIn24 || r.checkInTime || "",
+      checkOut24: r.checkOut24 || r.checkOutTime || "",
+      note: r.note ?? r.notes,
+    }));
   } catch {
     return [];
   }
 }
+
+export const readAllAttendanceRecords = readAttendanceRecords;
 
 export function writeAttendanceRecords(records: AttendanceRecord[]): void {
   try {
@@ -122,6 +227,65 @@ export function writeAttendanceRecords(records: AttendanceRecord[]): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function upsertAttendanceRecord(input: {
+  userId: string;
+  employeeName?: string;
+  date: string;
+  shift?: EmployeeShiftType;
+  shiftType?: AttendanceShiftType;
+  checkInTime?: string;
+  checkOutTime?: string;
+  scheduledHours?: number;
+  actualHours?: number;
+  dailySalary?: number;
+  advanceAmount?: number;
+  deductionAmount?: number;
+  note?: string;
+}): AttendanceRecord[] {
+  const existing = readAttendanceRecords();
+  const id = `${input.userId}::${input.date}`;
+  const prev = existing.find((r) => r.id === id);
+  const checkIn = input.checkInTime ?? prev?.checkInTime ?? "09:00";
+  const checkOut = input.checkOutTime ?? prev?.checkOutTime ?? "17:00";
+  const sched = input.scheduledHours ?? prev?.scheduledHours ?? getEmployeeDailyHours(input.userId);
+  const mins = computeDurationMinutes(checkIn, checkOut);
+  const actual = input.actualHours ?? Number((mins / 60).toFixed(2));
+  const resolvedShift: EmployeeShiftType =
+    input.shift ?? prev?.shift ?? (input.shiftType as EmployeeShiftType) ?? "morning";
+  const resolvedShiftType: AttendanceShiftType =
+    input.shiftType ??
+    (resolvedShift === "morning" || resolvedShift === "evening" || resolvedShift === "full"
+      ? resolvedShift
+      : "custom");
+
+  const next: AttendanceRecord = {
+    id,
+    userId: input.userId,
+    employeeId: input.userId,
+    employeeName: input.employeeName ?? prev?.employeeName ?? input.userId,
+    date: input.date,
+    shift: resolvedShift,
+    shiftType: resolvedShiftType,
+    checkInTime: checkIn,
+    checkOutTime: checkOut,
+    checkIn24: checkIn,
+    checkOut24: checkOut,
+    scheduledHours: sched,
+    actualHours: actual,
+    dailySalary: input.dailySalary ?? prev?.dailySalary ?? 0,
+    advanceAmount: input.advanceAmount ?? prev?.advanceAmount ?? 0,
+    deductionAmount: input.deductionAmount ?? prev?.deductionAmount ?? 0,
+    notes: input.note ?? prev?.notes,
+    note: input.note ?? prev?.note,
+  };
+
+  const idx = existing.findIndex((r) => r.id === id);
+  const updated =
+    idx >= 0 ? existing.map((item, i) => (i === idx ? next : item)) : [...existing, next];
+  writeAttendanceRecords(updated);
+  return updated;
 }
 
 export function readPaidSalaryMap(): Record<string, number> {
@@ -158,6 +322,10 @@ export function getPaidSalaryForEmployee(employeeId: string, month?: string): nu
   return Number(map[employeeId] ?? 0) || 0;
 }
 
+export function getPaidSalaryForMonth(userId: string, monthKey: string): number {
+  return getPaidSalaryForEmployee(userId, monthKey);
+}
+
 export function setPaidSalaryForEmployee(employeeId: string, amount: number, month?: string): void {
   if (!employeeId) return;
   const map = readPaidSalaryMap();
@@ -172,6 +340,10 @@ export function setPaidSalaryForEmployee(employeeId: string, amount: number, mon
     map[key] = clean;
   }
   writePaidSalaryMap(map);
+}
+
+export function setPaidSalaryForMonth(userId: string, monthKey: string, amount: number): void {
+  setPaidSalaryForEmployee(userId, amount, monthKey);
 }
 
 export function resetPaidSalaryForEmployee(employeeId: string, month?: string): void {
@@ -196,12 +368,13 @@ export function deleteAttendanceRecord(recordId: string): AttendanceRecord[] {
   writeAttendanceRecords(remaining);
 
   if (target) {
+    const empId = target.employeeId || target.userId;
     const month = target.date.slice(0, 7);
     const hasLeftForMonth = remaining.some(
-      (r) => r.employeeId === target.employeeId && r.date.startsWith(month),
+      (r) => (r.employeeId || r.userId) === empId && r.date.startsWith(month),
     );
     if (!hasLeftForMonth) {
-      resetPaidSalaryForEmployee(target.employeeId, month);
+      resetPaidSalaryForEmployee(empId, month);
     }
   }
   return remaining;
@@ -210,7 +383,8 @@ export function deleteAttendanceRecord(recordId: string): AttendanceRecord[] {
 export function deleteEmployeeAttendanceRecords(employeeId: string, month?: string): AttendanceRecord[] {
   const current = readAttendanceRecords();
   const remaining = current.filter((r) => {
-    if (r.employeeId !== employeeId) return true;
+    const empId = r.employeeId || r.userId;
+    if (empId !== employeeId) return true;
     if (month) return !r.date.startsWith(month);
     return false;
   });
@@ -229,7 +403,8 @@ export function computeLiveAdvancesForEmployee(
   const all = recordsOverride ?? readAttendanceRecords();
   let netAdvance = 0;
   for (const r of all) {
-    if (r.employeeId !== cleanId) continue;
+    const empId = (r.employeeId || r.userId || "").trim();
+    if (empId !== cleanId) continue;
     if (month && !r.date.startsWith(month)) continue;
     const adv = Number(r.advanceAmount) || 0;
     const ded = Number(r.deductionAmount) || 0;
@@ -258,7 +433,8 @@ export function computeLiveAttendanceMetrics(options: {
   let resolvedName = options.employeeName ?? "";
 
   for (const r of all) {
-    const idMatch = targetId !== "" && r.employeeId === targetId;
+    const empId = (r.employeeId || r.userId || "").trim();
+    const idMatch = targetId !== "" && empId === targetId;
     const nameMatch =
       targetName !== "" && (r.employeeName ?? "").trim().toLocaleLowerCase() === targetName;
     if (!idMatch && !nameMatch) continue;
@@ -326,8 +502,10 @@ export function applyLiveAttendanceToReportView<T extends {
   const nextRows = view.report.table.rows.map((row) => {
     const rowCopy = [...row];
     const rawUserVal = userColIdx >= 0 ? String(rowCopy[userColIdx] ?? "") : request.userId ?? "";
-    const matchedById = records.find((r) => r.employeeId === rawUserVal || r.employeeId === request.userId);
-    const lookupId = matchedById?.employeeId ?? (request.userId || rawUserVal);
+    const matchedById = records.find(
+      (r) => (r.employeeId || r.userId) === rawUserVal || (r.employeeId || r.userId) === request.userId,
+    );
+    const lookupId = matchedById?.employeeId || matchedById?.userId || (request.userId || rawUserVal);
     const lookupName = matchedById ? undefined : rawUserVal;
 
     const metrics = computeLiveAttendanceMetrics({
@@ -338,12 +516,12 @@ export function applyLiveAttendanceToReportView<T extends {
       recordsOverride: records,
     });
 
-    const hasAttendanceForUser =
-      records.some(
-        (r) =>
-          (lookupId && r.employeeId === lookupId) ||
-          (lookupName && (r.employeeName ?? "").trim().toLocaleLowerCase() === lookupName.trim().toLocaleLowerCase()),
-      );
+    const hasAttendanceForUser = records.some(
+      (r) =>
+        (lookupId && (r.employeeId || r.userId) === lookupId) ||
+        (lookupName &&
+          (r.employeeName ?? "").trim().toLocaleLowerCase() === lookupName.trim().toLocaleLowerCase()),
+    );
 
     if (hasAttendanceForUser) {
       if (advanceColIdx >= 0) {
@@ -412,18 +590,49 @@ function getEmployeeAvatarDataUrl(employeeId: string): string | null {
 }
 
 export function buildMonthlyAttendanceSheet(
-  employeeId: string,
-  employeeName: string,
-  month: string,
+  employeeIdOrOpts:
+    | string
+    | {
+        userId: string;
+        employeeName?: string;
+        monthKey?: string;
+        month?: string;
+        monthlySalary?: number;
+        expectedDailyHours?: number;
+      },
+  employeeNameArg?: string,
+  monthArg?: string,
   recordsOverride?: AttendanceRecord[],
 ): MonthlyAttendanceSheetSummary {
+  const opts =
+    typeof employeeIdOrOpts === "string"
+      ? {
+          userId: employeeIdOrOpts,
+          employeeName: employeeNameArg ?? employeeIdOrOpts,
+          monthKey: monthArg ?? currentMonthKey(),
+          monthlySalary: 0,
+          expectedDailyHours: getEmployeeDailyHours(employeeIdOrOpts),
+        }
+      : {
+          userId: employeeIdOrOpts.userId,
+          employeeName: employeeIdOrOpts.employeeName ?? employeeIdOrOpts.userId,
+          monthKey: employeeIdOrOpts.monthKey ?? employeeIdOrOpts.month ?? currentMonthKey(),
+          monthlySalary: employeeIdOrOpts.monthlySalary ?? 0,
+          expectedDailyHours:
+            employeeIdOrOpts.expectedDailyHours ?? getEmployeeDailyHours(employeeIdOrOpts.userId),
+        };
+
+  const employeeId = opts.userId;
+  const employeeName = opts.employeeName;
+  const month = opts.monthKey;
+
   const [yearStr, monthStr] = month.split("-");
   const year = Number(yearStr) || new Date().getFullYear();
   const mon = Number(monthStr) || new Date().getMonth() + 1;
   const daysInMonth = new Date(year, mon, 0).getDate();
 
   const records = (recordsOverride ?? readAttendanceRecords()).filter(
-    (r) => r.employeeId === employeeId && r.date.startsWith(month),
+    (r) => (r.employeeId || r.userId) === employeeId && r.date.startsWith(month),
   );
   const byDate = new Map<string, AttendanceRecord>();
   for (const r of records) {
@@ -449,51 +658,41 @@ export function buildMonthlyAttendanceSheet(
 
     if (!rec) {
       absentDays += 1;
-      rows.push({
-        day,
-        date: dateStr,
-        weekdayName,
-        statusText: "غائب",
-        shiftText: "-",
-        checkInText: "-",
-        checkOutText: "-",
-        scheduledHoursText: "-",
-        actualHoursText: "-",
-        diffHoursText: "-",
-        dailySalaryText: "0.00",
-        advanceText: "0.00",
-        deductionText: "0.00",
-        dayNet: 0,
-        dayNetText: "0.00",
-        cumulativeBalanceText: cumulativeBalance.toFixed(2),
-        notesText: "",
-      });
       continue;
     }
 
     presentDays += 1;
-    const schedMins = Math.round((Number(rec.scheduledHours) || 0) * 60);
+    const schedMins = Math.round(
+      ((Number(rec.scheduledHours) || opts.expectedDailyHours || 8)) * 60,
+    );
     const actualMins =
       Number(rec.actualHours) > 0
         ? Math.round(Number(rec.actualHours) * 60)
         : computeDurationMinutes(rec.checkInTime, rec.checkOutTime);
     const diffMins = actualMins - schedMins;
 
-    const baseSalary = Number(rec.dailySalary) || 0;
+    const fallbackDailySalary =
+      Number(rec.dailySalary) > 0
+        ? Number(rec.dailySalary)
+        : opts.monthlySalary > 0
+          ? opts.monthlySalary / daysInMonth
+          : 0;
     const ratio = schedMins > 0 ? actualMins / schedMins : 1;
-    const dayEarnedExact = baseSalary * ratio;
+    const dayEarnedExact = fallbackDailySalary * ratio;
     const advance = Number(rec.advanceAmount) || 0;
     const deduction = Number(rec.deductionAmount) || 0;
 
-    // Each row shows only that single day's net; cumulative total is kept in summary/balance.
-    const dayNet = Number((dayEarnedExact - advance - deduction).toFixed(2));
-    cumulativeBalance = Number((cumulativeBalance + dayNet).toFixed(2));
+    const dayNet = roundToTwoDecimals(dayEarnedExact - advance - deduction);
+    cumulativeBalance = roundToTwoDecimals(cumulativeBalance + dayNet);
 
     totalScheduledMinutes += schedMins;
     totalActualMinutes += actualMins;
     totalBaseEarned += dayEarnedExact;
     totalAdvances += advance;
     totalDeductions += deduction;
+
+    const resolvedShift: EmployeeShiftType =
+      rec.shift ?? (rec.shiftType as EmployeeShiftType) ?? "morning";
 
     rows.push({
       day,
@@ -506,19 +705,29 @@ export function buildMonthlyAttendanceSheet(
       scheduledHoursText: formatMinutesAsHoursText(schedMins),
       actualHoursText: formatMinutesAsHoursText(actualMins),
       diffHoursText: formatMinutesAsHoursText(diffMins),
-      dailySalaryText: dayEarnedExact.toFixed(2),
-      advanceText: advance.toFixed(2),
-      deductionText: deduction.toFixed(2),
+      dailySalaryText: formatExactDecimal(dayEarnedExact),
+      advanceText: formatExactDecimal(advance),
+      deductionText: formatExactDecimal(deduction),
       dayNet,
-      dayNetText: dayNet.toFixed(2),
-      cumulativeBalanceText: cumulativeBalance.toFixed(2),
-      notesText: rec.notes ?? "",
+      dayNetText: formatExactDecimal(dayNet),
+      cumulativeBalanceText: formatExactDecimal(cumulativeBalance),
+      notesText: rec.notes ?? rec.note ?? "",
+      record: {
+        id: rec.id,
+        date: rec.date,
+        advanceAmount: advance,
+        deductionAmount: deduction,
+      },
+      shift: resolvedShift,
+      workedMinutes: actualMins,
+      diffMinutes: diffMins,
+      dayEarned: roundToTwoDecimals(dayEarnedExact),
     });
   }
 
   const paidSalary = records.length > 0 ? getPaidSalaryForEmployee(employeeId, month) : 0;
   const totalDiffMinutes = totalActualMinutes - totalScheduledMinutes;
-  const finalBalance = Number((cumulativeBalance - paidSalary).toFixed(2));
+  const finalBalance = roundToTwoDecimals(cumulativeBalance - paidSalary);
 
   return {
     employeeId,
@@ -532,9 +741,9 @@ export function buildMonthlyAttendanceSheet(
     totalScheduledHoursText: formatMinutesAsHoursText(totalScheduledMinutes),
     totalActualHoursText: formatMinutesAsHoursText(totalActualMinutes),
     totalDiffHoursText: formatMinutesAsHoursText(totalDiffMinutes),
-    totalBaseEarned: Number(totalBaseEarned.toFixed(2)),
-    totalAdvances: Number(totalAdvances.toFixed(2)),
-    totalDeductions: Number(totalDeductions.toFixed(2)),
+    totalBaseEarned: roundToTwoDecimals(totalBaseEarned),
+    totalAdvances: roundToTwoDecimals(totalAdvances),
+    totalDeductions: roundToTwoDecimals(totalDeductions),
     paidSalary,
     finalBalance,
     rows,
