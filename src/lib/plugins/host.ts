@@ -1,3 +1,5 @@
+import { loginLogoPlugin } from "./loginLogoPlugin";
+import { posMenuIconsPlugin } from "./posMenuIconsPlugin";
 import type {
   ExternalPluginManifest,
   ImportedAddonFile,
@@ -18,6 +20,20 @@ export const INTERNAL_REGISTRY_KEY = "dzbuild_plugins_registry_v1";
 export const CUSTOMIZE_MODE_KEY = "dzbuild_plugins_customize_mode_v1";
 export const PLUGINS_CHANGED_EVENT = "dzbuild:plugins-changed";
 export const CUSTOMIZE_MODE_EVENT = "dzbuild:plugin-customize-mode";
+
+const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
+  fileName: string;
+  definition: PluginDefinition;
+}> = [
+  {
+    fileName: "loginLogoPlugin.ts",
+    definition: loginLogoPlugin,
+  },
+  {
+    fileName: "posMenuIconsPlugin.ts",
+    definition: posMenuIconsPlugin,
+  },
+];
 
 type InternalPluginModuleEntry = {
   fileName: string;
@@ -83,17 +99,13 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
   try {
     const viteMeta = import.meta as unknown as {
       glob?: (
-        pattern: string,
+        pattern: string | readonly string[],
         options?: { eager?: boolean },
       ) => Record<string, Record<string, unknown>>;
     };
 
     if (typeof viteMeta.glob === "function") {
-      const globFn = viteMeta.glob as unknown as (
-        pattern: string | readonly string[],
-        options?: { eager?: boolean },
-      ) => Record<string, Record<string, unknown>>;
-      const modules = globFn(
+      const modules = viteMeta.glob(
         ["./**/*.{ts,tsx,js,jsx,mjs,json}", "!./types.ts", "!./host.ts", "!./index.ts"],
         { eager: true },
       );
@@ -111,6 +123,13 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
     }
   } catch {
     // ignore glob errors in non-Vite environments
+  }
+
+  for (const builtin of BUILTIN_INTERNAL_PLUGINS) {
+    entries.push({
+      fileName: builtin.fileName,
+      exports: { default: builtin.definition, plugin: builtin.definition },
+    });
   }
 
   if (typeof window !== "undefined" && Array.isArray(window.__DZBUILD_INTERNAL_PLUGINS__)) {
@@ -158,7 +177,10 @@ function extractPluginDefinitionsFromModule(
           ...cand,
           id: cand.id.trim(),
           name: cand.name.trim() || baseName,
-          version: typeof cand.version === "string" && cand.version.trim() ? cand.version.trim() : "1.0.0",
+          version:
+            typeof cand.version === "string" && cand.version.trim()
+              ? cand.version.trim()
+              : "1.0.0",
           description:
             typeof cand.description === "string" && cand.description.trim()
               ? cand.description.trim()
@@ -179,6 +201,7 @@ function extractPluginDefinitionsFromModule(
 
 function readRuntimeStateMap(): Record<string, PluginRuntimeState> {
   try {
+    if (typeof window === "undefined") return {};
     const raw = window.localStorage.getItem(RUNTIME_STATE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Partial<PluginRuntimeState>>;
@@ -203,6 +226,7 @@ function readRuntimeStateMap(): Record<string, PluginRuntimeState> {
 
 function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): void {
   try {
+    if (typeof window === "undefined") return;
     window.localStorage.setItem(RUNTIME_STATE_KEY, JSON.stringify(map));
   } catch {
     // ignore storage errors
@@ -211,6 +235,7 @@ function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): void {
 
 function readDismissedInternalPluginIds(): Set<string> {
   try {
+    if (typeof window === "undefined") return new Set();
     const raw = window.localStorage.getItem(INTERNAL_REGISTRY_KEY);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as { dismissedIds?: unknown };
@@ -223,6 +248,7 @@ function readDismissedInternalPluginIds(): Set<string> {
 
 function writeDismissedInternalPluginIds(ids: Set<string>): void {
   try {
+    if (typeof window === "undefined") return;
     window.localStorage.setItem(
       INTERNAL_REGISTRY_KEY,
       JSON.stringify({ dismissedIds: Array.from(ids) }),
@@ -241,6 +267,7 @@ export function getPluginCustomizeMode(): PluginCustomizeModeState {
     startedAt: null,
   };
   try {
+    if (typeof window === "undefined") return empty;
     const raw = window.localStorage.getItem(CUSTOMIZE_MODE_KEY);
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<PluginCustomizeModeState>;
@@ -261,19 +288,21 @@ export function getPluginCustomizeMode(): PluginCustomizeModeState {
 
 function setCustomizeModeInternal(state: PluginCustomizeModeState): PluginCustomizeModeState {
   try {
-    if (!state.active || !state.pluginId) {
-      const cleared: PluginCustomizeModeState = {
-        active: false,
-        pluginId: null,
-        pluginName: null,
-        targetSlots: [],
-        startedAt: null,
-      };
-      window.localStorage.removeItem(CUSTOMIZE_MODE_KEY);
-      emitCustomizeModeChanged(cleared);
-      return cleared;
+    if (typeof window !== "undefined") {
+      if (!state.active || !state.pluginId) {
+        const cleared: PluginCustomizeModeState = {
+          active: false,
+          pluginId: null,
+          pluginName: null,
+          targetSlots: [],
+          startedAt: null,
+        };
+        window.localStorage.removeItem(CUSTOMIZE_MODE_KEY);
+        emitCustomizeModeChanged(cleared);
+        return cleared;
+      }
+      window.localStorage.setItem(CUSTOMIZE_MODE_KEY, JSON.stringify(state));
     }
-    window.localStorage.setItem(CUSTOMIZE_MODE_KEY, JSON.stringify(state));
     emitCustomizeModeChanged(state);
     return state;
   } catch {
@@ -451,6 +480,7 @@ export function refreshPluginsRegistry(): {
   plugins: RegisteredPlugin[];
   result: PluginRefreshResult;
 } {
+  writeDismissedInternalPluginIds(new Set());
   const plugins = getAllRegisteredPlugins();
   const enabledCount = plugins.filter((p) => p.state.enabled).length;
   const now = Date.now();
@@ -464,6 +494,7 @@ export function refreshPluginsRegistry(): {
     message: `تم تحديث الإضافات الداخلية — تم العثور على ${plugins.length} إضافة (${enabledCount} مفعّلة).`,
   };
 
+  emitPluginsChanged();
   return { plugins, result };
 }
 
@@ -490,7 +521,8 @@ export function createPluginHostContext(params: {
       return result;
     },
     importExternalAddon: async (_files: ImportedAddonFile[]) => {
-      const { result } = refreshPluginsRegistry();
+      const { plugins, result } = refreshPluginsRegistry();
+      params.onPluginsUpdated?.(plugins, result);
       return result;
     },
     updatePluginSettings: (pluginId, patch, options) => {
