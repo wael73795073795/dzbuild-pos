@@ -207,7 +207,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({
     setPaidSavedBanner(null);
   };
 
-  const sheetRows = (sheetSummary.rows ?? []) as SheetRowItem[];
+  const sheetRows = (sheetSummary.rows ?? []) as unknown as SheetRowItem[];
 
   return (
     <div dir="rtl" className="p-4 space-y-4">
