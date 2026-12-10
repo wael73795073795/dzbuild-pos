@@ -1,5 +1,5 @@
 import { ArrowLeft, FileX } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BarRow, BarChart } from "@/components/bar-chart";
@@ -14,6 +14,7 @@ import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
+import { ATTENDANCE_UPDATED_EVENT, applyLiveAttendanceToReportView } from "./attendance";
 import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
 
 /** Ranked names drawn at most (the table keeps every row). */
@@ -65,11 +66,35 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const errorText = useErrorText();
   const [params] = useSearchParams();
   const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
+  const [, setAttendanceTick] = useState(0);
+
+  useEffect(() => {
+    const onAttendanceChange = () => setAttendanceTick((prev) => prev + 1);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
+    window.addEventListener("storage", onAttendanceChange);
+    return () => {
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
+      window.removeEventListener("storage", onAttendanceChange);
+    };
+  }, []);
+
   const request = requestOf(info, filters);
   // the names in the rows come in the UI language; an export sets its own
   const report = useReport(request ? { ...request, lang } : null);
   const missing = missingFilter(info, filters);
-  const view = request ? report.data : undefined;
+  const rawView = request ? report.data : undefined;
+  const view = useMemo(() => {
+    if (!request || !rawView) return rawView;
+    return applyLiveAttendanceToReportView(
+      rawView as unknown as Parameters<typeof applyLiveAttendanceToReportView>[0],
+      {
+        kind: request.kind,
+        from: request.from,
+        to: request.to,
+        userId: request.userId,
+      },
+    ) as unknown as View;
+  }, [request, rawView]);
 
   let body = null;
   if (missing) {
