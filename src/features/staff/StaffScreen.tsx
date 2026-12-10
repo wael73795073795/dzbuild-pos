@@ -26,8 +26,8 @@ export function StaffScreen({ session }: { session: Session }) {
 }
 
 function StaffRoute() {
-  useParams();
-  return <StaffPage />;
+  const { userId = "" } = useParams();
+  return <StaffPage userId={userId} />;
 }
 
 /** The users with their profile and what they owe (`settings.users`: the salary is theirs to

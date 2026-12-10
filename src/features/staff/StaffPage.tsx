@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
   EMPLOYEE_SHIFT_EVENT_NAME,
-  EmployeeShiftType,
+  type AttendanceRecord,
+  type EmployeeShiftType,
   buildMonthlyAttendanceSheet,
   currentMonthKey,
   deleteAttendanceRecord,
@@ -19,7 +20,7 @@ import {
   setPaidSalaryForMonth,
   todayDateString,
   upsertAttendanceRecord,
-} from "./attendance";
+} from "@/lib/attendance";
 
 export interface StaffMember {
   id: string;
@@ -32,8 +33,23 @@ export interface StaffMember {
 }
 
 export interface StaffPageProps {
+  userId?: string;
   staffList?: StaffMember[];
   onShiftUpdated?: (userId: string, shift: EmployeeShiftType) => void;
+}
+
+interface SheetRowItem {
+  record: {
+    id: string;
+    date: string;
+    advanceAmount: number;
+    deductionAmount: number;
+  };
+  shift: EmployeeShiftType;
+  workedMinutes: number;
+  diffMinutes: number;
+  dayEarned: number;
+  dayNet: number;
 }
 
 const DEFAULT_STAFF: StaffMember[] = [
@@ -42,6 +58,7 @@ const DEFAULT_STAFF: StaffMember[] = [
 ];
 
 export const StaffPage: React.FC<StaffPageProps> = ({
+  userId,
   staffList = DEFAULT_STAFF,
   onShiftUpdated,
 }) => {
@@ -53,7 +70,9 @@ export const StaffPage: React.FC<StaffPageProps> = ({
     return initial;
   });
 
-  const [selectedUserId, setSelectedUserId] = useState<string>(() => staffList[0]?.id ?? "emp_1");
+  const [selectedUserId, setSelectedUserId] = useState<string>(
+    () => userId || staffList[0]?.id || "emp_1",
+  );
   const [selectedDate, setSelectedDate] = useState<string>(() => todayDateString());
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey());
   const [previousMonthBalance, setPreviousMonthBalance] = useState<number>(0);
@@ -61,6 +80,12 @@ export const StaffPage: React.FC<StaffPageProps> = ({
   const [paidSavedBanner, setPaidSavedBanner] = useState<string | null>(null);
 
   const paidSalaryInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (userId) {
+      setSelectedUserId(userId);
+    }
+  }, [userId]);
 
   useEffect(() => {
     const handleShiftChange = (event: Event) => {
@@ -93,7 +118,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({
 
   const recordsForDate = useMemo(() => {
     void recordsTick;
-    return readAllAttendanceRecords().filter((r) => r.date === selectedDate);
+    return readAllAttendanceRecords().filter((r: AttendanceRecord) => r.date === selectedDate);
   }, [selectedDate, recordsTick]);
 
   const sheetSummary = useMemo(() => {
@@ -130,16 +155,16 @@ export const StaffPage: React.FC<StaffPageProps> = ({
     [actualEmployeeSalary, paidSalary],
   );
 
-  const handleShiftSelect = (userId: string, newShift: EmployeeShiftType) => {
-    setEmployeeShift(userId, newShift);
-    setShiftsMap((prev) => ({ ...prev, [userId]: newShift }));
+  const handleShiftSelect = (targetUserId: string, newShift: EmployeeShiftType) => {
+    setEmployeeShift(targetUserId, newShift);
+    setShiftsMap((prev) => ({ ...prev, [targetUserId]: newShift }));
 
     const existingForDay = readAllAttendanceRecords().find(
-      (r) => r.userId === userId && r.date === selectedDate,
+      (r: AttendanceRecord) => r.userId === targetUserId && r.date === selectedDate,
     );
     if (existingForDay) {
       upsertAttendanceRecord({
-        userId,
+        userId: targetUserId,
         date: selectedDate,
         shift: newShift,
         note: existingForDay.note,
@@ -147,7 +172,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({
       setRecordsTick((t) => t + 1);
     }
 
-    onShiftUpdated?.(userId, newShift);
+    onShiftUpdated?.(targetUserId, newShift);
   };
 
   const commitPaidSalary = (rawVal: string, releaseFocus = false) => {
@@ -181,6 +206,8 @@ export const StaffPage: React.FC<StaffPageProps> = ({
     setRecordsTick((t) => t + 1);
     setPaidSavedBanner(null);
   };
+
+  const sheetRows = (sheetSummary.rows ?? []) as SheetRowItem[];
 
   return (
     <div dir="rtl" className="p-4 space-y-4">
@@ -237,7 +264,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({
             />
           </div>
 
-          {activeMember && sheetSummary.rows.length > 0 ? (
+          {activeMember && sheetRows.length > 0 ? (
             <button
               type="button"
               onClick={handleDeleteAllMonthRecords}
@@ -262,7 +289,7 @@ export const StaffPage: React.FC<StaffPageProps> = ({
           <tbody>
             {staffList.map((member) => {
               const currentShift: EmployeeShiftType = shiftsMap[member.id] ?? "morning";
-              const dayRec = recordsForDate.find((r) => r.userId === member.id);
+              const dayRec = recordsForDate.find((r: AttendanceRecord) => r.userId === member.id);
 
               return (
                 <tr key={member.id} className="hover:bg-slate-50">
@@ -312,14 +339,14 @@ export const StaffPage: React.FC<StaffPageProps> = ({
             </tr>
           </thead>
           <tbody>
-            {sheetSummary.rows.length === 0 ? (
+            {sheetRows.length === 0 ? (
               <tr>
                 <td colSpan={9} className="border p-3 text-center text-slate-500">
                   لا توجد سجلات حضور أو سلف أو خصومات في شهر {selectedMonth}.
                 </td>
               </tr>
             ) : (
-              sheetSummary.rows.map((row) => (
+              sheetRows.map((row: SheetRowItem) => (
                 <tr key={row.record.id} className="text-center hover:bg-slate-50">
                   <td className="border p-2" dir="ltr">
                     {row.record.date}
