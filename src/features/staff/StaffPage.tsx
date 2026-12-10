@@ -29,7 +29,6 @@ import {
   getEmployeeDailyHours,
   inspectAttendanceDate,
   readAllAttendanceRecords,
-  roundToTwoDecimals,
   setEmployeeDailyHours,
   time24hToDecimalAndMeridiem,
   todayDateString,
