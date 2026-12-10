@@ -1143,6 +1143,4 @@ export function computeLiveAdvancesForEmployee(
   const params = typeof input === "string" ? { userId: input } : input;
   const summary = computeLoanAdvancesForEmployee(params);
   return summary.totalAdvances;
-}): EmployeeLoanAdvanceSummary {
-  return computeLoanAdvancesForEmployee(params);
 }
