@@ -1139,3 +1139,10 @@ export function computeLoanAdvancesForEmployee(params: {
     records: source,
   };
 }
+
+
+export function computeLoansAdvancesForEmployee(
+  params: Parameters<typeof computeLoanAdvancesForEmployee>[0],
+): EmployeeLoanAdvanceSummary {
+  return computeLoanAdvancesForEmployee(params);
+}
