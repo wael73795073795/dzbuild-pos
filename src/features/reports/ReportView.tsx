@@ -236,7 +236,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const missing = missingFilter(info, filters);
 
   const selectedDateFilter = useMemo(() => {
-    const fRecord = filters as Record<string, unknown>;
+    const fRecord = filters as unknown as Record<string, unknown>;
     const candidate =
       fRecord.date ?? fRecord.from ?? fRecord.startDate ?? fRecord.day ?? todayDateString();
     return typeof candidate === "string" && candidate.trim() ? candidate : todayDateString();
