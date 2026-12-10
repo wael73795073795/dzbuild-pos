@@ -21,7 +21,7 @@ import {
   readAttendanceRecords,
   setPaidSalaryForEmployee,
   writeAttendanceRecords,
-} from "./attendance";
+} from "@/lib/attendance";
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -120,10 +120,10 @@ export function CashierAttendanceDropdown() {
     };
 
     const existing = readAttendanceRecords();
-    const idx = existing.findIndex((r) => r.id === recordId);
+    const idx = existing.findIndex((r: AttendanceRecord) => r.id === recordId);
     const updated =
       idx >= 0
-        ? existing.map((item, i) => (i === idx ? nextRecord : item))
+        ? existing.map((item: AttendanceRecord, i: number) => (i === idx ? nextRecord : item))
         : [...existing, nextRecord];
 
     writeAttendanceRecords(updated);
@@ -387,7 +387,7 @@ export function CashierAttendanceDropdown() {
                   <td className="px-2 text-end">{row.deductionText}</td>
                   <td className={`px-2 text-end ${netTone}`}>{row.dayNetText}</td>
                   <td className="px-2 text-end">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => handleDeleteDay(recId)}>
+                    <Button type="button" variant="ghost" size="md" onClick={() => handleDeleteDay(recId)}>
                       حذف
                     </Button>
                   </td>
