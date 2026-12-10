@@ -129,7 +129,7 @@ function BuiltinInternalPluginSettingsEditor({
     setShowTitleBesideLogo(
       typeof s.showTitleBesideLogo === "boolean" ? s.showTitleBesideLogo : true,
     );
-  }, [plugin]);
+  }, [plugin.state.settings]);
 
   const handlePickImage = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -444,7 +444,6 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
     setPlugins(nextPlugins);
     setRefreshInfo(result);
     setPendingDeleteId(null);
-    window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
     toast.success(result.message);
   };
 
