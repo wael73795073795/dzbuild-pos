@@ -91,6 +91,14 @@ export interface MonthlyAttendanceSummary {
   finalBalanceAfterDeductions: number;
 }
 
+export interface EmployeeLoanAdvanceSummary {
+  userId: string;
+  monthKey: string;
+  totalAdvances: number;
+  dayAdvances: number;
+  records: DailyAttendanceRecord[];
+}
+
 const HOURS_STORAGE_KEY = "dzbuild_staff_daily_hours_v1";
 const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_records_v1";
 const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_staff_shift_v1";
@@ -123,8 +131,6 @@ export function getShiftDefaultMeridiems(shift: EmployeeShiftType): {
   checkIn: Meridiem;
   checkOut: Meridiem;
 } {
-  // الوردية الصباحية: الحضور صباحاً والانصراف مساءً
-  // الوردية المسائية وبين الصباح والمساء: الحضور مساءً والانصراف صباحاً
   if (shift === "morning") {
     return { checkIn: "AM", checkOut: "PM" };
   }
@@ -199,10 +205,6 @@ export function resolveRecordShift(
   return getEmployeeShift(record.userId);
 }
 
-/**
- * Normalizes any Eastern Arabic (٠-٩) or Persian (۰-۹) digits to Western/English digits (0-9)
- * while preserving Arabic letters, names, days, and headers untouched.
- */
 export function toWesternDigits(value: string | number): string {
   const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
   const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
@@ -211,11 +213,6 @@ export function toWesternDigits(value: string | number): string {
     .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)));
 }
 
-/**
- * Converts minor-unit stored amounts (cents/piastres, i.e., integer * 100) to major currency units
- * with exact precision. Note: pos-core stores monetary fields (monthlySalary, parseAmount) in
- * minor units (x100). Dividing by 100 restores the exact major currency figure.
- */
 export function minorToMajorMoney(value: number | null | undefined): number {
   if (value === null || value === undefined || !Number.isFinite(value)) return 0;
   return Math.round(value) / 100;
@@ -513,10 +510,8 @@ export function calculateMonthRates(
   const safeHours = expectedDailyHours > 0 ? expectedDailyHours : DEFAULT_DAILY_HOURS;
   const expectedDailyMinutes = Math.round(safeHours * 60);
 
-  // Convert minor units (stored x100 in pos-core) to exact major currency units
   const baseMonthlySalary = monthlySalary && monthlySalary > 0 ? minorToMajorMoney(monthlySalary) : 0;
 
-  // Keep full floating precision for rates so minute-by-minute multiplication has zero rounding drift
   const dailyRate = baseMonthlySalary / STANDARD_MONTH_DAYS;
   const daysDeltaFrom30 = daysInMonth - STANDARD_MONTH_DAYS;
   const effectiveMonthlySalary =
@@ -642,7 +637,6 @@ export function buildMonthlyAttendanceSheet(params: {
     const expectedMinutes = hasAttendance ? rates.expectedDailyMinutes : 0;
     const diffMinutes = hasAttendance ? workedMinutes - expectedMinutes : 0;
 
-    // Exact calculation in full floating precision, rounded only at output
     const dayEarnedExact = workedMinutes * rates.minuteRate;
     const advanceAmount = roundToTwoDecimals(rec.advanceAmount || 0);
     const deductionAmount = roundToTwoDecimals(rec.deductionAmount || 0);
@@ -700,9 +694,6 @@ function escapeHtml(val: string | number): string {
     .replace(/'/g, "&#39;");
 }
 
-/**
- * Generates an initials avatar PNG Data URL on a canvas if the employee has no custom photo.
- */
 function buildFallbackAvatarDataUrl(name: string, size = 140): string {
   try {
     const canvas = document.createElement("canvas");
@@ -739,10 +730,6 @@ function buildFallbackAvatarDataUrl(name: string, size = 140): string {
   }
 }
 
-/**
- * Normalizes any image URL / Data URL into a clean square PNG Data URL via Canvas
- * so Excel renders it reliably inside the sheet regardless of original format (WEBP/JPEG/SVG/etc.).
- */
 async function prepareExcelAvatarPng(
   avatarDataUrl: string | null | undefined,
   employeeName: string,
@@ -791,12 +778,6 @@ async function prepareExcelAvatarPng(
   });
 }
 
-/**
- * Generates a Right-To-Left (RTL) formatted Excel workbook (.xls) with embedded
- * employee profile picture (Data URI PNG), full styling, Western digits (0-9),
- * and two-decimal numeric precision. Uses HTML-based Excel format with MSO XML
- * directives so Excel renders embedded images natively without external zip/image dependencies.
- */
 export async function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   avatarDataUrl?: string | null;
@@ -1101,15 +1082,6 @@ export async function exportAttendanceToExcelCsv(params: {
   URL.revokeObjectURL(url);
 }
 
-
-export interface EmployeeLoanAdvanceSummary {
-  userId: string;
-  monthKey: string;
-  totalAdvances: number;
-  dayAdvances: number;
-  records: DailyAttendanceRecord[];
-}
-
 export function computeLoanAdvancesForEmployee(params: {
   userId: string;
   monthKey?: string;
@@ -1140,9 +1112,20 @@ export function computeLoanAdvancesForEmployee(params: {
   };
 }
 
+export function computeLoansAdvancesForEmployee(params: {
+  userId: string;
+  monthKey?: string;
+  date?: string;
+  records?: DailyAttendanceRecord[];
+}): EmployeeLoanAdvanceSummary {
+  return computeLoanAdvancesForEmployee(params);
+}
 
-export function computeLoansAdvancesForEmployee(
-  params: Parameters<typeof computeLoanAdvancesForEmployee>[0],
-): EmployeeLoanAdvanceSummary {
+export function computeStaffAdvancesForEmployee(params: {
+  userId: string;
+  monthKey?: string;
+  date?: string;
+  records?: DailyAttendanceRecord[];
+}): EmployeeLoanAdvanceSummary {
   return computeLoanAdvancesForEmployee(params);
 }
