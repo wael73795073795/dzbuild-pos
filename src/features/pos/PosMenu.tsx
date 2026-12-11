@@ -1,5 +1,25 @@
-import { ArrowDown, ArrowUp, Check, ImagePlus, Puzzle, RotateCcw } from "lucide-react";
-import { type ChangeEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ImagePlus,
+  LayoutGrid,
+  List,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Puzzle,
+  RotateCcw,
+} from "lucide-react";
+import {
+  type ChangeEvent,
+  type PointerEvent as ReactPointerEvent,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { visibleItems } from "@/app/nav";
@@ -19,7 +39,7 @@ import {
   resetPluginSettings,
   updatePluginSettings,
 } from "@/lib/plugins/host";
-import { POS_MENU_ICONS_PLUGIN_ID } from "@/lib/plugins/posMenuIconsPlugin";
+import { POS_MENU_ICONS_PLUGIN_ID, type PosMenuViewMode } from "@/lib/plugins/posMenuIconsPlugin";
 import type { RegisteredPlugin } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
 import { useCart } from "./cart-store";
@@ -32,6 +52,9 @@ export interface PosCardOverride {
   shape?: PosCardShape;
   scalePercent?: number;
   minHeightPx?: number;
+  fillCard?: boolean;
+  posX?: number;
+  posY?: number;
 }
 
 export interface PosMenuIconsPluginSettings {
@@ -39,6 +62,7 @@ export interface PosMenuIconsPluginSettings {
   cardOverrides: Record<string, PosCardOverride>;
   defaultShape: PosCardShape;
   defaultScalePercent: number;
+  viewMode: PosMenuViewMode;
   pinned: boolean;
 }
 
@@ -147,12 +171,15 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
           : undefined,
       scalePercent:
         typeof obj.scalePercent === "number" && Number.isFinite(obj.scalePercent)
-          ? Math.max(60, Math.min(180, Math.round(obj.scalePercent)))
+          ? Math.max(60, Math.min(220, Math.round(obj.scalePercent)))
           : undefined,
       minHeightPx:
         typeof obj.minHeightPx === "number" && Number.isFinite(obj.minHeightPx)
-          ? Math.max(96, Math.min(280, Math.round(obj.minHeightPx)))
+          ? Math.max(96, Math.min(360, Math.round(obj.minHeightPx)))
           : undefined,
+      fillCard: typeof obj.fillCard === "boolean" ? obj.fillCard : false,
+      posX: typeof obj.posX === "number" && Number.isFinite(obj.posX) ? Math.round(obj.posX) : 0,
+      posY: typeof obj.posY === "number" && Number.isFinite(obj.posY) ? Math.round(obj.posY) : 0,
     };
   }
 
@@ -162,8 +189,12 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
       : "auto";
   const defaultScalePercent =
     typeof s.defaultScalePercent === "number" && Number.isFinite(s.defaultScalePercent)
-      ? Math.max(60, Math.min(180, Math.round(s.defaultScalePercent)))
+      ? Math.max(60, Math.min(220, Math.round(s.defaultScalePercent)))
       : 100;
+  const viewMode: PosMenuViewMode =
+    s.viewMode === "grid_lg" || s.viewMode === "grid_xl" || s.viewMode === "list"
+      ? s.viewMode
+      : "grid_md";
   const pinned = Boolean(s.pinned);
 
   return {
@@ -171,6 +202,7 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
     cardOverrides,
     defaultShape,
     defaultScalePercent,
+    viewMode,
     pinned,
   };
 }
@@ -193,9 +225,20 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   const [menuPlugin, setMenuPlugin] = useState<RegisteredPlugin | undefined>(() =>
     getAllRegisteredPlugins().find((p) => p.definition.id === POS_MENU_ICONS_PLUGIN_ID),
   );
-  const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [editingCardKey, setEditingCardKey] = useState<string | null>(null);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [plusSlotsCount, setPlusSlotsCount] = useState(1);
+  const [pickerSlotIndex, setPickerSlotIndex] = useState<number | null>(null);
   const iconFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const dragCardRef = useRef<{
+    cardKey: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const [liveOffsets, setLiveOffsets] = useState<Record<string, { x: number; y: number }>>({});
 
   const refreshMenuPlugin = useCallback(() => {
     const found = getAllRegisteredPlugins().find((p) => p.definition.id === POS_MENU_ICONS_PLUGIN_ID);
@@ -212,12 +255,20 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (pickerSlotIndex !== null) {
+          setPickerSlotIndex(null);
+          return;
+        }
+        if (viewMenuOpen) {
+          setViewMenuOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, pickerSlotIndex, viewMenuOpen]);
 
   const go = (path: string) => {
     onClose();
@@ -227,9 +278,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   const item = "justify-start";
   const on = (module: (typeof ctx.modules)[number]) => ctx.modules.includes(module);
   const activeModules = packStateModules && packStateModules.length > 0 ? packStateModules : ctx.modules;
-  const railShortcuts = visibleItems(ctx.session, activeModules, cloudStatus?.linked === true).filter(
-    (entry) => entry.path !== "/pos",
-  );
+  const railShortcuts = visibleItems(ctx.session, activeModules, cloudStatus?.linked === true);
   const unseenOrders = cloudStatus?.unseenOrders ?? 0;
   const pluginsLabel = "الإضافات";
 
@@ -237,20 +286,25 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   const pluginCfg = useMemo(() => parseMenuPluginSettings(menuPlugin), [menuPlugin]);
 
   const orderedShortcuts = useMemo(() => {
+    const baseList = railShortcuts.filter((entry) => entry.path !== "/pos");
+    const allByPath = new Map(railShortcuts.map((entry) => [entry.path, entry]));
     if (!isPluginActive || pluginCfg.orderKeys.length === 0) {
-      return railShortcuts;
+      return baseList;
     }
-    const map = new Map(railShortcuts.map((entry) => [entry.path, entry]));
     const ordered: typeof railShortcuts = [];
+    const seen = new Set<string>();
     for (const key of pluginCfg.orderKeys) {
-      const hit = map.get(key);
-      if (hit) {
+      const hit = allByPath.get(key);
+      if (hit && !seen.has(hit.path)) {
         ordered.push(hit);
-        map.delete(key);
+        seen.add(hit.path);
       }
     }
-    for (const rest of map.values()) {
-      ordered.push(rest);
+    for (const rest of baseList) {
+      if (!seen.has(rest.path)) {
+        ordered.push(rest);
+        seen.add(rest.path);
+      }
     }
     return ordered;
   }, [isPluginActive, pluginCfg.orderKeys, railShortcuts]);
@@ -262,44 +316,10 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       cardOverrides: next.cardOverrides,
       defaultShape: next.defaultShape,
       defaultScalePercent: next.defaultScalePercent,
+      viewMode: next.viewMode,
       pinned: next.pinned,
     });
     refreshMenuPlugin();
-  };
-
-  const reorderKeys = (sourceKey: string, targetKey: string) => {
-    if (!sourceKey || !targetKey || sourceKey === targetKey) return;
-    const baseKeys =
-      pluginCfg.orderKeys.length > 0 ? [...pluginCfg.orderKeys] : railShortcuts.map((e) => e.path);
-    const fromIdx = baseKeys.indexOf(sourceKey);
-    const toIdx = baseKeys.indexOf(targetKey);
-    if (fromIdx === -1 || toIdx === -1) return;
-    baseKeys.splice(fromIdx, 1);
-    baseKeys.splice(toIdx, 0, sourceKey);
-    persistSettings({
-      ...pluginCfg,
-      orderKeys: baseKeys,
-      pinned: false,
-    });
-  };
-
-  const moveCardByStep = (cardKey: string, delta: -1 | 1) => {
-    const baseKeys =
-      pluginCfg.orderKeys.length > 0
-        ? [...pluginCfg.orderKeys]
-        : orderedShortcuts.map((e) => e.path);
-    const idx = baseKeys.indexOf(cardKey);
-    if (idx === -1) return;
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= baseKeys.length) return;
-    const temp = baseKeys[idx]!;
-    baseKeys[idx] = baseKeys[nextIdx]!;
-    baseKeys[nextIdx] = temp;
-    persistSettings({
-      ...pluginCfg,
-      orderKeys: baseKeys,
-      pinned: false,
-    });
   };
 
   const handleTriggerIconPick = (cardKey: string) => {
@@ -353,17 +373,64 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
 
   const handleCardScaleChange = (cardKey: string, scalePercent: number) => {
     const prevOverride = pluginCfg.cardOverrides[cardKey] ?? {};
+    const clamped = Math.max(60, Math.min(220, scalePercent));
     persistSettings({
       ...pluginCfg,
       cardOverrides: {
         ...pluginCfg.cardOverrides,
         [cardKey]: {
           ...prevOverride,
-          scalePercent: Math.max(60, Math.min(180, scalePercent)),
+          scalePercent: clamped,
+          minHeightPx: Math.max(128, Math.round((136 * clamped) / 100)),
         },
       },
       pinned: false,
     });
+  };
+
+  const handleToggleFillCard = (cardKey: string) => {
+    const prevOverride = pluginCfg.cardOverrides[cardKey] ?? {};
+    persistSettings({
+      ...pluginCfg,
+      cardOverrides: {
+        ...pluginCfg.cardOverrides,
+        [cardKey]: {
+          ...prevOverride,
+          fillCard: !prevOverride.fillCard,
+        },
+      },
+      pinned: false,
+    });
+  };
+
+  const handleViewModeChange = (mode: PosMenuViewMode) => {
+    const nextScale =
+      mode === "grid_xl" ? 130 : mode === "grid_lg" ? 115 : 100;
+    persistSettings({
+      ...pluginCfg,
+      viewMode: mode,
+      defaultScalePercent: nextScale,
+      pinned: false,
+    });
+    setViewMenuOpen(false);
+  };
+
+  const handleSelectSectionForPlus = (routePath: string, slotIdx: number) => {
+    const currentOrder =
+      pluginCfg.orderKeys.length > 0
+        ? [...pluginCfg.orderKeys]
+        : orderedShortcuts.map((e) => e.path);
+    if (!currentOrder.includes(routePath)) {
+      currentOrder.push(routePath);
+    }
+    persistSettings({
+      ...pluginCfg,
+      orderKeys: currentOrder,
+      pinned: false,
+    });
+    setPickerSlotIndex(null);
+    // Once a plus card is assigned, spawn another distinct plus slot after it
+    setPlusSlotsCount((prev) => Math.max(prev, slotIdx + 2));
   };
 
   const handlePinCurrentLayout = () => {
@@ -379,9 +446,71 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   const handleResetToDefault = () => {
     if (!menuPlugin) return;
     resetPluginSettings(menuPlugin.definition.id);
+    setLiveOffsets({});
     setEditingCardKey(null);
+    setPlusSlotsCount(1);
     refreshMenuPlugin();
   };
+
+  const onCardPointerDown = (e: ReactPointerEvent<HTMLDivElement>, cardKey: string) => {
+    if (!isPluginActive) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, select, input")) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const saved = pluginCfg.cardOverrides[cardKey];
+    const current = liveOffsets[cardKey] ?? { x: saved?.posX ?? 0, y: saved?.posY ?? 0 };
+    dragCardRef.current = {
+      cardKey,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: current.x,
+      origY: current.y,
+    };
+  };
+
+  const onCardPointerMove = (e: ReactPointerEvent<HTMLDivElement>, cardKey: string) => {
+    const st = dragCardRef.current;
+    if (!st || st.cardKey !== cardKey) return;
+    const dx = Math.round(e.clientX - st.startX);
+    const dy = Math.round(e.clientY - st.startY);
+    setLiveOffsets((prev) => ({
+      ...prev,
+      [cardKey]: { x: st.origX + dx, y: st.origY + dy },
+    }));
+  };
+
+  const onCardPointerUp = (e: ReactPointerEvent<HTMLDivElement>, cardKey: string) => {
+    const st = dragCardRef.current;
+    if (!st || st.cardKey !== cardKey) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const finalPos = liveOffsets[cardKey] ?? { x: st.origX, y: st.origY };
+    dragCardRef.current = null;
+    const prevOverride = pluginCfg.cardOverrides[cardKey] ?? {};
+    persistSettings({
+      ...pluginCfg,
+      cardOverrides: {
+        ...pluginCfg.cardOverrides,
+        [cardKey]: {
+          ...prevOverride,
+          posX: finalPos.x,
+          posY: finalPos.y,
+        },
+      },
+      pinned: false,
+    });
+  };
+
+  const containerLayoutClass =
+    isPluginActive && pluginCfg.viewMode === "list"
+      ? "flex flex-col gap-3"
+      : isPluginActive && pluginCfg.viewMode === "grid_xl"
+        ? "grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-3"
+        : isPluginActive && pluginCfg.viewMode === "grid_lg"
+          ? "grid grid-cols-2 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
+          : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5";
 
   return (
     <div
@@ -406,9 +535,59 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       >
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
           <h2 className="text-lg font-bold text-ink">{t("nav:mainMenu")}</h2>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex flex-wrap items-center gap-2">
             {isPluginActive ? (
               <>
+                <div className="relative">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setViewMenuOpen((prev) => !prev)}
+                  >
+                    <LayoutGrid aria-hidden className="size-4" />
+                    <span>عرض</span>
+                    <ChevronDown aria-hidden className="size-4" />
+                  </Button>
+                  {viewMenuOpen ? (
+                    <div className="absolute end-0 top-full z-30 mt-1.5 w-52 rounded-control border border-line bg-surface p-1.5 shadow-xl">
+                      <button
+                        type="button"
+                        onClick={() => handleViewModeChange("grid_xl")}
+                        className="flex w-full items-center justify-between rounded px-2.5 py-2 text-start text-xs font-bold hover:bg-surface-2"
+                      >
+                        <span>كبير جداً (Extra Large)</span>
+                        {pluginCfg.viewMode === "grid_xl" ? <Check className="size-3.5 text-brand" /> : null}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleViewModeChange("grid_lg")}
+                        className="flex w-full items-center justify-between rounded px-2.5 py-2 text-start text-xs font-bold hover:bg-surface-2"
+                      >
+                        <span>كبير (Large)</span>
+                        {pluginCfg.viewMode === "grid_lg" ? <Check className="size-3.5 text-brand" /> : null}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleViewModeChange("grid_md")}
+                        className="flex w-full items-center justify-between rounded px-2.5 py-2 text-start text-xs font-bold hover:bg-surface-2"
+                      >
+                        <span>متوسط (Medium)</span>
+                        {pluginCfg.viewMode === "grid_md" ? <Check className="size-3.5 text-brand" /> : null}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleViewModeChange("list")}
+                        className="flex w-full items-center justify-between rounded px-2.5 py-2 text-start text-xs font-bold hover:bg-surface-2"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <List className="size-3.5" />
+                          قائمة (List)
+                        </span>
+                        {pluginCfg.viewMode === "list" ? <Check className="size-3.5 text-brand" /> : null}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
                 <Button type="button" variant="primary" onClick={handlePinCurrentLayout}>
                   <Check aria-hidden className="size-4" />
                   تثبيت الوضع الحالي
@@ -425,7 +604,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+        <div className={containerLayoutClass}>
           {orderedShortcuts.map((entry, idx) => {
             const label = t(entry.labelKey);
             const palette = CARD_PALETTES[idx % CARD_PALETTES.length] ?? FALLBACK_PALETTE;
@@ -437,7 +616,15 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
             const effectiveScale = isPluginActive
               ? (override?.scalePercent ?? pluginCfg.defaultScalePercent)
               : 100;
+            const fillCard = Boolean(isPluginActive && override?.fillCard);
             const customIconUrl = isPluginActive ? override?.customIconDataUrl : null;
+            const posOffset = isPluginActive
+              ? (liveOffsets[entry.path] ?? { x: override?.posX ?? 0, y: override?.posY ?? 0 })
+              : { x: 0, y: 0 };
+            const cardMinH =
+              isPluginActive && override?.minHeightPx
+                ? override.minHeightPx
+                : Math.max(128, Math.round((132 * effectiveScale) / 100));
 
             const iconShapeClass =
               effectiveShape === "circle"
@@ -456,56 +643,74 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
             return (
               <div
                 key={entry.path}
-                draggable={isPluginActive}
-                onDragStart={() => {
-                  if (isPluginActive) setDraggedKey(entry.path);
+                onPointerDown={(e) => onCardPointerDown(e, entry.path)}
+                onPointerMove={(e) => onCardPointerMove(e, entry.path)}
+                onPointerUp={(e) => onCardPointerUp(e, entry.path)}
+                onPointerCancel={(e) => onCardPointerUp(e, entry.path)}
+                style={{
+                  transform:
+                    posOffset.x !== 0 || posOffset.y !== 0
+                      ? `translate3d(${posOffset.x}px, ${posOffset.y}px, 0)`
+                      : undefined,
+                  touchAction: isPluginActive ? "none" : undefined,
                 }}
-                onDragOver={(e) => {
-                  if (isPluginActive) e.preventDefault();
-                }}
-                onDrop={() => {
-                  if (isPluginActive && draggedKey) {
-                    reorderKeys(draggedKey, entry.path);
-                    setDraggedKey(null);
-                  }
-                }}
-                className="flex flex-col gap-1.5"
+                className={`flex flex-col gap-1.5 ${isPluginActive ? "cursor-grab select-none active:cursor-grabbing" : ""}`}
               >
                 <button
                   type="button"
                   onClick={() => go(entry.path)}
                   title={label}
                   style={{
-                    backgroundImage: palette.cardStyle,
+                    backgroundImage: fillCard ? undefined : palette.cardStyle,
                     borderColor: `${palette.iconColor}55`,
-                    transform: effectiveScale !== 100 ? `scale(${effectiveScale / 100})` : undefined,
+                    minHeight: `${cardMinH}px`,
                   }}
-                  className={`group relative flex min-h-32 flex-col items-center justify-center gap-3 border bg-surface p-4 text-center shadow-sm transition-transform hover:scale-[1.03] ${cardShapeClass}`}
+                  className={`group relative flex w-full ${
+                    isPluginActive && pluginCfg.viewMode === "list"
+                      ? "flex-row items-center justify-start gap-4 px-5 py-3 text-start"
+                      : "flex-col items-center justify-center gap-3 text-center"
+                  } ${fillCard ? "overflow-hidden p-0" : "p-4"} border bg-surface shadow-sm transition-colors hover:bg-surface-2/80 ${cardShapeClass}`}
                 >
-                  <span
-                    style={{
-                      backgroundColor: palette.iconBg,
-                      color: palette.iconColor,
-                    }}
-                    className={`flex size-14 items-center justify-center overflow-hidden transition-transform group-hover:scale-110 ${iconShapeClass}`}
-                  >
-                    {customIconUrl ? (
+                  {fillCard && customIconUrl ? (
+                    <>
                       <img
                         src={customIconUrl}
                         alt={label}
                         className="h-full w-full object-cover"
+                        style={{ minHeight: `${cardMinH}px` }}
                       />
-                    ) : (
-                      <Suspense fallback={<span aria-hidden className="size-8" />}>
-                        <entry.icon
-                          aria-hidden
-                          style={{ color: palette.iconColor }}
-                          className="size-8"
-                        />
-                      </Suspense>
-                    )}
-                  </span>
-                  <span className="text-sm font-bold leading-snug text-ink">{label}</span>
+                      <span className="absolute inset-x-0 bottom-0 bg-black/65 px-2 py-1 text-center text-xs font-bold text-white">
+                        {label}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        style={{
+                          backgroundColor: palette.iconBg,
+                          color: palette.iconColor,
+                        }}
+                        className={`flex size-14 shrink-0 items-center justify-center overflow-hidden transition-transform group-hover:scale-105 ${iconShapeClass}`}
+                      >
+                        {customIconUrl ? (
+                          <img
+                            src={customIconUrl}
+                            alt={label}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Suspense fallback={<span aria-hidden className="size-8" />}>
+                            <entry.icon
+                              aria-hidden
+                              style={{ color: palette.iconColor }}
+                              className="size-8"
+                            />
+                          </Suspense>
+                        )}
+                      </span>
+                      <span className="text-sm font-bold leading-snug text-ink">{label}</span>
+                    </>
+                  )}
                   {badge ? (
                     <span className="absolute end-2.5 top-2.5 min-w-6 rounded-full bg-danger px-2 py-0.5 text-xs font-bold text-surface tabular-nums">
                       <bdi dir="ltr">{unseenOrders}</bdi>
@@ -526,19 +731,34 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
                       </button>
                       <button
                         type="button"
-                        onClick={() => moveCardByStep(entry.path, -1)}
-                        aria-label="تحريك للخلف"
-                        className="rounded border border-line p-1 text-ink hover:bg-surface-2"
+                        onClick={() => handleToggleFillCard(entry.path)}
+                        title="ملء الكارت بالكامل"
+                        aria-label="ملء الكارت بالكامل"
+                        className={`rounded border px-1.5 py-1 text-[11px] font-bold ${
+                          fillCard
+                            ? "border-brand bg-brand/15 text-brand"
+                            : "border-line text-ink hover:bg-surface-2"
+                        }`}
                       >
-                        <ArrowUp aria-hidden className="size-3" />
+                        ملء
                       </button>
                       <button
                         type="button"
-                        onClick={() => moveCardByStep(entry.path, 1)}
-                        aria-label="تحريك للأمام"
+                        onClick={() => handleCardScaleChange(entry.path, effectiveScale + 15)}
+                        title="تكبير الكارت"
+                        aria-label="تكبير الكارت"
                         className="rounded border border-line p-1 text-ink hover:bg-surface-2"
                       >
-                        <ArrowDown aria-hidden className="size-3" />
+                        <Maximize2 aria-hidden className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCardScaleChange(entry.path, effectiveScale - 15)}
+                        title="تصغير الكارت"
+                        aria-label="تصغير الكارت"
+                        className="rounded border border-line p-1 text-ink hover:bg-surface-2"
+                      >
+                        <Minimize2 aria-hidden className="size-3" />
                       </button>
                     </div>
 
@@ -557,7 +777,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
                       <input
                         type="number"
                         min={60}
-                        max={180}
+                        max={220}
                         value={effectiveScale}
                         onChange={(e) =>
                           handleCardScaleChange(entry.path, Number(e.target.value) || 100)
@@ -570,6 +790,32 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
               </div>
             );
           })}
+
+          {isPluginActive
+            ? Array.from({ length: plusSlotsCount }).map((_, slotIdx) => {
+                const isOddSlot = slotIdx % 2 === 1;
+                return (
+                  <button
+                    key={`pos-plus-slot-${slotIdx}`}
+                    type="button"
+                    onClick={() => setPickerSlotIndex(slotIdx)}
+                    aria-label="إضافة قسم جديد"
+                    className={`group flex min-h-32 flex-col items-center justify-center gap-2 rounded-control border-2 border-dashed p-4 text-center transition ${
+                      isOddSlot
+                        ? "border-emerald-500/70 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/15"
+                        : "border-brand/70 bg-brand/5 text-brand hover:bg-brand/15"
+                    }`}
+                  >
+                    <span className="flex size-12 items-center justify-center rounded-full bg-current/15">
+                      <Plus aria-hidden className="size-7" />
+                    </span>
+                    <span className="text-xs font-bold">
+                      {isOddSlot ? `إضافة قسم إضافي #${slotIdx + 1}` : "إضافة قسم جديد"}
+                    </span>
+                  </button>
+                );
+              })
+            : null}
 
           <button
             type="button"
@@ -597,6 +843,44 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
             <span className="text-sm font-bold leading-snug text-ink">{pluginsLabel}</span>
           </button>
         </div>
+
+        {pickerSlotIndex !== null ? (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="اختيار قسم البرنامج"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+            onClick={() => setPickerSlotIndex(null)}
+          >
+            <div
+              dir={lang === "ar" ? "rtl" : "ltr"}
+              className="w-full max-w-lg rounded-card border border-line bg-surface p-5 text-ink shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-line pb-3">
+                <h3 className="text-base font-bold">اختر قسماً لإضافته وربطه بمساره</h3>
+                <Button type="button" variant="ghost" onClick={() => setPickerSlotIndex(null)}>
+                  ✕
+                </Button>
+              </div>
+              <div className="mt-3 grid max-h-80 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
+                {railShortcuts.map((sec) => (
+                  <button
+                    key={sec.path}
+                    type="button"
+                    onClick={() => handleSelectSectionForPlus(sec.path, pickerSlotIndex)}
+                    className="flex items-center justify-between rounded-control border border-line bg-surface-2/60 px-3 py-2.5 text-start text-sm font-bold hover:border-brand hover:bg-brand/10"
+                  >
+                    <span>{t(sec.labelKey)}</span>
+                    <span className="text-xs text-ink-2" dir="ltr">
+                      {sec.path}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <div
