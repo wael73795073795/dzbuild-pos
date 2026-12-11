@@ -1389,7 +1389,7 @@ export async function exportAttendanceToExcelCsv(params: {
   }
 
   const zipBytes = buildStoredZip(zipEntries);
-  const blob = new Blob([zipBytes], {
+  const blob = new Blob([zipBytes as unknown as BlobPart], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   const url = URL.createObjectURL(blob);
