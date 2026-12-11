@@ -255,7 +255,7 @@ function syncViewWithSheetAdvances(
     ? [...view.report.table.totals]
     : columns.map((_, idx) => (idx === 0 ? null : 0));
 
-  const totals = columns.map((col, idx) => {
+  const totals: (string | number | boolean | null)[] = columns.map((col, idx) => {
     const keyLower = col.key.toLowerCase();
     const numericSum = combinedRows.reduce(
       (acc, r) => acc + (typeof r[idx] === "number" && Number.isFinite(r[idx]) ? Number(r[idx]) : 0),
@@ -276,7 +276,15 @@ function syncViewWithSheetAdvances(
     ) {
       return roundToTwoDecimals(numericSum);
     }
-    return baseTotals[idx] ?? null;
+    const fallback = baseTotals[idx];
+    if (
+      typeof fallback === "string" ||
+      typeof fallback === "number" ||
+      typeof fallback === "boolean"
+    ) {
+      return fallback;
+    }
+    return null;
   });
 
   return {
