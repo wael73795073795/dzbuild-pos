@@ -1,0 +1,159 @@
+import { useEffect, useState } from "react";
+import { RotateCcw, Save } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { PluginDefinition, PluginSettingsProps } from "./types";
+
+export const POS_MENU_ICONS_PLUGIN_ID = "internal.pos.menu.icons";
+
+export type PosMenuViewMode = "grid_md" | "grid_lg" | "grid_xl" | "list";
+
+function PosMenuIconsSettingsComponent({
+  plugin,
+  host,
+  onClose,
+  onSaved,
+}: PluginSettingsProps) {
+  const s = plugin.state.settings ?? {};
+  const [defaultShape, setDefaultShape] = useState<"auto" | "square" | "circle">(
+    s.defaultShape === "square" || s.defaultShape === "circle" ? s.defaultShape : "auto",
+  );
+  const [defaultScalePercent, setDefaultScalePercent] = useState<number>(
+    typeof s.defaultScalePercent === "number" && Number.isFinite(s.defaultScalePercent)
+      ? s.defaultScalePercent
+      : 100,
+  );
+  const [viewMode, setViewMode] = useState<PosMenuViewMode>(
+    s.viewMode === "grid_lg" || s.viewMode === "grid_xl" || s.viewMode === "list"
+      ? s.viewMode
+      : "grid_md",
+  );
+
+  useEffect(() => {
+    const curr = plugin.state.settings ?? {};
+    setDefaultShape(
+      curr.defaultShape === "square" || curr.defaultShape === "circle"
+        ? curr.defaultShape
+        : "auto",
+    );
+    setDefaultScalePercent(
+      typeof curr.defaultScalePercent === "number" && Number.isFinite(curr.defaultScalePercent)
+        ? curr.defaultScalePercent
+        : 100,
+    );
+    setViewMode(
+      curr.viewMode === "grid_lg" || curr.viewMode === "grid_xl" || curr.viewMode === "list"
+        ? curr.viewMode
+        : "grid_md",
+    );
+  }, [plugin.state.settings]);
+
+  const handleSave = () => {
+    host.updatePluginSettings(plugin.definition.id, {
+      defaultShape,
+      defaultScalePercent: Math.max(60, Math.min(220, Math.round(defaultScalePercent || 100))),
+      viewMode,
+      pinned: true,
+    });
+    onSaved();
+    host.notify("تم حفظ إعدادات تخصيص أيقونات وكروت البوص منيو.", "success");
+  };
+
+  const handleReset = () => {
+    host.resetPluginSettings(plugin.definition.id);
+    setDefaultShape("auto");
+    setDefaultScalePercent(100);
+    setViewMode("grid_md");
+    onSaved();
+    host.notify("تمت إعادة كروت وأيقونات البوص منيو للوضع الافتراضي.", "success");
+  };
+
+  return (
+    <div className="mt-2 flex flex-col gap-4 rounded-control border border-line bg-surface-2 p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+        <div>
+          <h4 className="font-bold text-ink">إعدادات إضافة أيقونات وترتيب البوص منيو</h4>
+          <p className="text-xs text-ink-2">
+            تحكم في شكل وأحجام الكروت والأيقونات، السحب والإفلات الحر، التكبير والتصغير، قائمة العرض العلوية، وإضافة كروت جديدة بزر (+).
+          </p>
+        </div>
+        <Button type="button" variant="ghost" onClick={onClose}>
+          إغلاق
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <label className="flex flex-col gap-1 text-xs font-bold text-ink">
+          <span>الشكل العام للكروت والأيقونات</span>
+          <select
+            value={defaultShape}
+            onChange={(e) => setDefaultShape(e.target.value as "auto" | "square" | "circle")}
+            className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
+          >
+            <option value="auto">تلقائي</option>
+            <option value="square">مربع</option>
+            <option value="circle">دائري</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs font-bold text-ink">
+          <span>وضع العرض الافتراضي</span>
+          <select
+            value={viewMode}
+            onChange={(e) => setViewMode(e.target.value as PosMenuViewMode)}
+            className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
+          >
+            <option value="grid_md">متوسط (شبكة)</option>
+            <option value="grid_lg">كبير (Large)</option>
+            <option value="grid_xl">كبير جداً (Extra Large)</option>
+            <option value="list">قائمة (List)</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs font-bold text-ink">
+          <span>الحجم العام للكروت (%)</span>
+          <input
+            type="number"
+            min={60}
+            max={220}
+            value={defaultScalePercent}
+            onChange={(e) => setDefaultScalePercent(Number(e.target.value) || 100)}
+            className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
+          />
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+        <Button type="button" variant="outline" onClick={handleReset}>
+          <RotateCcw aria-hidden className="size-4" />
+          افتراضي (إرجاع الكروت والأيقونات)
+        </Button>
+        <Button type="button" variant="primary" onClick={handleSave}>
+          <Save aria-hidden className="size-4" />
+          حفظ الإعدادات
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export const posMenuIconsPlugin: PluginDefinition = {
+  id: POS_MENU_ICONS_PLUGIN_ID,
+  name: "تخصيص أيقونات وترتيب البوص منيو",
+  version: "1.1.0",
+  author: "Internal POS Plugin",
+  description:
+    "إضافة داخلية لتغيير أيقونات كروت البوص منيو وتمديدها لملء الكارت، السحب والإفلات الحر، التكبير والتصغير، قائمة العرض العلوية، وإضافة أقسام متسلسلة بزر (+).",
+  defaultEnabled: false,
+  slots: ["pos.menu.cards"],
+  defaultSettings: {
+    orderKeys: [],
+    cardOverrides: {},
+    defaultShape: "auto",
+    defaultScalePercent: 100,
+    viewMode: "grid_md",
+    pinned: false,
+  },
+  SettingsComponent: PosMenuIconsSettingsComponent,
+};
+
+export default posMenuIconsPlugin;
