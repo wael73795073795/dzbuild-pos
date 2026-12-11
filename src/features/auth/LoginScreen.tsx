@@ -43,9 +43,11 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="relative flex min-h-dvh flex-col bg-bg text-ink">
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-bg text-ink">
       <DemoRibbon />
       <LicenseBanner withLink={false} />
+      {/* Fullscreen logo layer sits behind login content (z-0) when active */}
+      <PluginSlot slot="login.logo" />
       <header className="relative z-10 flex items-center gap-3 px-6 py-4">
         <img src={markUrl} alt="" className="size-10" />
         <p className="text-xl font-bold">{shopName || t("common:appName")}</p>
@@ -84,9 +86,6 @@ export function LoginScreen() {
             <div className="w-full">
               <PluginSlot slot="login.banner" />
             </div>
-            <div className="flex w-full flex-col items-center">
-              <PluginSlot slot="login.logo" />
-            </div>
             <h1 className="text-3xl font-bold">{t("auth:login.title")}</h1>
             <p className="text-ink-2">{t("auth:login.subtitle")}</p>
             {tiles.data && tiles.data.length === 0 ? <p role="alert">{t("auth:login.noUsers")}</p> : null}
@@ -96,7 +95,7 @@ export function LoginScreen() {
                   <button
                     type="button"
                     onClick={() => setSelected(tile)}
-                    className="flex w-full flex-col items-center gap-2 rounded-card border border-line bg-surface p-4 hover:bg-surface-2"
+                    className="flex w-full flex-col items-center gap-2 rounded-card border border-line bg-surface/95 p-4 hover:bg-surface-2"
                   >
                     <Avatar name={tile.displayName} userId={tile.id} size="lg" />
                     <span className="text-lg font-semibold">{tile.displayName}</span>
