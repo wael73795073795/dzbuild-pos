@@ -101,22 +101,42 @@ function syncViewWithSheetAdvances(
   view: View,
   selectedDate: string | undefined,
   employeeNames: Map<string, string>,
+  employeeSalaries?: Map<string, number | null | undefined>,
 ): View {
   const sheetSummary = readSheetAdvancesSummary(selectedDate);
   const dayAdvByUser = new Map<string, number>();
   const monthAdvByUser = new Map<string, number>();
+  const monthDedByUser = new Map<string, number>();
+  const monthNetByUser = new Map<string, number>();
 
   for (const r of sheetSummary.rows) {
     dayAdvByUser.set(r.userId, r.dayAdvance);
   }
   const allRecs = readAllAttendanceRecords();
+  const userIdsInMonth = new Set<string>();
   for (const rec of allRecs) {
     if (rec.date.startsWith(sheetSummary.activeMonth)) {
+      userIdsInMonth.add(rec.userId);
       monthAdvByUser.set(
         rec.userId,
         roundToTwoDecimals((monthAdvByUser.get(rec.userId) ?? 0) + (Number(rec.advanceAmount) || 0)),
       );
+      monthDedByUser.set(
+        rec.userId,
+        roundToTwoDecimals((monthDedByUser.get(rec.userId) ?? 0) + (Number(rec.deductionAmount) || 0)),
+      );
     }
+  }
+
+  for (const uid of userIdsInMonth) {
+    const mSheet = buildMonthlyAttendanceSheet({
+      userId: uid,
+      monthKey: sheetSummary.activeMonth,
+      monthlySalary: employeeSalaries?.get(uid) ?? null,
+      expectedDailyHours: 8,
+      records: allRecs,
+    });
+    monthNetByUser.set(uid, roundToTwoDecimals(mSheet.finalBalance));
   }
 
   const columns = view.report.table.columns;
@@ -134,22 +154,43 @@ function syncViewWithSheetAdvances(
 
     columns.forEach((col, idx) => {
       const keyLower = col.key.toLowerCase();
+      if (!matchedUserId) return;
       if (
         keyLower.includes("advance") ||
         keyLower.includes("loan") ||
         keyLower.includes("salaf")
       ) {
-        if (matchedUserId) {
-          const val = keyLower.includes("month") || keyLower.includes("total")
+        const val =
+          keyLower.includes("month") || keyLower.includes("total") || keyLower.includes("remaining") || keyLower.includes("owed")
             ? (monthAdvByUser.get(matchedUserId) ?? 0)
             : (dayAdvByUser.get(matchedUserId) ?? 0);
-          nextRow[idx] = val;
-        }
+        nextRow[idx] = val;
+      } else if (keyLower.includes("deduct")) {
+        nextRow[idx] = monthDedByUser.get(matchedUserId) ?? 0;
+      } else if (keyLower.includes("balance") || keyLower.includes("net") || keyLower.includes("total_owed")) {
+        nextRow[idx] = monthNetByUser.get(matchedUserId) ?? 0;
       }
     });
 
     return nextRow;
   });
+
+  const totals = Array.isArray(view.report.table.totals)
+    ? view.report.table.totals.map((totVal, idx) => {
+        const col = columns[idx];
+        if (!col || typeof totVal !== "number") return totVal;
+        const keyLower = col.key.toLowerCase();
+        if (keyLower.includes("advance") || keyLower.includes("loan") || keyLower.includes("salaf")) {
+          const sumVal = rows.reduce((acc, r) => acc + (typeof r[idx] === "number" ? Number(r[idx]) : 0), 0);
+          return roundToTwoDecimals(sumVal);
+        }
+        if (keyLower.includes("deduct")) {
+          const sumVal = rows.reduce((acc, r) => acc + (typeof r[idx] === "number" ? Number(r[idx]) : 0), 0);
+          return roundToTwoDecimals(sumVal);
+        }
+        return totVal;
+      })
+    : view.report.table.totals;
 
   return {
     ...view,
@@ -158,6 +199,7 @@ function syncViewWithSheetAdvances(
       table: {
         ...view.report.table,
         rows,
+        totals,
       },
     },
   };
@@ -250,6 +292,14 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     return map;
   }, [staff.data]);
 
+  const employeeSalaryMap = useMemo(() => {
+    const map = new Map<string, number | null | undefined>();
+    for (const emp of staff.data ?? []) {
+      map.set(emp.userId, emp.monthlySalary);
+    }
+    return map;
+  }, [staff.data]);
+
   const sheetAdvanceInfo = useMemo(() => {
     void sheetTick;
     const base = readSheetAdvancesSummary(selectedDateFilter);
@@ -281,8 +331,13 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     void sheetTick;
     if (!request || !report.data) return undefined;
     if (!isAdvanceReportKind(info.kind)) return report.data;
-    return syncViewWithSheetAdvances(report.data, selectedDateFilter, employeeNameMap);
-  }, [employeeNameMap, info.kind, report.data, request, selectedDateFilter, sheetTick]);
+    return syncViewWithSheetAdvances(
+      report.data,
+      selectedDateFilter,
+      employeeNameMap,
+      employeeSalaryMap,
+    );
+  }, [employeeNameMap, employeeSalaryMap, info.kind, report.data, request, selectedDateFilter, sheetTick]);
 
   let body = null;
   if (missing) {
