@@ -34,6 +34,7 @@ import {
   time24hToDecimalAndMeridiem,
   todayDateString,
   upsertAttendanceRecord,
+  splitMinutesToHoursAndMinutes,
 } from "@/lib/attendance";
 import { type DateRange, rangeOf, today } from "@/lib/dates";
 import { formatAmountInput, formatDZD, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
