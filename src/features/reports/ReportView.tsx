@@ -562,9 +562,10 @@ function chartOf(view: View, lang: Lang) {
   if (!label || !value) return null;
   const all: BarRow[] = rows.flatMap((row) => {
     const cell = row[valueAt];
-    if (typeof cell !== "number") return [];
+    if (typeof cell !== "number" || !Number.isFinite(cell)) return [];
+    const numericVal: number = cell;
     const name = formatCell(label.kind, row[labelAt] ?? null, lang, label.tag ?? null, view.tagLabels);
-    return [{ label: name, value: cell }];
+    return [{ label: name, value: numericVal }];
   });
   const ranked = chart.kind === "h_bar";
   return {
