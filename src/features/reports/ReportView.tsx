@@ -28,8 +28,31 @@ import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
 
-/** Ranked names drawn at most (the table keeps every row). */
 const CHART_ROWS = 20;
+const STAFF_REPAY_LEDGER_KEY = "dzbuild_staff_repay_ledger_v1";
+
+function readRepaidByUserForMonth(monthKey: string): Map<string, number> {
+  const out = new Map<string, number>();
+  try {
+    const raw = window.localStorage.getItem(STAFF_REPAY_LEDGER_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return out;
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const uid = typeof obj.userId === "string" ? obj.userId : "";
+      const dt = typeof obj.date === "string" ? obj.date : "";
+      const amt = Number(obj.amount) || 0;
+      if (uid && dt.startsWith(monthKey) && amt > 0) {
+        out.set(uid, roundToTwoDecimals((out.get(uid) ?? 0) + amt));
+      }
+    }
+  } catch {
+    // ignore storage parse errors
+  }
+  return out;
+}
 
 interface SheetAdvanceSummaryRow {
   userId: string;
@@ -108,6 +131,7 @@ function syncViewWithSheetAdvances(
   const monthAdvByUser = new Map<string, number>();
   const monthDedByUser = new Map<string, number>();
   const monthNetByUser = new Map<string, number>();
+  const monthRepaidByUser = readRepaidByUserForMonth(sheetSummary.activeMonth);
 
   for (const r of sheetSummary.rows) {
     dayAdvByUser.set(r.userId, r.dayAdvance);
@@ -127,6 +151,9 @@ function syncViewWithSheetAdvances(
       );
     }
   }
+  for (const uid of monthRepaidByUser.keys()) {
+    userIdsInMonth.add(uid);
+  }
 
   for (const uid of userIdsInMonth) {
     const mSheet = buildMonthlyAttendanceSheet({
@@ -140,6 +167,8 @@ function syncViewWithSheetAdvances(
   }
 
   const columns = view.report.table.columns;
+  const matchedUsers = new Set<string>();
+
   const rows = view.report.table.rows.map((row) => {
     const nextRow = [...row];
     const rowStr = row.map((c) => String(c ?? "")).join(" ");
@@ -148,6 +177,7 @@ function syncViewWithSheetAdvances(
     for (const [uid, name] of employeeNames.entries()) {
       if (uid && (rowStr.includes(uid) || (name && rowStr.includes(name)))) {
         matchedUserId = uid;
+        matchedUsers.add(uid);
         break;
       }
     }
@@ -155,42 +185,99 @@ function syncViewWithSheetAdvances(
     columns.forEach((col, idx) => {
       const keyLower = col.key.toLowerCase();
       if (!matchedUserId) return;
-      if (
+      const advVal = roundToTwoDecimals(monthAdvByUser.get(matchedUserId) ?? 0);
+      const repVal = roundToTwoDecimals(monthRepaidByUser.get(matchedUserId) ?? 0);
+      const dedVal = roundToTwoDecimals(monthDedByUser.get(matchedUserId) ?? 0);
+      const remVal = roundToTwoDecimals(Math.max(0, advVal - repVal));
+
+      if (keyLower.includes("repay") || keyLower.includes("paid") || keyLower.includes("returned")) {
+        nextRow[idx] = repVal;
+      } else if (keyLower.includes("deduct")) {
+        nextRow[idx] = dedVal;
+      } else if (keyLower.includes("remain") || keyLower.includes("balance") || keyLower.includes("net") || keyLower.includes("owed")) {
+        nextRow[idx] = keyLower.includes("balance") || keyLower.includes("net")
+          ? roundToTwoDecimals(monthNetByUser.get(matchedUserId) ?? remVal)
+          : remVal;
+      } else if (
         keyLower.includes("advance") ||
         keyLower.includes("loan") ||
         keyLower.includes("salaf")
       ) {
-        const val =
-          keyLower.includes("month") || keyLower.includes("total") || keyLower.includes("remaining") || keyLower.includes("owed")
-            ? (monthAdvByUser.get(matchedUserId) ?? 0)
-            : (dayAdvByUser.get(matchedUserId) ?? 0);
-        nextRow[idx] = val;
-      } else if (keyLower.includes("deduct")) {
-        nextRow[idx] = monthDedByUser.get(matchedUserId) ?? 0;
-      } else if (keyLower.includes("balance") || keyLower.includes("net") || keyLower.includes("total_owed")) {
-        nextRow[idx] = monthNetByUser.get(matchedUserId) ?? 0;
+        nextRow[idx] =
+          keyLower.includes("day") || keyLower.includes("today")
+            ? (dayAdvByUser.get(matchedUserId) ?? 0)
+            : advVal;
       }
     });
 
     return nextRow;
   });
 
-  const totals = Array.isArray(view.report.table.totals)
-    ? view.report.table.totals.map((totVal, idx) => {
-        const col = columns[idx];
-        if (!col || typeof totVal !== "number") return totVal;
-        const keyLower = col.key.toLowerCase();
-        if (keyLower.includes("advance") || keyLower.includes("loan") || keyLower.includes("salaf")) {
-          const sumVal = rows.reduce((acc, r) => acc + (typeof r[idx] === "number" ? Number(r[idx]) : 0), 0);
-          return roundToTwoDecimals(sumVal);
-        }
-        if (keyLower.includes("deduct")) {
-          const sumVal = rows.reduce((acc, r) => acc + (typeof r[idx] === "number" ? Number(r[idx]) : 0), 0);
-          return roundToTwoDecimals(sumVal);
-        }
-        return totVal;
-      })
-    : view.report.table.totals;
+  // إذا كان الجدول فارغاً أو لم يظهر فيه موظفون لهم سلف/خصومات في الشهر، نضيف صفوفهم من جدول الموظفين
+  const extraRows: unknown[][] = [];
+  for (const uid of userIdsInMonth) {
+    if (matchedUsers.has(uid)) continue;
+    const advVal = roundToTwoDecimals(monthAdvByUser.get(uid) ?? 0);
+    const repVal = roundToTwoDecimals(monthRepaidByUser.get(uid) ?? 0);
+    const dedVal = roundToTwoDecimals(monthDedByUser.get(uid) ?? 0);
+    if (advVal === 0 && repVal === 0 && dedVal === 0) continue;
+
+    const empName = employeeNames.get(uid) ?? uid;
+    const remVal = roundToTwoDecimals(Math.max(0, advVal - repVal));
+    const builtRow = columns.map((col, idx) => {
+      const keyLower = col.key.toLowerCase();
+      if (idx === 0 || keyLower.includes("user") || keyLower.includes("staff") || keyLower.includes("employee") || keyLower.includes("name")) {
+        return empName;
+      }
+      if (keyLower.includes("repay") || keyLower.includes("paid") || keyLower.includes("returned")) {
+        return repVal;
+      }
+      if (keyLower.includes("deduct")) {
+        return dedVal;
+      }
+      if (keyLower.includes("remain") || keyLower.includes("owed")) {
+        return remVal;
+      }
+      if (keyLower.includes("balance") || keyLower.includes("net")) {
+        return roundToTwoDecimals(monthNetByUser.get(uid) ?? remVal);
+      }
+      if (keyLower.includes("advance") || keyLower.includes("loan") || keyLower.includes("salaf")) {
+        return advVal;
+      }
+      return 0;
+    });
+    extraRows.push(builtRow);
+  }
+
+  const combinedRows = [...rows, ...extraRows];
+
+  const baseTotals = Array.isArray(view.report.table.totals)
+    ? [...view.report.table.totals]
+    : columns.map((_, idx) => (idx === 0 ? null : 0));
+
+  const totals = columns.map((col, idx) => {
+    const keyLower = col.key.toLowerCase();
+    const numericSum = combinedRows.reduce(
+      (acc, r) => acc + (typeof r[idx] === "number" && Number.isFinite(r[idx]) ? Number(r[idx]) : 0),
+      0,
+    );
+    if (
+      keyLower.includes("advance") ||
+      keyLower.includes("loan") ||
+      keyLower.includes("salaf") ||
+      keyLower.includes("repay") ||
+      keyLower.includes("paid") ||
+      keyLower.includes("returned") ||
+      keyLower.includes("deduct") ||
+      keyLower.includes("remain") ||
+      keyLower.includes("balance") ||
+      keyLower.includes("net") ||
+      keyLower.includes("owed")
+    ) {
+      return roundToTwoDecimals(numericSum);
+    }
+    return baseTotals[idx] ?? null;
+  });
 
   return {
     ...view,
@@ -198,18 +285,13 @@ function syncViewWithSheetAdvances(
       ...view.report,
       table: {
         ...view.report.table,
-        rows,
+        rows: combinedRows,
         totals,
       },
     },
   };
 }
 
-/**
- * `/reports/:kind` (RPT-001…054): the kind's filters, then its chart when the backend draws one,
- * the table with its totals, a notice when the rows were cut at the limit, and the exports of
- * exactly what is shown (PDF waits for M3's print host). A kind the role may not run shows why.
- */
 export function ReportView() {
   const { t } = useTranslation();
   const lang = useLang();
@@ -469,8 +551,6 @@ function ReportBody({ view, request }: { view: View; request: ReportRequest }) {
   );
 }
 
-/** The backend's chart hint read from the table: its label and value columns (formatted like the
- * table cells), ranked names cut to {@link CHART_ROWS}. */
 function chartOf(view: View, lang: Lang) {
   const chart = view.report.chart;
   if (!chart) return null;
