@@ -685,7 +685,7 @@ export function buildMonthlyAttendanceSheet(params: {
   };
 }
 
-function escapeHtml(val: string | number): string {
+export function escapeHtml(val: string | number): string {
   return toWesternDigits(val ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
