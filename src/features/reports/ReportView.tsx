@@ -126,6 +126,7 @@ function syncViewWithSheetAdvances(
   employeeNames: Map<string, string>,
   employeeSalaries?: Map<string, number | null | undefined>,
 ): View {
+  type TableCell = View["report"]["table"]["rows"][number][number];
   const sheetSummary = readSheetAdvancesSummary(selectedDate);
   const dayAdvByUser = new Map<string, number>();
   const monthAdvByUser = new Map<string, number>();
@@ -169,8 +170,8 @@ function syncViewWithSheetAdvances(
   const columns = view.report.table.columns;
   const matchedUsers = new Set<string>();
 
-  const rows = view.report.table.rows.map((row) => {
-    const nextRow = [...row];
+  const rows: TableCell[][] = view.report.table.rows.map((row) => {
+    const nextRow: TableCell[] = [...row];
     const rowStr = row.map((c) => String(c ?? "")).join(" ");
 
     let matchedUserId: string | null = null;
@@ -214,7 +215,7 @@ function syncViewWithSheetAdvances(
   });
 
   // إذا كان الجدول فارغاً أو لم يظهر فيه موظفون لهم سلف/خصومات في الشهر، نضيف صفوفهم من جدول الموظفين
-  const extraRows: unknown[][] = [];
+  const extraRows: TableCell[][] = [];
   for (const uid of userIdsInMonth) {
     if (matchedUsers.has(uid)) continue;
     const advVal = roundToTwoDecimals(monthAdvByUser.get(uid) ?? 0);
@@ -249,13 +250,13 @@ function syncViewWithSheetAdvances(
     extraRows.push(builtRow);
   }
 
-  const combinedRows = [...rows, ...extraRows];
+  const combinedRows: TableCell[][] = [...rows, ...extraRows];
 
   const baseTotals = Array.isArray(view.report.table.totals)
     ? [...view.report.table.totals]
     : columns.map((_, idx) => (idx === 0 ? null : 0));
 
-  const totals: (string | number | boolean | null)[] = columns.map((col, idx) => {
+  const totals: TableCell[] = columns.map((col, idx) => {
     const keyLower = col.key.toLowerCase();
     const numericSum = combinedRows.reduce(
       (acc, r) => acc + (typeof r[idx] === "number" && Number.isFinite(r[idx]) ? Number(r[idx]) : 0),
