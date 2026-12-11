@@ -778,6 +778,143 @@ async function prepareExcelAvatarPng(
   });
 }
 
+function crc32Table(): Uint32Array {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+}
+
+const CRC_TABLE = crc32Table();
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = entry.data;
+    const sum = crc32(data);
+
+    const localHeader = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(localHeader.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8
+    lv.setUint16(8, 0, true); // STORE
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x21, true);
+    lv.setUint32(14, sum, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    localHeader.set(nameBytes, 30);
+
+    localParts.push(localHeader, data);
+
+    const centralHeader = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(centralHeader.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x21, true);
+    cv.setUint32(16, sum, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0x20, true);
+    cv.setUint32(42, offset, true);
+    centralHeader.set(nameBytes, 46);
+
+    centralParts.push(centralHeader);
+    offset += localHeader.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalLen = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const part of localParts) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  for (const part of centralParts) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
+function xmlEscape(val: string | number): string {
+  return toWesternDigits(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function colLetter(index0: number): string {
+  let n = index0 + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function dataUrlToPngBytes(dataUrl: string): Uint8Array | null {
+  try {
+    const commaIdx = dataUrl.indexOf(",");
+    if (commaIdx === -1) return null;
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 export async function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   avatarDataUrl?: string | null;
@@ -799,7 +936,8 @@ export async function exportAttendanceToExcelCsv(params: {
   } = params;
   const r = summary.rates;
 
-  const resolvedAvatarSrc = await prepareExcelAvatarPng(avatarDataUrl, employeeName, 132);
+  const resolvedAvatarSrc = await prepareExcelAvatarPng(avatarDataUrl, employeeName, 140);
+  const pngBytes = resolvedAvatarSrc ? dataUrlToPngBytes(resolvedAvatarSrc) : null;
 
   const deltaNote =
     r.daysDeltaFrom30 > 0
@@ -810,272 +948,454 @@ export async function exportAttendanceToExcelCsv(params: {
 
   const netStatusText =
     summary.finalBalance >= 0
-      ? `صافي مستحق للموظف (ليه): ${formatExactDecimal(summary.finalBalance)}`
-      : `صافي مستحق على الموظف (عليه): ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
+      ? `صافي ليه: ${formatExactDecimal(summary.finalBalance)}`
+      : `صافي عليه: ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
+
+  // 15 columns (A..O) in RTL order:
+  // A(0): اليوم
+  // B(1): التاريخ
+  // C(2): تأكيد التاريخ
+  // D(3): الوردية
+  // E(4): وقت الحضور
+  // F(5): وقت الانصراف
+  // G(6): الفعلي (س) [شمال]
+  // H(7): الفعلي (د) [يمين]
+  // I(8): الفرق (س) [شمال]
+  // J(9): الفرق (د) [يمين]
+  // K(10): مستحق اليوم
+  // L(11): السلف
+  // M(12): الخصم
+  // N(13): صافي اليوم
+  // O(14): ملاحظات
+  const colWidths = [13, 14, 13, 16, 17, 17, 11, 11, 11, 11, 14, 12, 12, 18, 22];
+
+  // Style indices:
+  // 0: normal data cell (center)
+  // 1: title banner
+  // 2: meta label
+  // 3: meta value
+  // 4: meta number
+  // 5: table header
+  // 6: zebra data cell
+  // 7: number cell (#,##0.00)
+  // 8: total row text
+  // 9: total row number
+  // 10: positive / emerald highlight
+  // 11: negative / danger highlight
+  // 12: avatar frame cell
+
+  type CellSpec = {
+    col: number;
+    row: number; // 1-based
+    val: string | number;
+    type: "s" | "n";
+    style: number;
+  };
+
+  const cells: CellSpec[] = [];
+  const merges: string[] = [];
+
+  const addCell = (
+    col: number,
+    row: number,
+    val: string | number,
+    type: "s" | "n",
+    style: number,
+  ) => {
+    cells.push({ col, row, val, type, style });
+  };
+
+  const addMerge = (c1: number, r1: number, c2: number, r2: number) => {
+    merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
+  };
+
+  // Row 1: Banner A1:O1
+  addCell(
+    0,
+    1,
+    `كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`,
+    "s",
+    1,
+  );
+  addMerge(0, 1, 14, 1);
+
+  // Rows 2..4: Avatar on A2:B4, metadata on C..O
+  addCell(0, 2, "", "s", 12);
+  addMerge(0, 2, 1, 4);
+
+  // Row 2
+  addCell(2, 2, "اسم الموظف", "s", 2);
+  addMerge(2, 2, 3, 2);
+  addCell(4, 2, employeeName, "s", 3);
+  addMerge(4, 2, 7, 2);
+  addCell(8, 2, "الشهر وأيامه", "s", 2);
+  addMerge(8, 2, 9, 2);
+  addCell(10, 2, `${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`, "s", 3);
+  addMerge(10, 2, 14, 2);
+
+  // Row 3
+  addCell(2, 3, "المرتب الأساسي (30 يوم)", "s", 2);
+  addMerge(2, 3, 3, 3);
+  addCell(4, 3, roundToTwoDecimals(r.baseMonthlySalary), "n", 4);
+  addCell(5, 3, `مرتب الشهر (${r.daysInMonth} يوم)`, "s", 2);
+  addMerge(5, 3, 7, 3);
+  addCell(8, 3, roundToTwoDecimals(r.effectiveMonthlySalary), "n", 4);
+  addMerge(8, 3, 9, 3);
+  addCell(10, 3, "الساعات اليومية", "s", 2);
+  addMerge(10, 3, 11, 3);
+  addCell(12, 3, `${r.expectedDailyHours} ساعة`, "s", 3);
+  addMerge(12, 3, 14, 3);
+
+  // Row 4
+  addCell(2, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
+  addMerge(2, 4, 3, 4);
+  addCell(4, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
+  addCell(5, 4, "سعر الساعة", "s", 2);
+  addMerge(5, 4, 7, 4);
+  addCell(8, 4, roundToTwoDecimals(r.hourlyRate), "n", 4);
+  addMerge(8, 4, 9, 4);
+  addCell(10, 4, "صافي المستحق", "s", 2);
+  addMerge(10, 4, 11, 4);
+  addCell(12, 4, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
+  addMerge(12, 4, 14, 4);
+
+  // Row 5: Blank separator
+  addMerge(0, 5, 14, 5);
+
+  // Row 6: Table headers (15 columns)
+  const headers = [
+    "اليوم",
+    "التاريخ",
+    "تأكيد التاريخ",
+    "الوردية",
+    "وقت الحضور",
+    "وقت الانصراف",
+    "الفعلي (س)",
+    "الفعلي (د)",
+    "الفرق (س)",
+    "الفرق (د)",
+    "مستحق اليوم",
+    "السلف",
+    "الخصم",
+    "صافي اليوم",
+    "ملاحظات",
+  ];
+  headers.forEach((hText, idx) => {
+    addCell(idx, 6, hText, "s", 5);
+  });
 
   const sortedRows = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
+  let currentRow = 7;
 
-  const dataRowsHtml = sortedRows
-    .map((row, index) => {
-      const rowBg = index % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
-      const dayNetVal = roundToTwoDecimals(row.dayNet ?? row.runningBalance);
-      const balanceBg = dayNetVal >= 0 ? "#ECFDF5" : "#FEF2F2";
-      const balanceColor = dayNetVal >= 0 ? "#047857" : "#B91C1C";
-      const diffColor =
-        row.diffMinutes > 0 ? "#047857" : row.diffMinutes < 0 ? "#B91C1C" : "#0F172A";
-      const diffWeight = row.diffMinutes !== 0 ? "bold" : "normal";
-      const balanceText =
-        dayNetVal >= 0
-          ? `ليه ${formatExactDecimal(dayNetVal)}`
-          : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-      const weekday = formatWeekdayArabic(row.record.date) || "-";
-      const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
-      const rowShiftLabel = getEmployeeShiftLabel(row.shift);
-      const cleanNote = stripShiftTagFromNote(row.record.note);
+  sortedRows.forEach((row, idx) => {
+    const rowStyle = idx % 2 === 1 ? 6 : 0;
+    const workedSplit = splitMinutesToHoursAndMinutes(row.workedMinutes);
+    const diffSplit = splitMinutesToHoursAndMinutes(row.diffMinutes);
+    const dayNetVal = roundToTwoDecimals(row.dayNet ?? row.runningBalance);
+    const balanceText =
+      dayNetVal >= 0
+        ? `ليه ${formatExactDecimal(dayNetVal)}`
+        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
+    const weekday = formatWeekdayArabic(row.record.date) || "—";
+    const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
+    const rowShiftLabel = getEmployeeShiftLabel(row.shift);
+    const cleanNote = stripShiftTagFromNote(row.record.note);
 
-      return `<tr style="height:26pt; background-color:${rowBg};">
-        <td class="cell">${escapeHtml(weekday)}</td>
-        <td class="cell">${escapeHtml(row.record.date)}</td>
-        <td class="cell">${escapeHtml(dateStatus)}</td>
-        <td class="cell">${escapeHtml(rowShiftLabel)}</td>
-        <td class="cell">${escapeHtml(formatTime24ToArabic12h(row.record.checkIn24))}</td>
-        <td class="cell">${escapeHtml(formatTime24ToArabic12h(row.record.checkOut24))}</td>
-        <td class="cell">${escapeHtml(formatMinutesAsHoursText(row.workedMinutes))}</td>
-        <td class="cell" style="color:${diffColor}; font-weight:${diffWeight};">${escapeHtml(formatMinutesAsHoursText(row.diffMinutes))}</td>
-        <td class="num-cell">${formatExactDecimal(row.dayEarned)}</td>
-        <td class="num-cell">${formatExactDecimal(row.record.advanceAmount)}</td>
-        <td class="num-cell">${formatExactDecimal(row.record.deductionAmount)}</td>
-        <td class="cell" style="background-color:${balanceBg}; color:${balanceColor}; font-weight:bold;">${escapeHtml(balanceText)}</td>
-        <td class="cell">${escapeHtml(cleanNote)}</td>
-      </tr>`;
-    })
-    .join("\n");
+    addCell(0, currentRow, weekday, "s", rowStyle);
+    addCell(1, currentRow, row.record.date, "s", rowStyle);
+    addCell(2, currentRow, dateStatus, "s", rowStyle);
+    addCell(3, currentRow, rowShiftLabel, "s", rowStyle);
+    addCell(4, currentRow, formatTime24ToArabic12h(row.record.checkIn24), "s", rowStyle);
+    addCell(5, currentRow, formatTime24ToArabic12h(row.record.checkOut24), "s", rowStyle);
+    addCell(6, currentRow, workedSplit.hoursLabel, "s", rowStyle);
+    addCell(7, currentRow, workedSplit.minutesLabel, "s", rowStyle);
+    addCell(
+      8,
+      currentRow,
+      diffSplit.hoursLabel,
+      "s",
+      diffSplit.hoursValue > 0 ? 10 : diffSplit.hoursValue < 0 ? 11 : rowStyle,
+    );
+    addCell(
+      9,
+      currentRow,
+      diffSplit.minutesLabel,
+      "s",
+      diffSplit.minutesValue > 0 ? 10 : diffSplit.minutesValue < 0 ? 11 : rowStyle,
+    );
+    addCell(10, currentRow, roundToTwoDecimals(row.dayEarned), "n", 7);
+    addCell(11, currentRow, roundToTwoDecimals(row.record.advanceAmount), "n", 7);
+    addCell(12, currentRow, roundToTwoDecimals(row.record.deductionAmount), "n", 7);
+    addCell(13, currentRow, balanceText, "s", dayNetVal >= 0 ? 10 : 11);
+    addCell(14, currentRow, cleanNote, "s", rowStyle);
+    currentRow++;
+  });
 
-  const netCellBg = summary.finalBalance >= 0 ? "#ECFDF5" : "#FEF2F2";
-  const netCellColor = summary.finalBalance >= 0 ? "#047857" : "#B91C1C";
-  const prevBalBg = previousMonthBalance >= 0 ? "#ECFDF5" : "#FEF2F2";
-  const prevBalColor = previousMonthBalance >= 0 ? "#047857" : "#B91C1C";
-  const remBalBg = remainingOrCarryNextMonth >= 0 ? "#ECFDF5" : "#FEF2F2";
-  const remBalColor = remainingOrCarryNextMonth >= 0 ? "#047857" : "#B91C1C";
+  // Totals row
+  const totalWorkedSplit = splitMinutesToHoursAndMinutes(summary.totalWorkedMinutes);
+  const totalDiffMinutes = summary.totalWorkedMinutes - summary.totalExpectedMinutes;
+  const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
 
-  const avatarImgTag = resolvedAvatarSrc
-    ? `<img src="${resolvedAvatarSrc}" width="88" height="88" alt="${escapeHtml(employeeName)}" style="display:block; margin:auto; border:2px solid #1E3A5F;" />`
-    : escapeHtml(employeeName);
+  addCell(0, currentRow, "الإجمالي الشهري", "s", 8);
+  addMerge(0, currentRow, 5, currentRow);
+  addCell(6, currentRow, totalWorkedSplit.hoursLabel, "s", 8);
+  addCell(7, currentRow, totalWorkedSplit.minutesLabel, "s", 8);
+  addCell(8, currentRow, totalDiffSplit.hoursLabel, "s", 8);
+  addCell(9, currentRow, totalDiffSplit.minutesLabel, "s", 8);
+  addCell(10, currentRow, roundToTwoDecimals(summary.totalEarned), "n", 9);
+  addCell(11, currentRow, roundToTwoDecimals(summary.totalAdvances), "n", 9);
+  addCell(12, currentRow, roundToTwoDecimals(summary.totalDeductions), "n", 9);
+  addCell(13, currentRow, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
+  addMerge(13, currentRow, 14, currentRow);
 
-  const html = `<!DOCTYPE html>
-<html xmlns:o="urn:schemas-microsoft-com:office:office"
-      xmlns:x="urn:schemas-microsoft-com:office:excel"
-      xmlns="http://www.w3.org/TR/REC-html40"
-      dir="rtl" lang="ar">
-<head>
-<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
-<!--[if gte mso 9]>
-<xml>
- <x:ExcelWorkbook>
-  <x:ExcelWorksheets>
-   <x:ExcelWorksheet>
-    <x:Name>كشف الحضور والمرتب</x:Name>
-    <x:WorksheetOptions>
-     <x:DisplayRightToLeft/>
-     <x:DisplayGridlines/>
-    </x:WorksheetOptions>
-   </x:ExcelWorksheet>
-  </x:ExcelWorksheets>
- </x:ExcelWorkbook>
-</xml>
-<![endif]-->
-<style>
-  body {
-    font-family: Tahoma, Arial, sans-serif;
-    direction: rtl;
+  // Separator + Settlement summary row
+  const sepRow = currentRow + 1;
+  addMerge(0, sepRow, 14, sepRow);
+
+  const settleRow = currentRow + 2;
+  addCell(0, settleRow, "رصيد من الشهر السابق", "s", 2);
+  addMerge(0, settleRow, 1, settleRow);
+  addCell(2, settleRow, roundToTwoDecimals(previousMonthBalance), "n", previousMonthBalance >= 0 ? 10 : 11);
+  addCell(3, settleRow, "راتب الموظف الفعلي", "s", 2);
+  addMerge(3, settleRow, 4, settleRow);
+  addCell(5, settleRow, roundToTwoDecimals(actualEmployeeSalary), "n", 4);
+  addMerge(5, settleRow, 6, settleRow);
+  addCell(7, settleRow, "الراتب الذي تم قبضه", "s", 2);
+  addMerge(7, settleRow, 9, settleRow);
+  addCell(10, settleRow, roundToTwoDecimals(paidSalary), "n", 4);
+  addCell(11, settleRow, "المتبقي / مرحّل للشهر التالي", "s", 2);
+  addMerge(11, settleRow, 12, settleRow);
+  addCell(
+    13,
+    settleRow,
+    roundToTwoDecimals(remainingOrCarryNextMonth),
+    "n",
+    remainingOrCarryNextMonth >= 0 ? 10 : 11,
+  );
+  addMerge(13, settleRow, 14, settleRow);
+
+  // Group cells by row
+  const rowMap = new Map<number, CellSpec[]>();
+  for (const c of cells) {
+    const arr = rowMap.get(c.row) ?? [];
+    arr.push(c);
+    rowMap.set(c.row, arr);
   }
-  table {
-    border-collapse: collapse;
-    table-layout: fixed;
-    direction: rtl;
-  }
-  td, th {
-    font-family: Tahoma, Arial, sans-serif;
-    font-size: 10pt;
-    text-align: center;
-    vertical-align: middle;
-    mso-number-format:"\@";
-  }
-  .title-banner {
-    background-color: #1E3A5F;
-    color: #FFFFFF;
-    font-size: 14pt;
-    font-weight: bold;
-    border: 1pt solid #1E3A5F;
-  }
-  .avatar-box {
-    background-color: #F8FAFC;
-    border: 1pt solid #94A3B8;
-    text-align: center;
-    vertical-align: middle;
-    padding: 4pt;
-  }
-  .meta-label {
-    background-color: #E2E8F0;
-    color: #1E3A5F;
-    font-weight: bold;
-    border: 1pt solid #94A3B8;
-  }
-  .meta-value {
-    background-color: #F8FAFC;
-    color: #0F172A;
-    font-weight: bold;
-    border: 1pt solid #94A3B8;
-  }
-  .meta-num {
-    background-color: #F8FAFC;
-    color: #0F172A;
-    font-weight: bold;
-    border: 1pt solid #94A3B8;
-    mso-number-format:"#,##0.00";
-  }
-  .tbl-header {
-    background-color: #0F4C81;
-    color: #FFFFFF;
-    font-weight: bold;
-    border: 1pt solid #CBD5E1;
-    white-space: normal;
-  }
-  .cell {
-    color: #0F172A;
-    border: 1pt solid #CBD5E1;
-  }
-  .num-cell {
-    color: #0F172A;
-    font-weight: bold;
-    border: 1pt solid #CBD5E1;
-    mso-number-format:"#,##0.00";
-  }
-  .total-row {
-    background-color: #DBEAFE;
-    color: #0F172A;
-    font-size: 11pt;
-    font-weight: bold;
-    border-top: 2pt solid #1E3A5F;
-    border-bottom: 2pt solid #1E3A5F;
-    border-left: 1pt solid #94A3B8;
-    border-right: 1pt solid #94A3B8;
-  }
-  .total-num {
-    background-color: #DBEAFE;
-    color: #0F172A;
-    font-size: 11pt;
-    font-weight: bold;
-    border-top: 2pt solid #1E3A5F;
-    border-bottom: 2pt solid #1E3A5F;
-    border-left: 1pt solid #94A3B8;
-    border-right: 1pt solid #94A3B8;
-    mso-number-format:"#,##0.00";
-  }
-</style>
-</head>
-<body>
-  <table>
-    <col width="95" />
-    <col width="95" />
-    <col width="85" />
-    <col width="105" />
-    <col width="120" />
-    <col width="120" />
-    <col width="105" />
-    <col width="105" />
-    <col width="100" />
-    <col width="90" />
-    <col width="90" />
-    <col width="135" />
-    <col width="150" />
 
-    <tr style="height:34pt;">
-      <td colspan="13" class="title-banner">
-        ${escapeHtml(`كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`)}
-      </td>
-    </tr>
+  const maxRow = settleRow;
+  const sheetRowsXml: string[] = [];
+  for (let rIdx = 1; rIdx <= maxRow; rIdx++) {
+    const rCells = (rowMap.get(rIdx) ?? []).sort((a, b) => a.col - b.col);
+    let htAttr = ' ht="24" customHeight="1"';
+    if (rIdx === 1) htAttr = ' ht="34" customHeight="1"';
+    else if (rIdx >= 2 && rIdx <= 4) htAttr = ' ht="26" customHeight="1"';
+    else if (rIdx === 5 || rIdx === sepRow) htAttr = ' ht="12" customHeight="1"';
+    else if (rIdx === 6) htAttr = ' ht="30" customHeight="1"';
+    else if (rIdx === currentRow || rIdx === settleRow) htAttr = ' ht="28" customHeight="1"';
 
-    <tr style="height:26pt;">
-      <td colspan="2" rowspan="3" class="avatar-box">${avatarImgTag}</td>
-      <td colspan="2" class="meta-label">اسم الموظف</td>
-      <td colspan="3" class="meta-value">${escapeHtml(employeeName)}</td>
-      <td colspan="2" class="meta-label">الشهر وأيامه</td>
-      <td colspan="4" class="meta-value">${escapeHtml(`${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`)}</td>
-    </tr>
+    const cXml = rCells
+      .map((c) => {
+        const ref = `${colLetter(c.col)}${c.row}`;
+        if (c.type === "n" && typeof c.val === "number") {
+          return `<c r="${ref}" s="${c.style}"><v>${c.val}</v></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${c.style}"><is><t>${xmlEscape(c.val)}</t></is></c>`;
+      })
+      .join("");
+    sheetRowsXml.push(`<row r="${rIdx}"${htAttr}>${cXml}</row>`);
+  }
 
-    <tr style="height:26pt;">
-      <td colspan="2" class="meta-label">المرتب الأساسي (30 يوم)</td>
-      <td colspan="1" class="meta-num">${formatExactDecimal(r.baseMonthlySalary)}</td>
-      <td colspan="2" class="meta-label">${escapeHtml(`مرتب الشهر (${r.daysInMonth} يوم)`)}</td>
-      <td colspan="2" class="meta-num">${formatExactDecimal(r.effectiveMonthlySalary)}</td>
-      <td colspan="2" class="meta-label">الساعات اليومية المتفق عليها</td>
-      <td colspan="2" class="meta-value">${escapeHtml(`${r.expectedDailyHours} ساعة`)}</td>
-    </tr>
+  const colsXml = colWidths
+    .map(
+      (w, idx) =>
+        `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`,
+    )
+    .join("");
 
-    <tr style="height:26pt;">
-      <td colspan="2" class="meta-label">أجر اليوم (المرتب ÷ 30)</td>
-      <td colspan="1" class="meta-num">${formatExactDecimal(r.dailyRate)}</td>
-      <td colspan="2" class="meta-label">سعر الساعة</td>
-      <td colspan="2" class="meta-num">${formatExactDecimal(r.hourlyRate)}</td>
-      <td colspan="2" class="meta-label">صافي المستحق</td>
-      <td colspan="2" class="meta-value" style="background-color:${netCellBg}; color:${netCellColor};">${escapeHtml(netStatusText)}</td>
-    </tr>
+  const mergesXml =
+    merges.length > 0
+      ? `<mergeCells count="${merges.length}">${merges
+          .map((ref) => `<mergeCell ref="${ref}"/>`)
+          .join("")}</mergeCells>`
+      : "";
 
-    <tr style="height:12pt;"><td colspan="13"></td></tr>
+  const hasImage = Boolean(pngBytes && pngBytes.length > 0);
 
-    <tr style="height:30pt;">
-      <th class="tbl-header">اليوم</th>
-      <th class="tbl-header">التاريخ</th>
-      <th class="tbl-header">تأكيد التاريخ</th>
-      <th class="tbl-header">الوردية</th>
-      <th class="tbl-header">وقت الحضور</th>
-      <th class="tbl-header">وقت الانصراف</th>
-      <th class="tbl-header">الساعات الفعلية</th>
-      <th class="tbl-header">الفرق (زيادة/نقص)</th>
-      <th class="tbl-header">مستحق اليوم</th>
-      <th class="tbl-header">السلف</th>
-      <th class="tbl-header">الخصم</th>
-      <th class="tbl-header">صافي اليوم</th>
-      <th class="tbl-header">ملاحظات</th>
-    </tr>
+  const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheetViews>
+    <sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/>
+  </sheetViews>
+  <sheetFormatPr defaultRowHeight="24"/>
+  <cols>${colsXml}</cols>
+  <sheetData>${sheetRowsXml.join("")}</sheetData>
+  ${mergesXml}
+  ${hasImage ? `<drawing r:id="rId1"/>` : ""}
+</worksheet>`;
 
-    ${dataRowsHtml}
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  ${hasImage ? `<Default Extension="png" ContentType="image/png"/>` : ""}
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${hasImage ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-vnd.drawing+xml"/>` : ""}
+</Types>`;
 
-    <tr style="height:28pt;">
-      <td colspan="6" class="total-row">الإجمالي الشهري</td>
-      <td class="total-row">${escapeHtml(formatMinutesAsHoursText(summary.totalWorkedMinutes))}</td>
-      <td class="total-row">${escapeHtml(formatMinutesAsHoursText(summary.totalWorkedMinutes - summary.totalExpectedMinutes))}</td>
-      <td class="total-num">${formatExactDecimal(summary.totalEarned)}</td>
-      <td class="total-num">${formatExactDecimal(summary.totalAdvances)}</td>
-      <td class="total-num">${formatExactDecimal(summary.totalDeductions)}</td>
-      <td colspan="2" class="total-row" style="background-color:${netCellBg}; color:${netCellColor};">${escapeHtml(netStatusText)}</td>
-    </tr>
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
 
-    <tr style="height:12pt;"><td colspan="13"></td></tr>
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="كشف الحضور والمرتب" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>`;
 
-    <tr style="height:26pt;">
-      <td colspan="2" class="meta-label">رصيد من الشهر السابق</td>
-      <td class="meta-num" style="background-color:${prevBalBg}; color:${prevBalColor};">${formatExactDecimal(previousMonthBalance)}</td>
-      <td colspan="2" class="meta-label">راتب الموظف الفعلي</td>
-      <td class="meta-num">${formatExactDecimal(actualEmployeeSalary)}</td>
-      <td colspan="2" class="meta-label">الراتب الذي تم قبضه</td>
-      <td class="meta-num">${formatExactDecimal(paidSalary)}</td>
-      <td colspan="2" class="meta-label">المتبقي / مرحّل للشهر التالي</td>
-      <td colspan="2" class="meta-num" style="background-color:${remBalBg}; color:${remBalColor};">${formatExactDecimal(remainingOrCarryNextMonth)}</td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
 
-  const normalizedHtml = toWesternDigits(html);
-  const blob = new Blob(["\uFEFF" + normalizedHtml], {
-    type: "application/vnd.ms-excel;charset=utf-8;",
+  const sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+</Relationships>`;
+
+  const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+           xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <xdr:twoCellAnchor editAs="oneCell">
+    <xdr:from>
+      <xdr:col>0</xdr:col>
+      <xdr:colOff>120000</xdr:colOff>
+      <xdr:row>1</xdr:row>
+      <xdr:rowOff>80000</xdr:rowOff>
+    </xdr:from>
+    <xdr:to>
+      <xdr:col>2</xdr:col>
+      <xdr:colOff>-120000</xdr:colOff>
+      <xdr:row>4</xdr:row>
+      <xdr:rowOff>-80000</xdr:rowOff>
+    </xdr:to>
+    <xdr:pic>
+      <xdr:nvPicPr>
+        <xdr:cNvPr id="2" name="EmployeeAvatar"/>
+        <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
+      </xdr:nvPicPr>
+      <xdr:blipFill>
+        <a:blip r:embed="rId1"/>
+        <a:stretch><a:fillRect/></a:stretch>
+      </xdr:blipFill>
+      <xdr:spPr>
+        <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+        <a:ln w="19050"><a:solidFill><a:srgbClr val="1E3A5F"/></a:solidFill></a:ln>
+      </xdr:spPr>
+    </xdr:pic>
+    <xdr:clientData/>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>`;
+
+  const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/avatar.png"/>
+</Relationships>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="164" formatCode="#,##0.00"/>
+  </numFmts>
+  <fonts count="6">
+    <font><sz val="10"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FF047857"/><name val="Tahoma"/><family val="2"/></font>
+  </fonts>
+  <fills count="8">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F4C81"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill>
+  </fills>
+  <borders count="3">
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF94A3B8"/></left>
+      <right style="thin"><color rgb="FF94A3B8"/></right>
+      <top style="thin"><color rgb="FF94A3B8"/></top>
+      <bottom style="thin"><color rgb="FF94A3B8"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF94A3B8"/></left>
+      <right style="thin"><color rgb="FF94A3B8"/></right>
+      <top style="medium"><color rgb="FF1E3A5F"/></top>
+      <bottom style="medium"><color rgb="FF1E3A5F"/></bottom>
+    </border>
+  </borders>
+  <cellXfs count="13">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="5" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="6" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="7" borderId="2" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="7" borderId="2" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="5" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="3" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const enc = new TextEncoder();
+  const zipEntries: Array<{ name: string; data: Uint8Array }> = [
+    { name: "[Content_Types].xml", data: enc.encode(contentTypesXml) },
+    { name: "_rels/.rels", data: enc.encode(rootRelsXml) },
+    { name: "xl/workbook.xml", data: enc.encode(workbookXml) },
+    { name: "xl/_rels/workbook.xml.rels", data: enc.encode(workbookRelsXml) },
+    { name: "xl/styles.xml", data: enc.encode(stylesXml) },
+    { name: "xl/worksheets/sheet1.xml", data: enc.encode(worksheetXml) },
+  ];
+
+  if (hasImage && pngBytes) {
+    zipEntries.push(
+      { name: "xl/worksheets/_rels/sheet1.xml.rels", data: enc.encode(sheetRelsXml) },
+      { name: "xl/drawings/drawing1.xml", data: enc.encode(drawingXml) },
+      { name: "xl/drawings/_rels/drawing1.xml.rels", data: enc.encode(drawingRelsXml) },
+      { name: "xl/media/avatar.png", data: pngBytes },
+    );
+  }
+
+  const zipBytes = buildStoredZip(zipEntries);
+  const blob = new Blob([zipBytes], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = toWesternDigits(`attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xls`);
+  link.download = toWesternDigits(`attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xlsx`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
