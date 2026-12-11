@@ -4,6 +4,7 @@ import { Outlet, useLocation, useNavigate } from "react-router";
 import { Splash } from "@/components/splash";
 import { HelpHotkey } from "@/features/help/HelpHotkey";
 import { LicenseBanner } from "@/features/license/LicenseBanner";
+import { PosMenu } from "@/features/pos/PosMenu";
 import { UpdateReadyDialog } from "@/features/updates/UpdateReadyDialog";
 import type { Session } from "@/lib/ipc/types";
 import { BackupAlerts } from "./BackupAlerts";
@@ -12,21 +13,6 @@ import { LanBanner } from "./LanBanner";
 import { NavRail } from "./NavRail";
 import { MainScroll } from "./ScrollToTop";
 import { TopBar } from "./TopBar";
-
-interface PosMenuEntry {
-  key: string;
-  label: string;
-  subtitle: string;
-  path: string;
-}
-
-const POS_MENU_ITEMS: PosMenuEntry[] = [
-  { key: "pos", label: "شاشة البيع والكاشير (POS)", subtitle: "العودة الفورية لشاشة البيع", path: "/pos" },
-  { key: "staff", label: "إدارة الموظفين والرواتب", subtitle: "ملفات الموظفين والحضور والسلف", path: "/staff" },
-  { key: "reports", label: "التقارير والإحصائيات", subtitle: "تقارير المبيعات والسلف والورديات", path: "/reports" },
-  { key: "customers", label: "العملاء والحسابات", subtitle: "سجل العملاء والأرصدة", path: "/customers" },
-  { key: "settings", label: "الإعدادات والنظام", subtitle: "إعدادات البرنامج والطابعات والإضافات", path: "/settings" },
-];
 
 function isEditableOrModalTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -55,7 +41,6 @@ export function AppShell({ session }: { session: Session }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -83,42 +68,17 @@ export function AppShell({ session }: { session: Session }) {
           return;
         }
         event.preventDefault();
-        setSelectedIndex(0);
         setMenuOpen(true);
-        return;
-      }
-
-      if (!menuOpen) return;
-
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setSelectedIndex((prev) => (prev + 1) % POS_MENU_ITEMS.length);
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setSelectedIndex((prev) => (prev - 1 + POS_MENU_ITEMS.length) % POS_MENU_ITEMS.length);
-      } else if (event.key === "Enter") {
-        const chosen = POS_MENU_ITEMS[selectedIndex] ?? POS_MENU_ITEMS[0];
-        if (chosen) {
-          event.preventDefault();
-          setMenuOpen(false);
-          void navigate(chosen.path);
-        }
       }
     };
 
     // Use capture: true so browser/webview or child components cannot swallow Ctrl+B before AppShell sees it
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [menuOpen, navigate, selectedIndex]);
+  }, [menuOpen, navigate]);
 
   const openPosMenu = () => {
-    setSelectedIndex(0);
     setMenuOpen(true);
-  };
-
-  const navigateToItem = (path: string) => {
-    setMenuOpen(false);
-    void navigate(path);
   };
 
   return (
@@ -166,59 +126,7 @@ export function AppShell({ session }: { session: Session }) {
       />
 
       {menuOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="POS Menu"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setMenuOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-card border border-line bg-surface p-5 text-ink shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-line pb-3">
-              <div>
-                <h2 className="text-lg font-bold">قائمة النظام السريعة (POS Menu)</h2>
-                <p className="text-xs text-ink-2">
-                  اضغط Esc للإغلاق أو الأسهم و Enter للانتقال السريع (Ctrl+B لشاشة البيع)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMenuOpen(false)}
-                className="rounded-control border border-line px-2.5 py-1 text-xs font-semibold text-ink-2 hover:bg-surface-2 hover:text-ink"
-              >
-                Esc
-              </button>
-            </div>
-
-            <div className="mt-3 flex flex-col gap-2">
-              {POS_MENU_ITEMS.map((item, idx) => {
-                const active = idx === selectedIndex;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => navigateToItem(item.path)}
-                    className={`flex w-full items-center justify-between rounded-control border px-3.5 py-2.5 text-start transition ${
-                      active
-                        ? "border-brand bg-brand/10 text-brand"
-                        : "border-line bg-surface-2/60 text-ink hover:bg-surface-2"
-                    }`}
-                  >
-                    <div>
-                      <div className="text-sm font-bold">{item.label}</div>
-                      <div className="text-xs text-ink-2">{item.subtitle}</div>
-                    </div>
-                    <span className="text-xs font-bold opacity-80">↵</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        <PosMenu sessionProp={session} onClose={() => setMenuOpen(false)} />
       ) : null}
     </div>
   );
