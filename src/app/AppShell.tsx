@@ -21,7 +21,7 @@ interface PosMenuEntry {
 }
 
 const POS_MENU_ITEMS: PosMenuEntry[] = [
-  { key: "pos", label: "شاشة البيع والكاشير (POS)", subtitle: "البدء الفوري في البيع والفواتير", path: "/" },
+  { key: "pos", label: "شاشة البيع والكاشير (POS)", subtitle: "العودة الفورية لشاشة البيع", path: "/pos" },
   { key: "staff", label: "إدارة الموظفين والرواتب", subtitle: "ملفات الموظفين والحضور والسلف", path: "/staff" },
   { key: "reports", label: "التقارير والإحصائيات", subtitle: "تقارير المبيعات والسلف والورديات", path: "/reports" },
   { key: "customers", label: "العملاء والحسابات", subtitle: "سجل العملاء والأرصدة", path: "/customers" },
@@ -37,6 +37,12 @@ function isEditableOrModalTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[role="dialog"], [aria-modal="true"], [data-modal="true"]'));
 }
 
+function isPosQuickReturnShortcut(event: KeyboardEvent): boolean {
+  if (!event.ctrlKey || event.altKey || event.metaKey) return false;
+  // Fixed physical English 'B' key (KeyB) regardless of active keyboard layout (EN/AR) or printed Arabic character
+  return event.code === "KeyB" || event.key.toLowerCase() === "b";
+}
+
 export function AppShell({ session }: { session: Session }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -50,6 +56,16 @@ export function AppShell({ session }: { session: Session }) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Quick return to POS screen from any screen using Ctrl+B (English 'b'/'B', Arabic 'ب', or KeyB)
+      if (isPosQuickReturnShortcut(event)) {
+        if (!isEditableOrModalTarget(event.target)) {
+          event.preventDefault();
+          setMenuOpen(false);
+          void navigate("/pos");
+          return;
+        }
+      }
+
       if (event.key === "Escape") {
         if (menuOpen) {
           event.preventDefault();
@@ -79,7 +95,7 @@ export function AppShell({ session }: { session: Session }) {
         if (chosen) {
           event.preventDefault();
           setMenuOpen(false);
-          navigate(chosen.path);
+          void navigate(chosen.path);
         }
       }
     };
@@ -95,7 +111,7 @@ export function AppShell({ session }: { session: Session }) {
 
   const navigateToItem = (path: string) => {
     setMenuOpen(false);
-    navigate(path);
+    void navigate(path);
   };
 
   return (
@@ -132,7 +148,7 @@ export function AppShell({ session }: { session: Session }) {
         </main>
       </div>
 
-      {/* Global hotkey trigger hook (invisible in screen flow; Esc opens POS Menu on any screen) */}
+      {/* Global hotkey hook (Esc opens POS Menu on any screen; Ctrl+B / Ctrl+ب jumps straight to /pos) */}
       <button
         type="button"
         aria-hidden="true"
@@ -158,7 +174,7 @@ export function AppShell({ session }: { session: Session }) {
               <div>
                 <h2 className="text-lg font-bold">قائمة النظام السريعة (POS Menu)</h2>
                 <p className="text-xs text-ink-2">
-                  اضغط Esc للإغلاق أو الأسهم و Enter للانتقال السريع
+                  اضغط Esc للإغلاق أو الأسهم و Enter للانتقال السريع (Ctrl+B لشاشة البيع)
                 </p>
               </div>
               <button
