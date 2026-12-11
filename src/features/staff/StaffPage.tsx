@@ -23,6 +23,7 @@ import {
   exportAttendanceToExcelCsv,
   formatExactDecimal,
   formatMinutesAsHoursText,
+  splitMinutesToHoursAndMinutes,
   roundToTwoDecimals,
   formatReadableDateArabic,
   formatWeekdayArabic,
@@ -427,7 +428,22 @@ function EmployeeFile({
   const [paidMap, setPaidMap] = useState<Record<string, number>>(() =>
     readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
   );
-  const owes = employee.owed > 0;
+  const currentMonthSummaryForHeader = useMemo(
+    () =>
+      buildMonthlyAttendanceSheet({
+        userId: employee.userId,
+        monthKey: selectedMonth,
+        monthlySalary: employee.monthlySalary,
+        expectedDailyHours: dailyHours,
+        records,
+      }),
+    [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
+  );
+  const remainingAdvancesAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalAdvances);
+  const hasAnyFinancials =
+    remainingAdvancesAmount > 0 ||
+    roundToTwoDecimals(currentMonthSummaryForHeader.totalDeductions) > 0 ||
+    employee.owed > 0;
 
   useEffect(() => {
     const syncShift = (event: Event) => {
@@ -587,6 +603,20 @@ function EmployeeFile({
     toast.success(`تم خصم ${formatExactDecimal(actualDeducted)} من السلف المسجلة`);
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  void hasAnyFinancials;
+
   return (
     <div className="flex flex-col gap-6">
       {back}
@@ -603,7 +633,11 @@ function EmployeeFile({
             </h1>
             <p className="text-ink-2">{employee.roleName}</p>
             <p className="text-xl font-bold" role="status">
-              {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
+              <span>المتبقي على الموظف (سلف): </span>
+              <bdi dir="ltr">{formatExactDecimal(remainingAdvancesAmount)}</bdi>
+              <span className="mx-2 text-sm font-semibold text-ink-2">
+                ({t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })})
+              </span>
             </p>
           </div>
         </div>
@@ -613,12 +647,12 @@ function EmployeeFile({
               <Button variant="primary" onClick={() => setOpen("advance")}>
                 {t("staff:advance.give")}
               </Button>
-              <Button variant="outline" disabled={!owes} onClick={() => setOpen("repay")}>
+              <Button variant="outline" onClick={() => setOpen("repay")}>
                 {t("staff:advance.repay")}
               </Button>
             </>
           ) : null}
-          <Button variant="outline" disabled={!owes} onClick={() => setOpen("deduct")}>
+          <Button variant="outline" onClick={() => setOpen("deduct")}>
             {t("staff:advance.deduct")}
           </Button>
         </div>
@@ -982,7 +1016,7 @@ async function exportMonthlyScheduleAsPng(params: {
     remainingOrCarryNextMonth,
   } = params;
 
-  const colWidths = [96, 108, 92, 116, 134, 134, 114, 118, 112, 98, 98, 152, 162];
+  const colWidths = [92, 104, 88, 112, 126, 126, 62, 62, 62, 62, 108, 94, 94, 146, 154];
   const tableWidth = colWidths.reduce((a, b) => a + b, 0);
   const padX = 24;
   const padY = 24;
@@ -1221,8 +1255,10 @@ async function exportMonthlyScheduleAsPng(params: {
     "الوردية",
     "الحضور (24س)",
     "الانصراف (24س)",
-    "الفعلي",
-    "الفرق",
+    "الفعلي س",
+    "الفعلي د",
+    "الفرق س",
+    "الفرق د",
     "مستحق اليوم",
     "السلف",
     "الخصم",
@@ -1262,6 +1298,8 @@ async function exportMonthlyScheduleAsPng(params: {
       const diffColor =
         r.diffMinutes > 0 ? "#047857" : r.diffMinutes < 0 ? "#B91C1C" : "#0F172A";
 
+      const workedSplit = splitMinutesToHoursAndMinutes(r.workedMinutes);
+      const diffSplit = splitMinutesToHoursAndMinutes(r.diffMinutes);
       const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
         { text: formatWeekdayArabic(r.date) || "—", bold: true },
         { text: r.date, bold: true },
@@ -1273,8 +1311,10 @@ async function exportMonthlyScheduleAsPng(params: {
         { text: r.shiftLabel, bold: true },
         { text: r.checkIn24 ?? "—" },
         { text: r.checkOut24 ?? "—" },
-        { text: formatMinutesAsHoursText(r.workedMinutes), bold: true },
-        { text: formatMinutesAsHoursText(r.diffMinutes), color: diffColor, bold: r.diffMinutes !== 0 },
+        { text: workedSplit.hoursLabel, bold: true },
+        { text: workedSplit.minutesLabel, bold: true },
+        { text: diffSplit.hoursLabel, color: diffColor, bold: diffSplit.hoursValue !== 0 },
+        { text: diffSplit.minutesLabel, color: diffColor, bold: diffSplit.minutesValue !== 0 },
         { text: formatExactDecimal(r.dayEarned), bold: true },
         { text: formatExactDecimal(r.advanceAmount) },
         { text: formatExactDecimal(r.deductionAmount) },
@@ -1303,7 +1343,9 @@ async function exportMonthlyScheduleAsPng(params: {
 
   // Monthly total row
   const totalSpanRightW = colWidths.slice(0, 6).reduce((a, b) => a + b, 0);
-  const totalSpanLeftW = colWidths.slice(11, 13).reduce((a, b) => a + b, 0);
+  const totalSpanLeftW = colWidths.slice(13, 15).reduce((a, b) => a + b, 0);
+  const totalWorkedSplit = splitMinutesToHoursAndMinutes(totalWorkedMinutes);
+  const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
   let txCursor = startX + tableWidth;
 
   txCursor -= totalSpanRightW;
@@ -1315,11 +1357,13 @@ async function exportMonthlyScheduleAsPng(params: {
   });
 
   const totCells: Array<{ idx: number; text: string }> = [
-    { idx: 6, text: formatMinutesAsHoursText(totalWorkedMinutes) },
-    { idx: 7, text: formatMinutesAsHoursText(totalDiffMinutes) },
-    { idx: 8, text: formatExactDecimal(totalEarned) },
-    { idx: 9, text: formatExactDecimal(totalAdvances) },
-    { idx: 10, text: formatExactDecimal(totalDeductions) },
+    { idx: 6, text: totalWorkedSplit.hoursLabel },
+    { idx: 7, text: totalWorkedSplit.minutesLabel },
+    { idx: 8, text: totalDiffSplit.hoursLabel },
+    { idx: 9, text: totalDiffSplit.minutesLabel },
+    { idx: 10, text: formatExactDecimal(totalEarned) },
+    { idx: 11, text: formatExactDecimal(totalAdvances) },
+    { idx: 12, text: formatExactDecimal(totalDeductions) },
   ];
 
   totCells.forEach((tc) => {
@@ -1524,7 +1568,21 @@ function AttendanceSheetCard({
 
   useEffect(() => {
     setPrevBalanceInput(previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0");
-  }, [monthKeyId, previousMonthBalance]);
+    if (
+      prevMonthKey &&
+      prevMonthSummary &&
+      prevMonthSummary.rows.length > 0 &&
+      !(monthKeyId in prevOverrideMap) &&
+      computedPrevMonthBalance !== 0
+    ) {
+      const nextOverrides = {
+        ...prevOverrideMap,
+        [monthKeyId]: roundToTwoDecimals(computedPrevMonthBalance),
+      };
+      setPrevOverrideMap(nextOverrides);
+      writeSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY, nextOverrides);
+    }
+  }, [computedPrevMonthBalance, monthKeyId, prevMonthKey, prevMonthSummary, prevOverrideMap, previousMonthBalance]);
 
   useEffect(() => {
     if (!isEditingPaidSalary) {
@@ -1574,7 +1632,7 @@ function AttendanceSheetCard({
     setPrevBalanceInput(raw);
     const parsed = parseSignedMoneyInput(raw);
     if (parsed === null) return;
-    const nextMap = { ...prevOverrideMap, [monthKeyId]: parsed };
+    const nextMap = { ...prevOverrideMap, [monthKeyId]: roundToTwoDecimals(parsed) };
     setPrevOverrideMap(nextMap);
     writeSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY, nextMap);
   };
@@ -2147,11 +2205,17 @@ function AttendanceSheetCard({
                 <th scope="col" className="px-2 text-start font-semibold">
                   الانصراف (24س)
                 </th>
-                <th scope="col" className="px-2 text-end font-semibold">
-                  الفعلي
+                <th scope="col" className="px-1.5 text-center font-semibold whitespace-nowrap">
+                  الفعلي (س)
                 </th>
-                <th scope="col" className="px-2 text-end font-semibold">
-                  الفرق
+                <th scope="col" className="px-1.5 text-center font-semibold whitespace-nowrap">
+                  الفعلي (د)
+                </th>
+                <th scope="col" className="px-1.5 text-center font-semibold whitespace-nowrap">
+                  الفرق (س)
+                </th>
+                <th scope="col" className="px-1.5 text-center font-semibold whitespace-nowrap">
+                  الفرق (د)
                 </th>
                 <th scope="col" className="px-2 text-end font-semibold">
                   مستحق اليوم
@@ -2322,21 +2386,42 @@ function AttendanceSheetCard({
                       )}
                     </td>
 
-                    <td className="px-2 text-end tabular-nums">
-                      <bdi dir="ltr">{formatMinutesAsHoursText(row.workedMinutes)}</bdi>
-                    </td>
-
-                    <td
-                      className={`px-2 text-end tabular-nums ${
-                        row.diffMinutes > 0
-                          ? "text-emerald-600"
-                          : row.diffMinutes < 0
-                            ? "text-danger"
-                            : "text-ink-2"
-                      }`}
-                    >
-                      <bdi dir="ltr">{formatMinutesAsHoursText(row.diffMinutes)}</bdi>
-                    </td>
+                    {(() => {
+                      const workedSplit = splitMinutesToHoursAndMinutes(row.workedMinutes);
+                      const diffSplit = splitMinutesToHoursAndMinutes(row.diffMinutes);
+                      return (
+                        <>
+                          <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                            <bdi dir="ltr">{workedSplit.hoursLabel}</bdi>
+                          </td>
+                          <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                            <bdi dir="ltr">{workedSplit.minutesLabel}</bdi>
+                          </td>
+                          <td
+                            className={`px-1.5 text-center tabular-nums whitespace-nowrap ${
+                              diffSplit.hoursValue > 0
+                                ? "text-emerald-600"
+                                : diffSplit.hoursValue < 0
+                                  ? "text-danger"
+                                  : "text-ink-2"
+                            }`}
+                          >
+                            <bdi dir="ltr">{diffSplit.hoursLabel}</bdi>
+                          </td>
+                          <td
+                            className={`px-1.5 text-center tabular-nums whitespace-nowrap ${
+                              diffSplit.minutesValue > 0
+                                ? "text-emerald-600"
+                                : diffSplit.minutesValue < 0
+                                  ? "text-danger"
+                                  : "text-ink-2"
+                            }`}
+                          >
+                            <bdi dir="ltr">{diffSplit.minutesLabel}</bdi>
+                          </td>
+                        </>
+                      );
+                    })()}
 
                     <td className="px-2 text-end font-semibold tabular-nums">
                       <bdi dir="ltr">{formatExactDecimal(row.dayEarned)}</bdi>
@@ -2440,16 +2525,28 @@ function AttendanceSheetCard({
                 <td colSpan={6} className="px-2">
                   الإجمالي
                 </td>
-                <td className="px-2 text-end tabular-nums">
-                  <bdi dir="ltr">{formatMinutesAsHoursText(summary.totalWorkedMinutes)}</bdi>
-                </td>
-                <td className="px-2 text-end tabular-nums">
-                  <bdi dir="ltr">
-                    {formatMinutesAsHoursText(
-                      summary.totalWorkedMinutes - summary.totalExpectedMinutes,
-                    )}
-                  </bdi>
-                </td>
+                {(() => {
+                  const totWorked = splitMinutesToHoursAndMinutes(summary.totalWorkedMinutes);
+                  const totDiff = splitMinutesToHoursAndMinutes(
+                    summary.totalWorkedMinutes - summary.totalExpectedMinutes,
+                  );
+                  return (
+                    <>
+                      <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                        <bdi dir="ltr">{totWorked.hoursLabel}</bdi>
+                      </td>
+                      <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                        <bdi dir="ltr">{totWorked.minutesLabel}</bdi>
+                      </td>
+                      <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                        <bdi dir="ltr">{totDiff.hoursLabel}</bdi>
+                      </td>
+                      <td className="px-1.5 text-center tabular-nums whitespace-nowrap">
+                        <bdi dir="ltr">{totDiff.minutesLabel}</bdi>
+                      </td>
+                    </>
+                  );
+                })()}
                 <td className="px-2 text-end tabular-nums">
                   <bdi dir="ltr">{formatExactDecimal(summary.totalEarned)}</bdi>
                 </td>
