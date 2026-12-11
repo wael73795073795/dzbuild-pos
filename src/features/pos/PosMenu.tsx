@@ -30,7 +30,7 @@ import { useLogout } from "@/lib/ipc/auth";
 import { usePriceLevels } from "@/lib/ipc/catalog";
 import { useCloudStatus } from "@/lib/ipc/cloud";
 import { usePackState } from "@/lib/ipc/pack-state";
-import type { Permission } from "@/lib/ipc/types";
+import type { Permission, Session } from "@/lib/ipc/types";
 import { ariaKey, keyLabel } from "@/lib/key-map";
 import { localizedName } from "@/lib/names";
 import {
@@ -207,7 +207,15 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
   };
 }
 
-export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void }) {
+export function PosMenu({
+  ctx,
+  sessionProp,
+  onClose,
+}: {
+  ctx?: PosContext;
+  sessionProp?: Session;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const lang = useLang();
   const navigate = useNavigate();
@@ -219,7 +227,10 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   const docLang = useCart((s) => s.lang);
   const hasLines = useCart((s) => s.lines.length > 0);
   const exchanging = useCart((s) => s.exchange !== null);
-  const can = (permission: Permission) => ctx.session.permissions.includes(permission);
+
+  const activeSession = ctx?.session ?? sessionProp;
+  const can = (permission: Permission) =>
+    Boolean(activeSession?.permissions.includes(permission));
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const [menuPlugin, setMenuPlugin] = useState<RegisteredPlugin | undefined>(() =>
@@ -276,9 +287,14 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
   };
 
   const item = "justify-start";
-  const on = (module: (typeof ctx.modules)[number]) => ctx.modules.includes(module);
-  const activeModules = packStateModules && packStateModules.length > 0 ? packStateModules : ctx.modules;
-  const railShortcuts = visibleItems(ctx.session, activeModules, cloudStatus?.linked === true);
+  const baseModules = ctx?.modules ?? [];
+  const on = (moduleName: string) =>
+    baseModules.includes(moduleName as (typeof baseModules)[number]);
+  const activeModules =
+    packStateModules && packStateModules.length > 0 ? packStateModules : baseModules;
+  const railShortcuts = activeSession
+    ? visibleItems(activeSession, activeModules, cloudStatus?.linked === true)
+    : [];
   const unseenOrders = cloudStatus?.unseenOrders ?? 0;
   const pluginsLabel = "الإضافات";
 
@@ -429,7 +445,6 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
       pinned: false,
     });
     setPickerSlotIndex(null);
-    // Once a plus card is assigned, spawn another distinct plus slot after it
     setPlusSlotsCount((prev) => Math.max(prev, slotIdx + 2));
   };
 
@@ -900,98 +915,102 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
         </div>
 
         <div className="flex flex-col gap-3">
-          <Button className={item} onClick={() => ctx.open({ kind: "openItem" })}>
-            {t("pos:menu.openItem")}
-          </Button>
-          {ctx.session.permissions.includes("sales.create") ? (
-            <Button
-              className={item}
-              onClick={() => ctx.open({ kind: "quote" })}
-              shortcut="Control+D"
-              shortcutLabel={t("common:keys.ctrlD")}
-            >
-              {t("billing:offer.menu")}
-            </Button>
+          {ctx ? (
+            <>
+              <Button className={item} onClick={() => ctx.open({ kind: "openItem" })}>
+                {t("pos:menu.openItem")}
+              </Button>
+              {can("sales.create") ? (
+                <Button
+                  className={item}
+                  onClick={() => ctx.open({ kind: "quote" })}
+                  shortcut="Control+D"
+                  shortcutLabel={t("common:keys.ctrlD")}
+                >
+                  {t("billing:offer.menu")}
+                </Button>
+              ) : null}
+              {on("instalments") && can("sales.create") ? (
+                <Button className={item} disabled={exchanging} onClick={() => ctx.open({ kind: "instalment" })}>
+                  {t("pos:menu.instalment")}
+                </Button>
+              ) : null}
+              {on("orders") && can("documents.quote") ? (
+                <Button
+                  className={item}
+                  disabled={!hasLines || exchanging}
+                  onClick={() => ctx.open({ kind: "order" })}
+                >
+                  {t("pos:menu.order")}
+                </Button>
+              ) : null}
+              {on("gift_vouchers") && can("sales.create") ? (
+                <Button
+                  className={item}
+                  onClick={() => ctx.open({ kind: "giftVoucher" })}
+                  shortcut={ariaKey(ctx.keys.gift_voucher)}
+                  shortcutLabel={keyLabel(ctx.keys.gift_voucher, t)}
+                >
+                  {t("pos:menu.giftVoucher")}
+                </Button>
+              ) : null}
+              {on("flexy") ? (
+                <Button
+                  className={item}
+                  onClick={() => ctx.open({ kind: "pack", view: { kind: "flexy" } })}
+                  shortcut={ariaKey(ctx.keys.flexy)}
+                  shortcutLabel={keyLabel(ctx.keys.flexy, t)}
+                >
+                  {t("pos:menu.flexy")}
+                </Button>
+              ) : null}
+              {on("department_keys") ? (
+                <Button
+                  className={item}
+                  onClick={() => {
+                    ctx.toggleDepartments();
+                    onClose();
+                  }}
+                  shortcut={ariaKey(ctx.keys.department_keys)}
+                  shortcutLabel={keyLabel(ctx.keys.department_keys, t)}
+                >
+                  {t("pos:menu.departments")}
+                </Button>
+              ) : null}
+              {on("delivery_rounds") ? (
+                <Button className={item} onClick={() => ctx.open({ kind: "pack", view: { kind: "van" } })}>
+                  {t("pos:menu.van")}
+                </Button>
+              ) : null}
+              <Button
+                className={item}
+                onClick={() => ctx.open({ kind: "price" })}
+                shortcut={ariaKey(ctx.keys.price_check)}
+                shortcutLabel={keyLabel(ctx.keys.price_check, t)}
+              >
+                {t("pos:menu.priceCheck")}
+              </Button>
+              <Button
+                className={item}
+                onClick={() => ctx.open({ kind: "held" })}
+                shortcut={ariaKey(ctx.keys.held)}
+                shortcutLabel={keyLabel(ctx.keys.held, t)}
+              >
+                {t("pos:menu.held")}
+              </Button>
+              <Button
+                className={item}
+                onClick={() => {
+                  useCart.getState().repeatLast();
+                  onClose();
+                }}
+                shortcut={ariaKey(ctx.keys.repeat_last)}
+                shortcutLabel={keyLabel(ctx.keys.repeat_last, t)}
+              >
+                {t("pos:menu.repeat")}
+              </Button>
+            </>
           ) : null}
-          {on("instalments") && can("sales.create") ? (
-            <Button className={item} disabled={exchanging} onClick={() => ctx.open({ kind: "instalment" })}>
-              {t("pos:menu.instalment")}
-            </Button>
-          ) : null}
-          {on("orders") && can("documents.quote") ? (
-            <Button
-              className={item}
-              disabled={!hasLines || exchanging}
-              onClick={() => ctx.open({ kind: "order" })}
-            >
-              {t("pos:menu.order")}
-            </Button>
-          ) : null}
-          {on("gift_vouchers") && can("sales.create") ? (
-            <Button
-              className={item}
-              onClick={() => ctx.open({ kind: "giftVoucher" })}
-              shortcut={ariaKey(ctx.keys.gift_voucher)}
-              shortcutLabel={keyLabel(ctx.keys.gift_voucher, t)}
-            >
-              {t("pos:menu.giftVoucher")}
-            </Button>
-          ) : null}
-          {on("flexy") ? (
-            <Button
-              className={item}
-              onClick={() => ctx.open({ kind: "pack", view: { kind: "flexy" } })}
-              shortcut={ariaKey(ctx.keys.flexy)}
-              shortcutLabel={keyLabel(ctx.keys.flexy, t)}
-            >
-              {t("pos:menu.flexy")}
-            </Button>
-          ) : null}
-          {on("department_keys") ? (
-            <Button
-              className={item}
-              onClick={() => {
-                ctx.toggleDepartments();
-                onClose();
-              }}
-              shortcut={ariaKey(ctx.keys.department_keys)}
-              shortcutLabel={keyLabel(ctx.keys.department_keys, t)}
-            >
-              {t("pos:menu.departments")}
-            </Button>
-          ) : null}
-          {on("delivery_rounds") ? (
-            <Button className={item} onClick={() => ctx.open({ kind: "pack", view: { kind: "van" } })}>
-              {t("pos:menu.van")}
-            </Button>
-          ) : null}
-          <Button
-            className={item}
-            onClick={() => ctx.open({ kind: "price" })}
-            shortcut={ariaKey(ctx.keys.price_check)}
-            shortcutLabel={keyLabel(ctx.keys.price_check, t)}
-          >
-            {t("pos:menu.priceCheck")}
-          </Button>
-          <Button
-            className={item}
-            onClick={() => ctx.open({ kind: "held" })}
-            shortcut={ariaKey(ctx.keys.held)}
-            shortcutLabel={keyLabel(ctx.keys.held, t)}
-          >
-            {t("pos:menu.held")}
-          </Button>
-          <Button
-            className={item}
-            onClick={() => {
-              useCart.getState().repeatLast();
-              onClose();
-            }}
-            shortcut={ariaKey(ctx.keys.repeat_last)}
-            shortcutLabel={keyLabel(ctx.keys.repeat_last, t)}
-          >
-            {t("pos:menu.repeat")}
-          </Button>
           <label htmlFor="pos-level" className="font-semibold">
             {t("pos:menu.priceLevel")}
           </label>
@@ -1010,7 +1029,7 @@ export function PosMenu({ ctx, onClose }: { ctx: PosContext; onClose: () => void
           </NativeSelect>
           <p className="font-semibold">{t("pos:menu.docLang")}</p>
           <LanguageToggle value={docLang} onChange={(l) => useCart.getState().setLang(l)} />
-          {hasLines ? (
+          {ctx && hasLines ? (
             confirmCancel ? (
               <Button variant="danger" className={item} onClick={() => void ctx.cancelSale().then(onClose)}>
                 {t("pos:menu.confirmCancel")}
