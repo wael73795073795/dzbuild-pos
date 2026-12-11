@@ -22,7 +22,6 @@ import {
   deleteAttendanceRecord,
   exportAttendanceToExcelCsv,
   formatExactDecimal,
-  formatMinutesAsHoursText,
   splitMinutesToHoursAndMinutes,
   roundToTwoDecimals,
   formatReadableDateArabic,
