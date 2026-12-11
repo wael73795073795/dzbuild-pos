@@ -39,8 +39,15 @@ function isEditableOrModalTarget(target: EventTarget | null): boolean {
 
 function isPosQuickReturnShortcut(event: KeyboardEvent): boolean {
   if (!event.ctrlKey || event.altKey || event.metaKey) return false;
-  // Fixed physical English 'B' key (KeyB) regardless of active keyboard layout (EN/AR) or printed Arabic character
-  return event.code === "KeyB" || event.key.toLowerCase() === "b";
+  // Physical 'B' key (KeyB / keyCode 66) works whether CapsLock/Shift is on or off,
+  // and regardless of active keyboard layout (EN/AR: 'b', 'B', or 'لا' on KeyB).
+  const keyLower = event.key.toLowerCase();
+  return (
+    event.code === "KeyB" ||
+    event.keyCode === 66 ||
+    keyLower === "b" ||
+    event.key === "لا"
+  );
 }
 
 export function AppShell({ session }: { session: Session }) {
@@ -56,14 +63,13 @@ export function AppShell({ session }: { session: Session }) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      // Quick return to POS screen from any screen using Ctrl+B (English 'b'/'B', Arabic 'ب', or KeyB)
+      // Capture-phase Ctrl+B quick return to POS screen from anywhere (even inside inputs/dialogs)
       if (isPosQuickReturnShortcut(event)) {
-        if (!isEditableOrModalTarget(event.target)) {
-          event.preventDefault();
-          setMenuOpen(false);
-          void navigate("/pos");
-          return;
-        }
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+        void navigate("/pos");
+        return;
       }
 
       if (event.key === "Escape") {
@@ -100,8 +106,9 @@ export function AppShell({ session }: { session: Session }) {
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Use capture: true so browser/webview or child components cannot swallow Ctrl+B before AppShell sees it
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [menuOpen, navigate, selectedIndex]);
 
   const openPosMenu = () => {
@@ -148,7 +155,7 @@ export function AppShell({ session }: { session: Session }) {
         </main>
       </div>
 
-      {/* Global hotkey hook (Esc opens POS Menu on any screen; Ctrl+B / Ctrl+ب jumps straight to /pos) */}
+      {/* Global hotkey hook (Esc opens POS Menu on any screen; Ctrl+B jumps straight to /pos) */}
       <button
         type="button"
         aria-hidden="true"
