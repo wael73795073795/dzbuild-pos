@@ -480,6 +480,24 @@ export function computeWorkedMinutes(checkIn24: string | null, checkOut24: strin
   return diff;
 }
 
+export function splitMinutesToHoursAndMinutes(totalMinutes: number): {
+  hoursValue: number;
+  minutesValue: number;
+  hoursLabel: string;
+  minutesLabel: string;
+} {
+  const sign = totalMinutes < 0 ? -1 : 1;
+  const abs = Math.abs(Math.round(totalMinutes || 0));
+  const h = Math.floor(abs / 60) * sign;
+  const m = (abs % 60) * sign;
+  return {
+    hoursValue: h,
+    minutesValue: m,
+    hoursLabel: toWesternDigits(`${h} س`),
+    minutesLabel: toWesternDigits(`${m} د`),
+  };
+}
+
 export function formatMinutesAsHoursText(totalMinutes: number): string {
   const sign = totalMinutes < 0 ? "-" : "";
   const abs = Math.abs(Math.round(totalMinutes));
