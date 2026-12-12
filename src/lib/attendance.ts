@@ -712,41 +712,6 @@ export function escapeHtml(val: string | number): string {
     .replace(/'/g, "&#39;");
 }
 
-function buildFallbackAvatarDataUrl(name: string, size = 140): string {
-  try {
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return "";
-
-    ctx.fillStyle = "#1E3A5F";
-    ctx.fillRect(0, 0, size, size);
-
-    ctx.strokeStyle = "#93C5FD";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, size - 4, size - 4);
-
-    const initials =
-      name
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((part) => part[0] ?? "")
-        .join("")
-        .toUpperCase() || "؟";
-
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = `bold ${Math.round(size * 0.38)}px Tahoma, Arial, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(initials, size / 2, size / 2 + 2);
-
-    return canvas.toDataURL("image/png");
-  } catch {
-    return "";
-  }
-}
 
 
 function crc32Table(): Uint32Array {
