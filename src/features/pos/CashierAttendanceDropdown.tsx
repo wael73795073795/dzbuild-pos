@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { CalendarCheck, ChevronDown, Clock, ShieldAlert, UserCheck } from "lucide-react";
+import { CalendarCheck, ChevronDown, Clock, Palmtree, ShieldAlert, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStaff } from "@/lib/ipc/staff";
 import {
+  composeNoteWithShift,
   decimalAndMeridiemTo24h,
   EMPLOYEE_SHIFT_EVENT_NAME,
   type EmployeeShiftType,
@@ -11,11 +12,13 @@ import {
   getEmployeeShiftLabel,
   getShiftDefaultMeridiems,
   inspectAttendanceDate,
+  isRecordLeave,
   type Meridiem,
   readAllAttendanceRecords,
   resolveRecordShift,
   roundToTwoDecimals,
   setEmployeeShift,
+  stripShiftTagFromNote,
   time24hToDecimalAndMeridiem,
   todayDateString,
   upsertAttendanceRecord,
@@ -35,15 +38,15 @@ function parseExactNumber(raw: string): number | null {
     .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)))
     .replace(/،/g, ".")
+    .replace(/٫/g, ".")
+    .replace(/٬/g, "")
     .replace(/\s+/g, "");
 
   if (!normalized) return null;
 
-  // If there is a comma and a dot, treat comma as thousands separator
   if (normalized.includes(",") && normalized.includes(".")) {
     normalized = normalized.replace(/,/g, "");
   } else if (normalized.includes(",")) {
-    // If single comma with up to 2 trailing digits, treat as decimal separator; otherwise thousands
     const parts = normalized.split(",");
     if (parts.length === 2 && parts[1]!.length > 0 && parts[1]!.length <= 2) {
       normalized = `${parts[0]}.${parts[1]}`;
@@ -54,14 +57,13 @@ function parseExactNumber(raw: string): number | null {
 
   const parsed = Number(normalized);
   if (!Number.isFinite(parsed)) return null;
-  return parsed;
+  return roundToTwoDecimals(parsed);
 }
 
 /**
- * Quick POS attendance/advance/deduction dropdown:
+ * Quick POS attendance/leave/advance/deduction dropdown:
  * Stays accessible on SaleScreen without permission gating so cashiers can
- * record daily attendance smoothly, while enforcing date verification/confirmation
- * against wrong or unconfirmed dates and syncing employee shift meridiems.
+ * record daily attendance, leave ("إجازة"), advances, and deductions smoothly.
  */
 export function CashierAttendanceDropdown({
   onSaved,
@@ -101,26 +103,26 @@ export function CashierAttendanceDropdown({
   const syncShiftAndFields = (userId: string, targetDate: string) => {
     if (!userId) return;
     const existing = getExistingDayRecord(userId, targetDate);
-    const resolvedShift = existing
-      ? resolveRecordShift(existing)
-      : getEmployeeShift(userId);
+    const resolvedShift = existing ? resolveRecordShift(existing) : getEmployeeShift(userId);
     const defaults = getShiftDefaultMeridiems(resolvedShift);
 
     setShift(resolvedShift);
 
-    if (existing?.checkIn24) {
+    if (existing && !isRecordLeave(existing) && existing.checkIn24) {
       const parsedIn = time24hToDecimalAndMeridiem(existing.checkIn24);
       setCheckInDec(parsedIn.decimalText);
       setCheckInMeridiem(parsedIn.meridiem);
     } else {
+      setCheckInDec("");
       setCheckInMeridiem(defaults.checkIn);
     }
 
-    if (existing?.checkOut24) {
+    if (existing && !isRecordLeave(existing) && existing.checkOut24) {
       const parsedOut = time24hToDecimalAndMeridiem(existing.checkOut24);
       setCheckOutDec(parsedOut.decimalText);
       setCheckOutMeridiem(parsedOut.meridiem);
     } else {
+      setCheckOutDec("");
       setCheckOutMeridiem(defaults.checkOut);
     }
   };
@@ -211,6 +213,39 @@ export function CashierAttendanceDropdown({
     return true;
   };
 
+  const handleRecordLeave = () => {
+    if (!activeEmployee) {
+      toast.error("اختر موظفاً أولاً");
+      return;
+    }
+    if (!ensureDateIsVerified()) return;
+
+    const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
+    const currentAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
+    const currentDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
+    const cleanNote = stripShiftTagFromNote(existing?.note);
+    const leaveNoteText = cleanNote ? `إجازة — ${cleanNote}` : "إجازة";
+
+    upsertAttendanceRecord({
+      userId: activeEmployee.userId,
+      date: entryDate,
+      dateConfirmed: true,
+      shift,
+      isLeave: true,
+      checkIn24: null,
+      checkOut24: null,
+      advanceAmount: currentAdvance,
+      deductionAmount: currentDeduction,
+      note: composeNoteWithShift(leaveNoteText, shift, true),
+    });
+
+    setCheckInDec("");
+    setCheckOutDec("");
+    setLastConvertedInfo(`تم تسجيل «إجازة» لـ ${activeEmployee.displayName} بتاريخ ${entryDate} (بدون أجر)`);
+    toast.success(`تم تسجيل يوم ${entryDate} كـ «إجازة» لـ ${activeEmployee.displayName}`);
+    onSaved?.();
+  };
+
   const commitField = (
     field: "checkIn" | "checkOut" | "advance" | "deduction",
   ): boolean => {
@@ -236,11 +271,12 @@ export function CashierAttendanceDropdown({
         date: entryDate,
         dateConfirmed: true,
         shift,
+        isLeave: false,
         checkIn24: t24,
         checkOut24: existing?.checkOut24,
         advanceAmount: currentAdvance,
         deductionAmount: currentDeduction,
-        note: existing?.note ?? "",
+        note: composeNoteWithShift(stripShiftTagFromNote(existing?.note), shift, false),
       });
       setLastConvertedInfo(`حضور ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل حضور ${activeEmployee.displayName} (${t24})`);
@@ -261,11 +297,12 @@ export function CashierAttendanceDropdown({
         date: entryDate,
         dateConfirmed: true,
         shift,
+        isLeave: false,
         checkIn24: existing?.checkIn24,
         checkOut24: t24,
         advanceAmount: currentAdvance,
         deductionAmount: currentDeduction,
-        note: existing?.note ?? "",
+        note: composeNoteWithShift(stripShiftTagFromNote(existing?.note), shift, false),
       });
       setLastConvertedInfo(`انصراف ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل انصراف ${activeEmployee.displayName} (${t24})`);
@@ -282,13 +319,15 @@ export function CashierAttendanceDropdown({
         return false;
       }
       const nextAdvance = roundToTwoDecimals(currentAdvance + amt);
+      const existingLeave = isRecordLeave(existing);
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
         shift,
-        checkIn24: existing?.checkIn24,
-        checkOut24: existing?.checkOut24,
+        isLeave: existingLeave,
+        checkIn24: existingLeave ? null : existing?.checkIn24,
+        checkOut24: existingLeave ? null : existing?.checkOut24,
         advanceAmount: nextAdvance,
         deductionAmount: currentDeduction,
         note: existing?.note ?? "",
@@ -309,13 +348,15 @@ export function CashierAttendanceDropdown({
       return false;
     }
     const nextDeduction = roundToTwoDecimals(currentDeduction + ded);
+    const existingLeave = isRecordLeave(existing);
     upsertAttendanceRecord({
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
       shift,
-      checkIn24: existing?.checkIn24,
-      checkOut24: existing?.checkOut24,
+      isLeave: existingLeave,
+      checkIn24: existingLeave ? null : existing?.checkIn24,
+      checkOut24: existingLeave ? null : existing?.checkOut24,
       advanceAmount: currentAdvance,
       deductionAmount: nextDeduction,
       note: existing?.note ?? "",
@@ -337,14 +378,17 @@ export function CashierAttendanceDropdown({
     const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
     let nextAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
     let nextDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
+    const hasTimeInput = Boolean(checkInDec.trim() || checkOutDec.trim());
+    const leaveFlag = hasTimeInput ? false : isRecordLeave(existing);
 
     const patch: Parameters<typeof upsertAttendanceRecord>[0] = {
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
       shift,
-      checkIn24: existing?.checkIn24,
-      checkOut24: existing?.checkOut24,
+      isLeave: leaveFlag,
+      checkIn24: leaveFlag ? null : existing?.checkIn24,
+      checkOut24: leaveFlag ? null : existing?.checkOut24,
       advanceAmount: nextAdvance,
       deductionAmount: nextDeduction,
       note: existing?.note ?? "",
@@ -432,8 +476,8 @@ export function CashierAttendanceDropdown({
       {open ? (
         <div
           role="dialog"
-          aria-label="حضور وانصراف وسلف وخصومات"
-          className="absolute start-0 top-full z-50 mt-1 w-[360px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
+          aria-label="حضور وانصراف وإجازة وسلف وخصومات"
+          className="absolute start-0 top-full z-50 mt-1 w-[368px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
         >
           <form onSubmit={handleFormSubmit} className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between border-b border-line pb-1.5">
@@ -654,26 +698,43 @@ export function CashierAttendanceDropdown({
               </div>
             ) : null}
 
-            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
               <button
                 type="button"
-                onClick={() => setOpen(false)}
-                className="h-7 rounded-lg border border-line bg-surface-2 px-2.5 font-semibold text-ink-2 hover:text-ink"
-              >
-                إغلاق
-              </button>
-              <button
-                type="submit"
                 disabled={!dateCheck.isTrusted}
+                onClick={handleRecordLeave}
                 className={cn(
-                  "h-7 rounded-lg px-3 font-bold transition-colors",
+                  "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 font-bold transition-colors",
                   dateCheck.isTrusted
-                    ? "bg-amber-400 text-slate-950 hover:bg-amber-300"
-                    : "cursor-not-allowed bg-slate-500/30 text-ink-2",
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                    : "cursor-not-allowed border-line bg-surface-2 text-ink-2",
                 )}
               >
-                حفظ الكل
+                <Palmtree aria-hidden className="size-3.5" />
+                <span>إجازة</span>
               </button>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="h-7 rounded-lg border border-line bg-surface-2 px-2.5 font-semibold text-ink-2 hover:text-ink"
+                >
+                  إغلاق
+                </button>
+                <button
+                  type="submit"
+                  disabled={!dateCheck.isTrusted}
+                  className={cn(
+                    "h-7 rounded-lg px-3 font-bold transition-colors",
+                    dateCheck.isTrusted
+                      ? "bg-amber-400 text-slate-950 hover:bg-amber-300"
+                      : "cursor-not-allowed bg-slate-500/30 text-ink-2",
+                  )}
+                >
+                  حفظ الكل
+                </button>
+              </div>
             </div>
           </form>
         </div>
