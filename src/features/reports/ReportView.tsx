@@ -72,7 +72,6 @@ function enumerateDatesInclusive(fromDate: string, toDate: string): string[] {
   const s = start.getTime() <= end.getTime() ? start : end;
   const e = start.getTime() <= end.getTime() ? end : start;
 
-  // Guard against overly huge ranges (max 366 days)
   const out: string[] = [];
   const cur = new Date(s.getFullYear(), s.getMonth(), s.getDate());
   const limit = 366;
@@ -247,9 +246,6 @@ async function exportReportAsExcel(params: {
   };
 }): Promise<void> {
   const { title, fromDate, toDate, employeeFilterLabel, rows, totals } = params;
-  // 15 columns (A..O) with dual headers:
-  // G..H: ساعات العمل الفعلي -> س, د
-  // I..J: فرق ساعات العمل -> س, د
   const colWidths = [13, 14, 18, 16, 16, 16, 11, 11, 11, 11, 14, 12, 12, 16, 22];
 
   type CellSpec = { col: number; row: number; val: string | number; type: "s" | "n"; style: number };
@@ -510,7 +506,6 @@ async function exportReportAsPng(params: {
   };
 }): Promise<void> {
   const { title, fromDate, toDate, employeeFilterLabel, rows, totals } = params;
-  // 15 columns matching the dual-header structure
   const colWidths = [88, 98, 135, 108, 118, 118, 56, 56, 56, 56, 98, 84, 84, 128, 150];
   const tableWidth = colWidths.reduce((a, b) => a + b, 0);
   const padX = 24;
@@ -597,7 +592,6 @@ async function exportReportAsPng(params: {
   });
   y += metaH + gapH;
 
-  // Draw dual header in RTL
   let rx = padX + tableWidth;
   const drawSingleHead = (colIdx: number, label: string) => {
     const w = colWidths[colIdx]!;
@@ -967,7 +961,6 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     const maxD = dates[dates.length - 1]!;
     const repaidMap = readRepaidMapForRange(minD, maxD);
 
-    // Cache monthly summaries per employee+month
     const monthSummaryCache = new Map<string, ReturnType<typeof buildMonthlyAttendanceSheet>>();
     const getSummary = (uid: string, monthKey: string, monthlySalary: number | null | undefined) => {
       const ck = `${uid}::${monthKey}`;
@@ -1054,12 +1047,8 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       }
     }
 
-    if (selectedEmployeeId !== "ALL") {
-      return result.filter((row) => row.advanceAmount > 0);
-    }
-
     return result;
-  }, [fromDate, toDate, selectedEmployeeId, targetEmployees, sheetTick]);
+  }, [fromDate, toDate, targetEmployees, sheetTick]);
 
   const totals = useMemo(() => {
     return {
@@ -1072,27 +1061,35 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   }, [unifiedRows]);
 
   const handleExportExcel = async () => {
-    await exportReportAsExcel({
-      title: info.title,
-      fromDate,
-      toDate,
-      employeeFilterLabel,
-      rows: unifiedRows,
-      totals,
-    });
-    toast.success("تم تصدير التقرير إلى ملف Excel بنجاح");
+    try {
+      await exportReportAsExcel({
+        title: info.title,
+        fromDate,
+        toDate,
+        employeeFilterLabel,
+        rows: unifiedRows,
+        totals,
+      });
+      toast.success("تم تصدير التقرير إلى ملف Excel بنجاح");
+    } catch {
+      toast.error("تعذر تصدير ملف Excel");
+    }
   };
 
   const handleExportPng = async () => {
-    await exportReportAsPng({
-      title: info.title,
-      fromDate,
-      toDate,
-      employeeFilterLabel,
-      rows: unifiedRows,
-      totals,
-    });
-    toast.success("تم حفظ التقرير كصورة PNG بنجاح");
+    try {
+      await exportReportAsPng({
+        title: info.title,
+        fromDate,
+        toDate,
+        employeeFilterLabel,
+        rows: unifiedRows,
+        totals,
+      });
+      toast.success("تم حفظ التقرير كصورة PNG بنجاح");
+    } catch {
+      toast.error("تعذر حفظ التقرير كصورة PNG");
+    }
   };
 
   const handleExportPdf = () => {
@@ -1118,7 +1115,6 @@ function ReportScreen({ info }: { info: ReportInfo }) {
           {view ? <p className="text-ink-2">{view.subtitle}</p> : null}
         </div>
 
-        {/* أزرار التصدير الثلاثة: Excel، صورة PNG، PDF */}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" onClick={() => void handleExportExcel()}>
             <FileSpreadsheet aria-hidden className="size-4 text-emerald-600" />
@@ -1136,7 +1132,6 @@ function ReportScreen({ info }: { info: ReportInfo }) {
         </div>
       </div>
 
-      {/* فلاتر التقرير الأساسية وفلاتر الفترة والموظف/الكاشير */}
       <ReportFilters info={info} value={filters} onChange={setFilters} />
 
       <Card className="p-4">
@@ -1189,7 +1184,6 @@ function ReportScreen({ info }: { info: ReportInfo }) {
         <Splash inline />
       ) : null}
 
-      {/* جدول موحد يعرض كل الأيام وكل الموظفين سطر بسطر حسب الفلاتر */}
       <Card className="overflow-hidden p-0">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-xs tabular-nums">
