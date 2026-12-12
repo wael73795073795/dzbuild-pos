@@ -28,7 +28,7 @@ import {
 } from "@/lib/attendance";
 import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import { useStaff } from "@/lib/ipc/staff";
-import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
+import type { ReportInfo, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
