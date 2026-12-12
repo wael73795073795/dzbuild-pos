@@ -2,6 +2,18 @@ export type Meridiem = "AM" | "PM";
 
 export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
 
+export type ExportPeriodMode = "worked_only" | "full_month" | "up_to_date" | "date_range";
+
+export interface ExportPeriodFilter {
+  mode: ExportPeriodMode;
+  /** Used when mode === "up_to_date" (YYYY-MM-DD) */
+  upToDate?: string;
+  /** Used when mode === "date_range" (YYYY-MM-DD) */
+  rangeFrom?: string;
+  /** Used when mode === "date_range" (YYYY-MM-DD) */
+  rangeTo?: string;
+}
+
 export interface DailyAttendanceRecord {
   id: string;
   userId: string;
@@ -13,6 +25,8 @@ export interface DailyAttendanceRecord {
   dateVerifiedAt?: number;
   /** Shift recorded on this specific day */
   shift?: EmployeeShiftType;
+  /** True when the employee is recorded as on leave / absent with 0 earned pay */
+  isLeave?: boolean;
   /** 24h format HH:mm, or null if not entered */
   checkIn24: string | null;
   /** 24h format HH:mm, or null if not entered */
@@ -38,6 +52,7 @@ export interface DateCheckResult {
 export interface ComputedDayRow {
   record: DailyAttendanceRecord;
   shift: EmployeeShiftType;
+  isLeave: boolean;
   workedMinutes: number;
   expectedMinutes: number;
   /** Difference in minutes: positive = overtime, negative = shortage */
@@ -183,14 +198,35 @@ export function parseRowShiftFromNote(
   return fallback;
 }
 
-export function stripShiftTagFromNote(note: string | undefined): string {
-  if (!note) return "";
-  return note.replace(/\s*\[shift:(morning|evening|between_shifts)\]\s*/g, " ").trim();
+export function isLeaveNote(note: string | undefined): boolean {
+  if (!note) return false;
+  return /\[leave\]/i.test(note) || /(^|\s)(إجازة|اجازة)(\s|$|\[)/i.test(note.trim());
 }
 
-export function composeNoteWithShift(note: string | undefined, shift: EmployeeShiftType): string {
+export function isRecordLeave(
+  record: Pick<DailyAttendanceRecord, "isLeave" | "note"> | undefined | null,
+): boolean {
+  if (!record) return false;
+  return Boolean(record.isLeave) || isLeaveNote(record.note);
+}
+
+export function stripShiftTagFromNote(note: string | undefined): string {
+  if (!note) return "";
+  return note
+    .replace(/\s*\[shift:(morning|evening|between_shifts)\]\s*/g, " ")
+    .replace(/\s*\[leave\]\s*/gi, " ")
+    .trim();
+}
+
+export function composeNoteWithShift(
+  note: string | undefined,
+  shift: EmployeeShiftType,
+  isLeave = false,
+): string {
   const cleanText = stripShiftTagFromNote(note);
-  return cleanText ? `${cleanText} [shift:${shift}]` : `[shift:${shift}]`;
+  const tags: string[] = [`[shift:${shift}]`];
+  if (isLeave) tags.push("[leave]");
+  return cleanText ? `${cleanText} ${tags.join(" ")}` : tags.join(" ");
 }
 
 export function resolveRecordShift(
@@ -271,10 +307,14 @@ export function readAllAttendanceRecords(): DailyAttendanceRecord[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.map((rec) => {
       const shift = resolveRecordShift(rec);
+      const leave = isRecordLeave(rec);
       return {
         ...rec,
         shift,
-        note: composeNoteWithShift(rec.note, shift),
+        isLeave: leave,
+        checkIn24: leave ? null : (rec.checkIn24 ?? null),
+        checkOut24: leave ? null : (rec.checkOut24 ?? null),
+        note: composeNoteWithShift(rec.note, shift, leave),
       };
     });
   } catch {
@@ -571,21 +611,39 @@ export function upsertAttendanceRecord(
           ? parseRowShiftFromNote(patch.note, resolveRecordShift(existing))
           : resolveRecordShift(existing);
 
+    const leaveFlag =
+      patch.isLeave !== undefined
+        ? Boolean(patch.isLeave)
+        : patch.note !== undefined
+          ? isLeaveNote(patch.note)
+          : isRecordLeave(existing);
+
     const rawNote = patch.note !== undefined ? patch.note : existing.note;
+    const nextCheckIn = leaveFlag
+      ? null
+      : patch.checkIn24 !== undefined
+        ? patch.checkIn24
+        : existing.checkIn24;
+    const nextCheckOut = leaveFlag
+      ? null
+      : patch.checkOut24 !== undefined
+        ? patch.checkOut24
+        : existing.checkOut24;
 
     const updated: DailyAttendanceRecord = {
       ...existing,
       ...patch,
       shift: resolvedShift,
+      isLeave: leaveFlag,
       dateConfirmed: confirmed,
       dateVerifiedAt: confirmed ? (patch.dateVerifiedAt ?? now) : existing.dateVerifiedAt,
-      checkIn24: patch.checkIn24 !== undefined ? patch.checkIn24 : existing.checkIn24,
-      checkOut24: patch.checkOut24 !== undefined ? patch.checkOut24 : existing.checkOut24,
+      checkIn24: nextCheckIn,
+      checkOut24: nextCheckOut,
       advanceAmount:
         patch.advanceAmount !== undefined ? patch.advanceAmount : existing.advanceAmount,
       deductionAmount:
         patch.deductionAmount !== undefined ? patch.deductionAmount : existing.deductionAmount,
-      note: composeNoteWithShift(rawNote, resolvedShift),
+      note: composeNoteWithShift(rawNote, resolvedShift, leaveFlag),
       updatedAt: now,
     };
     const next = [...all];
@@ -601,18 +659,21 @@ export function upsertAttendanceRecord(
         ? parseRowShiftFromNote(patch.note, getEmployeeShift(patch.userId))
         : getEmployeeShift(patch.userId);
 
+  const createdLeave = Boolean(patch.isLeave) || isLeaveNote(patch.note);
+
   const created: DailyAttendanceRecord = {
     id: `${patch.userId}_${patch.date}`,
     userId: patch.userId,
     date: patch.date,
     shift: createdShift,
+    isLeave: createdLeave,
     dateConfirmed: confirmed,
     dateVerifiedAt: confirmed ? now : undefined,
-    checkIn24: patch.checkIn24 ?? null,
-    checkOut24: patch.checkOut24 ?? null,
+    checkIn24: createdLeave ? null : (patch.checkIn24 ?? null),
+    checkOut24: createdLeave ? null : (patch.checkOut24 ?? null),
     advanceAmount: patch.advanceAmount ?? 0,
     deductionAmount: patch.deductionAmount ?? 0,
-    note: composeNoteWithShift(patch.note ?? "", createdShift),
+    note: composeNoteWithShift(patch.note ?? "", createdShift, createdLeave),
     updatedAt: now,
   };
   const next = [...all, created];
@@ -650,12 +711,13 @@ export function buildMonthlyAttendanceSheet(params: {
 
   const rows: ComputedDayRow[] = monthRecords.map((rec) => {
     const recShift = resolveRecordShift(rec);
-    const workedMinutes = computeWorkedMinutes(rec.checkIn24, rec.checkOut24);
-    const hasAttendance = workedMinutes > 0;
+    const leaveDay = isRecordLeave(rec);
+    const workedMinutes = leaveDay ? 0 : computeWorkedMinutes(rec.checkIn24, rec.checkOut24);
+    const hasAttendance = !leaveDay && workedMinutes > 0;
     const expectedMinutes = hasAttendance ? rates.expectedDailyMinutes : 0;
     const diffMinutes = hasAttendance ? workedMinutes - expectedMinutes : 0;
 
-    const dayEarnedExact = workedMinutes * rates.minuteRate;
+    const dayEarnedExact = leaveDay ? 0 : workedMinutes * rates.minuteRate;
     const advanceAmount = roundToTwoDecimals(rec.advanceAmount || 0);
     const deductionAmount = roundToTwoDecimals(rec.deductionAmount || 0);
 
@@ -675,9 +737,13 @@ export function buildMonthlyAttendanceSheet(params: {
       record: {
         ...rec,
         shift: recShift,
-        note: composeNoteWithShift(rec.note, recShift),
+        isLeave: leaveDay,
+        checkIn24: leaveDay ? null : rec.checkIn24,
+        checkOut24: leaveDay ? null : rec.checkOut24,
+        note: composeNoteWithShift(rec.note, recShift, leaveDay),
       },
       shift: recShift,
+      isLeave: leaveDay,
       workedMinutes,
       expectedMinutes,
       diffMinutes,
@@ -703,6 +769,57 @@ export function buildMonthlyAttendanceSheet(params: {
   };
 }
 
+export function filterMonthDatesByPeriod(
+  monthKey: string,
+  daysInMonth: number,
+  recordedDates: string[],
+  filter?: ExportPeriodFilter,
+): string[] {
+  const mode: ExportPeriodMode = filter?.mode ?? "worked_only";
+  const allMonthDates: string[] = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    allMonthDates.push(`${monthKey}-${String(d).padStart(2, "0")}`);
+  }
+
+  if (mode === "full_month") {
+    return allMonthDates;
+  }
+
+  if (mode === "up_to_date") {
+    const target = filter?.upToDate && /^\d{4}-\d{2}-\d{2}$/.test(filter.upToDate)
+      ? filter.upToDate
+      : `${monthKey}-${String(daysInMonth).padStart(2, "0")}`;
+    return allMonthDates.filter((dt) => dt <= target);
+  }
+
+  if (mode === "date_range") {
+    const from = filter?.rangeFrom && /^\d{4}-\d{2}-\d{2}$/.test(filter.rangeFrom)
+      ? filter.rangeFrom
+      : allMonthDates[0] ?? "";
+    const to = filter?.rangeTo && /^\d{4}-\d{2}-\d{2}$/.test(filter.rangeTo)
+      ? filter.rangeTo
+      : allMonthDates[allMonthDates.length - 1] ?? "";
+    const start = from <= to ? from : to;
+    const end = from <= to ? to : from;
+    return allMonthDates.filter((dt) => dt >= start && dt <= end);
+  }
+
+  // Default: "worked_only" -> أيام الحضور الفعلي أو السلف/الخصومات/الإجازات المسجلة فعلياً فقط
+  const uniqueRecorded = Array.from(new Set(recordedDates.filter((dt) => dt.startsWith(`${monthKey}-`)))).sort();
+  return uniqueRecorded;
+}
+
+export function getPeriodLabelArabic(
+  monthKey: string,
+  filter?: ExportPeriodFilter,
+): string {
+  const mode: ExportPeriodMode = filter?.mode ?? "worked_only";
+  if (mode === "full_month") return `الشهر كامل (${monthKey})`;
+  if (mode === "up_to_date") return `حتى تاريخ ${filter?.upToDate || monthKey}`;
+  if (mode === "date_range") return `من ${filter?.rangeFrom || "..."} إلى ${filter?.rangeTo || "..."}`;
+  return "الأيام الفعلية المسجلة فقط";
+}
+
 export function escapeHtml(val: string | number): string {
   return toWesternDigits(val ?? "")
     .replace(/&/g, "&amp;")
@@ -711,8 +828,6 @@ export function escapeHtml(val: string | number): string {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
-
-
 
 function crc32Table(): Uint32Array {
   const table = new Uint32Array(256);
@@ -751,8 +866,8 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
     const lv = new DataView(localHeader.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true); // UTF-8
-    lv.setUint16(8, 0, true); // STORE
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
     lv.setUint16(10, 0, true);
     lv.setUint16(12, 0x21, true);
     lv.setUint32(14, sum, true);
@@ -835,11 +950,11 @@ function colLetter(index0: number): string {
   return s;
 }
 
-
 export async function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   avatarDataUrl?: string | null;
   summary: MonthlyAttendanceSummary;
+  periodFilter?: ExportPeriodFilter;
   previousMonthBalance?: number;
   actualEmployeeSalary?: number;
   paidSalary?: number;
@@ -849,6 +964,7 @@ export async function exportAttendanceToExcelCsv(params: {
   const {
     employeeName,
     summary,
+    periodFilter,
     previousMonthBalance = 0,
     actualEmployeeSalary = roundToTwoDecimals(previousMonthBalance + summary.finalBalance),
     paidSalary = 0,
@@ -868,23 +984,8 @@ export async function exportAttendanceToExcelCsv(params: {
       ? `صافي ليه: ${formatExactDecimal(summary.finalBalance)}`
       : `صافي عليه: ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
 
-  // 15 columns (A..O) in RTL order:
-  // A(0): اليوم
-  // B(1): التاريخ
-  // C(2): تأكيد التاريخ
-  // D(3): الوردية
-  // E(4): وقت الحضور
-  // F(5): وقت الانصراف
-  // G(6): ساعات العمل الفعلي -> س
-  // H(7): ساعات العمل الفعلي -> د
-  // I(8): فرق ساعات العمل -> س
-  // J(9): فرق ساعات العمل -> د
-  // K(10): مستحق اليوم
-  // L(11): السلف
-  // M(12): الخصم
-  // N(13): صافي اليوم
-  // O(14): ملاحظات
-  const colWidths = [13, 14, 13, 16, 17, 17, 11, 11, 11, 11, 14, 12, 12, 18, 22];
+  // Widened columns so Arabic labels and currency values never clip
+  const colWidths = [14, 15, 14, 17, 18, 18, 11, 11, 11, 11, 15, 13, 13, 20, 26];
 
   type CellSpec = {
     col: number;
@@ -915,7 +1016,7 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(
     0,
     1,
-    `كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`,
+    `كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName} (${getPeriodLabelArabic(r.monthKey, periodFilter)})`,
     "s",
     1,
   );
@@ -944,7 +1045,7 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(12, 3, `${r.expectedDailyHours} ساعة`, "s", 3);
   addMerge(12, 3, 14, 3);
 
-  // Row 4: Daily rate, hourly rate, net result
+  // Row 4: Daily rate, hourly rate, net result (wider merge for netStatusText so "صافي عليه:" never clips)
   addCell(0, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
   addMerge(0, 4, 2, 4);
   addCell(3, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
@@ -961,7 +1062,6 @@ export async function exportAttendanceToExcelCsv(params: {
   addMerge(0, 5, 14, 5);
 
   // Rows 6 & 7: Dual-row table header
-  // Single-column headers span rows 6..7
   const singleCols: Array<{ col: number; label: string }> = [
     { col: 0, label: "اليوم" },
     { col: 1, label: "التاريخ" },
@@ -981,41 +1081,47 @@ export async function exportAttendanceToExcelCsv(params: {
     addMerge(sc.col, 6, sc.col, 7);
   }
 
-  // Group header 1: ساعات العمل الفعلي (cols 6..7) -> subheaders س, د
   addCell(6, 6, "ساعات العمل الفعلي", "s", 5);
   addCell(7, 6, "", "s", 5);
   addMerge(6, 6, 7, 6);
   addCell(6, 7, "س", "s", 5);
   addCell(7, 7, "د", "s", 5);
 
-  // Group header 2: فرق ساعات العمل (cols 8..9) -> subheaders س, د
   addCell(8, 6, "فرق ساعات العمل", "s", 5);
   addCell(9, 6, "", "s", 5);
   addMerge(8, 6, 9, 6);
   addCell(8, 7, "س", "s", 5);
   addCell(9, 7, "د", "s", 5);
 
-  // Build all days of the selected month (01 .. daysInMonth)
   const sortedExisting = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
   const recByDate = new Map<string, ComputedDayRow>();
   for (const rRow of sortedExisting) {
     recByDate.set(rRow.record.date, rRow);
   }
 
-  let currentRow = 8;
-  for (let dayNum = 1; dayNum <= r.daysInMonth; dayNum++) {
-    const dateStr = `${r.monthKey}-${String(dayNum).padStart(2, "0")}`;
-    const existingRow = recByDate.get(dateStr);
-    const rowStyle = (dayNum - 1) % 2 === 1 ? 6 : 0;
+  const targetDates = filterMonthDatesByPeriod(
+    r.monthKey,
+    r.daysInMonth,
+    sortedExisting.map((item) => item.record.date),
+    periodFilter,
+  );
 
-    const workedMinutes = existingRow ? existingRow.workedMinutes : 0;
-    const diffMinutes = existingRow ? existingRow.diffMinutes : 0;
+  let currentRow = 8;
+  targetDates.forEach((dateStr, idx) => {
+    const existingRow = recByDate.get(dateStr);
+    const rowStyle = idx % 2 === 1 ? 6 : 0;
+    const isLeaveDay = Boolean(existingRow?.isLeave);
+
+    const workedMinutes = existingRow && !isLeaveDay ? existingRow.workedMinutes : 0;
+    const diffMinutes = existingRow && !isLeaveDay ? existingRow.diffMinutes : 0;
     const workedSplit = splitMinutesToHoursAndMinutes(workedMinutes);
     const diffSplit = splitMinutesToHoursAndMinutes(diffMinutes);
-    const dayEarnedVal = existingRow ? roundToTwoDecimals(existingRow.dayEarned) : 0;
+    const dayEarnedVal = existingRow && !isLeaveDay ? roundToTwoDecimals(existingRow.dayEarned) : 0;
     const advanceVal = existingRow ? roundToTwoDecimals(existingRow.record.advanceAmount || 0) : 0;
     const deductionVal = existingRow ? roundToTwoDecimals(existingRow.record.deductionAmount || 0) : 0;
-    const dayNetVal = existingRow ? roundToTwoDecimals(existingRow.dayNet ?? existingRow.runningBalance) : 0;
+    const dayNetVal = existingRow
+      ? roundToTwoDecimals(existingRow.dayNet ?? existingRow.runningBalance)
+      : 0;
 
     const balanceText =
       dayNetVal >= 0
@@ -1028,13 +1134,22 @@ export async function exportAttendanceToExcelCsv(params: {
         : "غير مؤكد"
       : "—";
     const rowShiftLabel = existingRow ? getEmployeeShiftLabel(existingRow.shift) : "—";
-    const checkInLabel = existingRow?.record.checkIn24
-      ? formatTime24ToArabic12h(existingRow.record.checkIn24)
-      : "—";
-    const checkOutLabel = existingRow?.record.checkOut24
-      ? formatTime24ToArabic12h(existingRow.record.checkOut24)
-      : "—";
-    const cleanNote = existingRow ? stripShiftTagFromNote(existingRow.record.note) : "";
+    const checkInLabel = isLeaveDay
+      ? "إجازة"
+      : existingRow?.record.checkIn24
+        ? formatTime24ToArabic12h(existingRow.record.checkIn24)
+        : "—";
+    const checkOutLabel = isLeaveDay
+      ? "إجازة"
+      : existingRow?.record.checkOut24
+        ? formatTime24ToArabic12h(existingRow.record.checkOut24)
+        : "—";
+    const rawCleanNote = existingRow ? stripShiftTagFromNote(existingRow.record.note) : "";
+    const noteText = isLeaveDay
+      ? rawCleanNote
+        ? `إجازة — ${rawCleanNote}`
+        : "إجازة (بدون أجر)"
+      : rawCleanNote;
 
     addCell(0, currentRow, weekday, "s", rowStyle);
     addCell(1, currentRow, dateStr, "s", rowStyle);
@@ -1062,11 +1177,10 @@ export async function exportAttendanceToExcelCsv(params: {
     addCell(11, currentRow, advanceVal, "n", 7);
     addCell(12, currentRow, deductionVal, "n", 7);
     addCell(13, currentRow, balanceText, "s", dayNetVal >= 0 ? 10 : 11);
-    addCell(14, currentRow, cleanNote, "s", rowStyle);
+    addCell(14, currentRow, noteText, "s", isLeaveDay ? 12 : rowStyle);
     currentRow++;
-  }
+  });
 
-  // Totals row
   const totalWorkedSplit = splitMinutesToHoursAndMinutes(summary.totalWorkedMinutes);
   const totalDiffMinutes = summary.totalWorkedMinutes - summary.totalExpectedMinutes;
   const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
@@ -1083,7 +1197,6 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(13, currentRow, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
   addMerge(13, currentRow, 14, currentRow);
 
-  // Separator + Settlement summary row
   const sepRow = currentRow + 1;
   addMerge(0, sepRow, 14, sepRow);
 
@@ -1109,7 +1222,6 @@ export async function exportAttendanceToExcelCsv(params: {
   );
   addMerge(13, settleRow, 14, settleRow);
 
-  // Build complete style map for every merged/non-empty cell so borders never break in Excel
   const cellMap = new Map<string, CellSpec>();
   for (const c of cells) {
     cellMap.set(`${c.col}:${c.row}`, c);
@@ -1147,12 +1259,12 @@ export async function exportAttendanceToExcelCsv(params: {
     }
     rCells.sort((a, b) => a.col - b.col);
 
-    let htAttr = ' ht="24" customHeight="1"';
-    if (rIdx === 1) htAttr = ' ht="34" customHeight="1"';
-    else if (rIdx >= 2 && rIdx <= 4) htAttr = ' ht="26" customHeight="1"';
+    let htAttr = ' ht="25" customHeight="1"';
+    if (rIdx === 1) htAttr = ' ht="36" customHeight="1"';
+    else if (rIdx >= 2 && rIdx <= 4) htAttr = ' ht="28" customHeight="1"';
     else if (rIdx === 5 || rIdx === sepRow) htAttr = ' ht="12" customHeight="1"';
-    else if (rIdx === 6 || rIdx === 7) htAttr = ' ht="26" customHeight="1"';
-    else if (rIdx === currentRow || rIdx === settleRow) htAttr = ' ht="28" customHeight="1"';
+    else if (rIdx === 6 || rIdx === 7) htAttr = ' ht="27" customHeight="1"';
+    else if (rIdx === currentRow || rIdx === settleRow) htAttr = ' ht="30" customHeight="1"';
 
     const cXml = rCells
       .map((c) => {
@@ -1185,7 +1297,7 @@ export async function exportAttendanceToExcelCsv(params: {
   <sheetViews>
     <sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/>
   </sheetViews>
-  <sheetFormatPr defaultRowHeight="24"/>
+  <sheetFormatPr defaultRowHeight="25"/>
   <cols>${colsXml}</cols>
   <sheetData>${sheetRowsXml.join("")}</sheetData>
   ${mergesXml}
@@ -1224,15 +1336,16 @@ export async function exportAttendanceToExcelCsv(params: {
   <numFmts count="1">
     <numFmt numFmtId="164" formatCode="#,##0.00"/>
   </numFmts>
-  <fonts count="6">
+  <fonts count="7">
     <font><sz val="10"/><name val="Tahoma"/><family val="2"/></font>
     <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Tahoma"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
     <font><b/><sz val="10"/><color rgb="FF047857"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FFB45309"/><name val="Tahoma"/><family val="2"/></font>
   </fonts>
-  <fills count="8">
+  <fills count="9">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
@@ -1241,6 +1354,7 @@ export async function exportAttendanceToExcelCsv(params: {
     <fill><patternFill patternType="solid"><fgColor rgb="FF0F4C81"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border>
@@ -1262,9 +1376,9 @@ export async function exportAttendanceToExcelCsv(params: {
       <bottom style="medium"><color rgb="FF1E3A5F"/></bottom>
     </border>
   </borders>
-  <cellXfs count="13">
+  <cellXfs count="14">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="164" fontId="3" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -1275,6 +1389,7 @@ export async function exportAttendanceToExcelCsv(params: {
     <xf numFmtId="164" fontId="3" fillId="7" borderId="2" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="164" fontId="5" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="164" fontId="3" fillId="3" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="8" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>`;
@@ -1300,7 +1415,137 @@ export async function exportAttendanceToExcelCsv(params: {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportAdvancesOnlyReport(params: {
+  employeeName: string;
+  monthKey: string;
+  daysInMonth: number;
+  rows: Array<{
+    date: string;
+    advanceAmount: number;
+    note?: string;
+    isLeave?: boolean;
+  }>;
+  periodFilter?: ExportPeriodFilter;
+  format?: "excel" | "html";
+}): void {
+  const { employeeName, monthKey, daysInMonth, rows, periodFilter, format = "html" } = params;
+  const byDate = new Map(rows.map((r) => [r.date, r]));
+  const dates = filterMonthDatesByPeriod(
+    monthKey,
+    daysInMonth,
+    rows.filter((r) => roundToTwoDecimals(r.advanceAmount) > 0).map((r) => r.date),
+    periodFilter,
+  );
+
+  // For advance-only report in default mode, show only days that actually have an advance > 0
+  const effectiveDates =
+    !periodFilter || periodFilter.mode === "worked_only"
+      ? dates.filter((dt) => roundToTwoDecimals(byDate.get(dt)?.advanceAmount ?? 0) > 0)
+      : dates;
+
+  const entries = effectiveDates.map((dt) => {
+    const item = byDate.get(dt);
+    const adv = roundToTwoDecimals(item?.advanceAmount ?? 0);
+    const cleanNote = stripShiftTagFromNote(item?.note);
+    return {
+      date: dt,
+      weekday: formatWeekdayArabic(dt) || "—",
+      advance: adv,
+      note: cleanNote || (item?.isLeave ? "إجازة" : "سلفة يومية"),
+    };
+  });
+
+  const totalAdv = roundToTwoDecimals(entries.reduce((acc, e) => acc + e.advance, 0));
+
+  if (format === "excel") {
+    const csvLines = [
+      "\uFEFFالتاريخ,اليوم,الموظف,قيمة السلفة,ملاحظات",
+      ...entries.map(
+        (e) =>
+          `"${toWesternDigits(e.date)}","${e.weekday}","${employeeName}","${formatExactDecimal(e.advance)}","${e.note.replace(/"/g, '""')}"`,
+      ),
+      `"الإجمالي","","${employeeName}","${formatExactDecimal(totalAdv)}","عدد الأيام: ${entries.length}"`,
+    ];
+    const blob = new Blob([csvLines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = toWesternDigits(`advances-${employeeName.replace(/\s+/g, "_")}-${monthKey}.csv`);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+
+  const rowsHtml =
+    entries.length === 0
+      ? `<tr><td colspan="4" style="padding:14px;color:#64748b;">لا توجد سلف مسجلة في هذه الفترة</td></tr>`
+      : entries
+          .map(
+            (e) => `<tr>
+              <td dir="ltr">${escapeHtml(e.date)}</td>
+              <td>${escapeHtml(e.weekday)}</td>
+              <td dir="ltr" style="font-weight:bold;color:#0f4c81;">${escapeHtml(formatExactDecimal(e.advance))}</td>
+              <td>${escapeHtml(e.note)}</td>
+            </tr>`,
+          )
+          .join("");
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>تقرير السلف — ${escapeHtml(employeeName)} (${escapeHtml(monthKey)})</title>
+  <style>
+    body { font-family: Tahoma, Arial, sans-serif; margin: 20px; background: #f8fafc; color: #0f172a; }
+    .card { max-width: 780px; margin: auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px; }
+    h1 { margin: 0 0 6px; font-size: 18px; color: #1e3a5f; }
+    .sub { font-size: 12.5px; color: #475569; margin-bottom: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: center; }
+    th { background: #0f4c81; color: #fff; }
+    tfoot td { background: #dbeafe; font-weight: bold; border-top: 2px solid #1e3a5f; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>تقرير السلف — ${escapeHtml(employeeName)}</h1>
+    <div class="sub">الشهر: ${escapeHtml(monthKey)} | الفترة: ${escapeHtml(getPeriodLabelArabic(monthKey, periodFilter))}</div>
+    <table>
+      <thead>
+        <tr>
+          <th>التاريخ</th>
+          <th>اليوم</th>
+          <th>قيمة السلفة</th>
+          <th>ملاحظات</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">إجمالي السلف (${toWesternDigits(entries.length)} يوم)</td>
+          <td dir="ltr">${escapeHtml(formatExactDecimal(totalAdv))}</td>
+          <td>سلف فقط</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</body>
+</html>`;
+
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = toWesternDigits(`advances-${employeeName.replace(/\s+/g, "_")}-${monthKey}.html`);
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function computeLoanAdvancesForEmployee(params: {
