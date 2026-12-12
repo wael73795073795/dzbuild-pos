@@ -37,7 +37,7 @@ import {
   upsertAttendanceRecord,
 } from "@/lib/attendance";
 import { type DateRange, rangeOf, today } from "@/lib/dates";
-import { formatAmountInput, formatDZD, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
+import { formatAmountInput, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
 import { useSession } from "@/lib/ipc/auth";
 import { useSetProfile, useShifts, useStaff } from "@/lib/ipc/staff";
 import type { Permission, ShiftRow, StaffProfile } from "@/lib/ipc/types";
@@ -477,7 +477,6 @@ function EmployeeFile({
   back: ReactNode;
 }) {
   const { t } = useTranslation();
-  const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
@@ -513,7 +512,6 @@ function EmployeeFile({
   }, [employee.userId, repayLedger, selectedMonth]);
 
   const monthAdvancesRecorded = roundToTwoDecimals(currentMonthSummaryForHeader.totalAdvances);
-  const totalAdvancesGross = roundToTwoDecimals(monthAdvancesRecorded + monthRepaidAmount);
   const monthDeductionsAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalDeductions);
   const monthEarnedAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalEarned);
 
@@ -523,10 +521,6 @@ function EmployeeFile({
     return roundToTwoDecimals(Math.min(monthEarnedAmount, grossOut));
   }, [monthAdvancesRecorded, monthDeductionsAmount, monthEarnedAmount]);
 
-  const remainingAdvancesAmount = roundToTwoDecimals(
-    Math.max(0, currentMonthSummaryForHeader.totalAdvances - settledFromEarnings),
-  );
-  const netBalanceAfterSettlement = roundToTwoDecimals(currentMonthSummaryForHeader.finalBalance);
 
   useEffect(() => {
     const syncShift = (event: Event) => {
@@ -827,7 +821,6 @@ function ProfileCard({
   onShiftChange: (nextShift: EmployeeShiftType) => void;
 }) {
   const { t } = useTranslation();
-  const lang = useLang();
   const errorText = useErrorText();
   const save = useSetProfile();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -3299,7 +3292,6 @@ export function Shifts({ userId }: { userId: string | null }) {
 
 function ShiftTable({ from, to, userId }: { from: string; to: string; userId: string | null }) {
   const { t } = useTranslation();
-  const lang = useLang();
   const errorText = useErrorText();
   const shifts = useShifts(from, to, userId);
   const rows: ShiftRow[] = shifts.data ?? [];
