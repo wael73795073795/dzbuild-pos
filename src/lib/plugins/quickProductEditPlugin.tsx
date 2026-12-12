@@ -567,7 +567,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         }
       }
 
-      const prodName = localizedName(data.target.product, uiLang);
+      const prodName = localizedName(data.target.product, uiLang) ?? "";
       host.notify(
         data.target.source === "cart"
           ? `تم تحديث «${prodName}» في شاشة البيع والمخزن بنجاح.`
@@ -621,7 +621,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     }
   };
 
-  const productTitle = target ? localizedName(target.product, uiLang) : null;
+  const productTitle = target ? (localizedName(target.product, uiLang) ?? "") : null;
   const rawProduct = target?.product as unknown as Record<string, unknown> | undefined;
   const oldCostPrice =
     typeof rawProduct?.costPrice === "number" ? rawProduct.costPrice : 0;
@@ -834,7 +834,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
                     <AlertTriangle aria-hidden className="size-4 shrink-0" />
                     <span>
                       تأكيد حفظ التعديل على «
-                      {localizedName(pendingConfirm.target.product, uiLang)}»؟
+                      {localizedName(pendingConfirm.target.product, uiLang) ?? ""}»؟
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 rounded bg-surface px-2.5 py-1.5 text-[11px]">
