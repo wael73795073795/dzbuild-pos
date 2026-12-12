@@ -748,53 +748,6 @@ function buildFallbackAvatarDataUrl(name: string, size = 140): string {
   }
 }
 
-async function prepareExcelAvatarPng(
-  avatarDataUrl: string | null | undefined,
-  employeeName: string,
-  size = 136,
-): Promise<string> {
-  if (!avatarDataUrl || !avatarDataUrl.trim()) {
-    return buildFallbackAvatarDataUrl(employeeName, size);
-  }
-
-  return await new Promise<string>((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      try {
-        const w = img.naturalWidth || img.width;
-        const h = img.naturalHeight || img.height;
-        if (!w || !h) {
-          resolve(avatarDataUrl);
-          return;
-        }
-        const side = Math.min(w, h);
-        const sx = (w - side) / 2;
-        const sy = (h - side) / 2;
-
-        const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(avatarDataUrl);
-          return;
-        }
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.fillRect(0, 0, size, size);
-        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-        resolve(canvas.toDataURL("image/png"));
-      } catch {
-        resolve(avatarDataUrl);
-      }
-    };
-    img.onerror = () => {
-      resolve(buildFallbackAvatarDataUrl(employeeName, size));
-    };
-    img.src = avatarDataUrl;
-  });
-}
 
 function crc32Table(): Uint32Array {
   const table = new Uint32Array(256);
@@ -917,21 +870,6 @@ function colLetter(index0: number): string {
   return s;
 }
 
-function dataUrlToPngBytes(dataUrl: string): Uint8Array | null {
-  try {
-    const commaIdx = dataUrl.indexOf(",");
-    if (commaIdx === -1) return null;
-    const base64 = dataUrl.slice(commaIdx + 1);
-    const bin = atob(base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    return null;
-  }
-}
 
 export async function exportAttendanceToExcelCsv(params: {
   employeeName: string;
