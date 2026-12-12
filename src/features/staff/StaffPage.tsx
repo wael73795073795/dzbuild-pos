@@ -477,6 +477,7 @@ function EmployeeFile({
   back: ReactNode;
 }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
@@ -515,11 +516,6 @@ function EmployeeFile({
   const monthDeductionsAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalDeductions);
   const monthEarnedAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalEarned);
 
-  // التسوية مع أجر اليوم/المستحقات: ما تمت تسويته من مستحقات الموظف مقابل السلف/الخصومات
-  const settledFromEarnings = useMemo(() => {
-    const grossOut = roundToTwoDecimals(monthAdvancesRecorded + monthDeductionsAmount);
-    return roundToTwoDecimals(Math.min(monthEarnedAmount, grossOut));
-  }, [monthAdvancesRecorded, monthDeductionsAmount, monthEarnedAmount]);
 
 
   useEffect(() => {
@@ -821,6 +817,7 @@ function ProfileCard({
   onShiftChange: (nextShift: EmployeeShiftType) => void;
 }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const errorText = useErrorText();
   const save = useSetProfile();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1926,7 +1923,7 @@ function exportMonthlyScheduleAsPdf(params: {
 
   const win = window.open("", "_blank", "width=1200,height=800");
   if (!win) {
-    toast.error("يرجى السماح بالنوافذ المنبثقة لتصدير PDF");
+    toast.error("يرجى السماح بالنوافث المنبثقة لتصدير PDF");
     return;
   }
   win.document.open();
@@ -3292,6 +3289,7 @@ export function Shifts({ userId }: { userId: string | null }) {
 
 function ShiftTable({ from, to, userId }: { from: string; to: string; userId: string | null }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const errorText = useErrorText();
   const shifts = useShifts(from, to, userId);
   const rows: ShiftRow[] = shifts.data ?? [];
