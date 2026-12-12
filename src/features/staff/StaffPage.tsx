@@ -492,26 +492,12 @@ function EmployeeFile({
     readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
   );
 
-  const currentMonthSummaryForHeader = useMemo(
-    () =>
-      buildMonthlyAttendanceSheet({
-        userId: employee.userId,
-        monthKey: selectedMonth,
-        monthlySalary: employee.monthlySalary,
-        expectedDailyHours: dailyHours,
-        records,
-      }),
-    [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
-  );
-
   const monthRepaidAmount = useMemo(() => {
     const sum = repayLedger
       .filter((entry) => entry.userId === employee.userId && entry.date.startsWith(selectedMonth))
       .reduce((acc, entry) => acc + entry.amount, 0);
     return roundToTwoDecimals(sum);
   }, [employee.userId, repayLedger, selectedMonth]);
-
-
 
   useEffect(() => {
     const syncShift = (event: Event) => {
