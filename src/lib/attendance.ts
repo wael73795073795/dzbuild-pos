@@ -1,221 +1,65 @@
 export type Meridiem = "AM" | "PM";
-
 export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
 
-export interface DailyAttendanceRecord {
+export const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_v1";
+export const ATTENDANCE_DATA_CHANGED_EVENT = "dzbuild:attendance-data-changed";
+export const ATTENDANCE_UPDATED_EVENT = "dzbuild:attendance-updated";
+export const EMPLOYEE_DAILY_HOURS_STORAGE_KEY = "dzbuild_staff_daily_hours_v1";
+
+export const LEAVE_MARKER_TAG = "[leave:true]";
+
+export interface AttendanceRecord {
   id: string;
   userId: string;
-  /** YYYY-MM-DD */
-  date: string;
-  /** Whether the user explicitly confirmed this date is accurate and reliable */
+  date: string; // YYYY-MM-DD
   dateConfirmed?: boolean;
-  /** Timestamp (ms) when date was verified/confirmed */
-  dateVerifiedAt?: number;
-  /** Shift recorded on this specific day */
   shift?: EmployeeShiftType;
-  /** 24h format HH:mm, or null if not entered */
-  checkIn24: string | null;
-  /** 24h format HH:mm, or null if not entered */
-  checkOut24: string | null;
-  /** Advance amount in major units (normalized from minor units if needed) */
+  isLeave?: boolean;
+  checkIn24: string | null; // HH:mm
+  checkOut24: string | null; // HH:mm
   advanceAmount: number;
-  /** Deduction amount in major units (normalized from minor units if needed) */
   deductionAmount: number;
   note?: string;
-  updatedAt: number;
 }
 
-export interface DateCheckResult {
-  validFormat: boolean;
-  isToday: boolean;
-  isFuture: boolean;
-  isStaleOrFarPast: boolean;
-  /** True if the date has no warning or has been explicitly confirmed by the user */
-  isTrusted: boolean;
-  warningMessage: string | null;
+export interface UpsertAttendanceInput {
+  userId: string;
+  date: string;
+  dateConfirmed?: boolean;
+  shift?: EmployeeShiftType;
+  isLeave?: boolean;
+  checkIn24?: string | null;
+  checkOut24?: string | null;
+  advanceAmount?: number;
+  deductionAmount?: number;
+  note?: string;
 }
 
-export interface ComputedDayRow {
-  record: DailyAttendanceRecord;
-  shift: EmployeeShiftType;
+export interface AttendanceDayRow {
+  record: AttendanceRecord;
+  isLeave: boolean;
   workedMinutes: number;
   expectedMinutes: number;
-  /** Difference in minutes: positive = overtime, negative = shortage */
   diffMinutes: number;
-  /** Exact earned amount for this day based on actual worked minutes (full floating precision) */
-  dayEarnedExact: number;
-  /** Earned amount rounded to 2 decimal places for clean display */
   dayEarned: number;
-  /** Net day amount for this single day: dayEarned - advance - deduction */
   dayNet: number;
-  /** Net day effect before end-of-month deduction settlement (exact) */
-  dayNetBeforeDeduction: number;
-  /** Running balance: positive = owed to employee, negative = employee owes */
   runningBalance: number;
-  /** Running balance after deducting deductions as well */
-  runningBalanceWithDeductions: number;
-}
-
-export interface MonthRateSummary {
-  year: number;
-  month: number; // 1..12
-  monthKey: string; // YYYY-MM
-  daysInMonth: number;
-  /** Base monthly salary entered in profile (normalized major units, 30-day standard month) */
-  baseMonthlySalary: number;
-  /** Effective monthly salary = (baseMonthlySalary / 30) * daysInMonth */
-  effectiveMonthlySalary: number;
-  /** Signed difference in days compared to the 30-day standard month */
-  daysDeltaFrom30: number;
-  /** Exact daily rate = baseMonthlySalary / 30 */
-  dailyRate: number;
-  /** Exact hourly rate = dailyRate / expectedDailyHours */
-  hourlyRate: number;
-  /** Exact per-minute rate = hourlyRate / 60 */
-  minuteRate: number;
-  expectedDailyHours: number;
-  expectedDailyMinutes: number;
 }
 
 export interface MonthlyAttendanceSummary {
-  rates: MonthRateSummary;
-  rows: ComputedDayRow[];
+  userId: string;
+  monthKey: string;
+  monthlySalary: number;
+  expectedDailyHours: number;
+  dailyRate: number;
+  hourlyRate: number;
   totalWorkedMinutes: number;
   totalExpectedMinutes: number;
   totalEarned: number;
   totalAdvances: number;
   totalDeductions: number;
-  /** Final balance (positive = ليه, negative = عليه) */
   finalBalance: number;
-  /** Final balance after subtracting deductions */
-  finalBalanceAfterDeductions: number;
-}
-
-export interface EmployeeLoanAdvanceSummary {
-  userId: string;
-  monthKey: string;
-  totalAdvances: number;
-  dayAdvances: number;
-  records: DailyAttendanceRecord[];
-}
-
-const HOURS_STORAGE_KEY = "dzbuild_staff_daily_hours_v1";
-const ATTENDANCE_STORAGE_KEY = "dzbuild_staff_attendance_records_v1";
-const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_staff_shift_v1";
-export const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-changed";
-export const ATTENDANCE_UPDATED_EVENT = "dzbuild:attendance-updated";
-export const ATTENDANCE_DATA_CHANGED_EVENT = ATTENDANCE_UPDATED_EVENT;
-const DEFAULT_DAILY_HOURS = 8;
-const STANDARD_MONTH_DAYS = 30;
-
-export function normalizeEmployeeShift(raw: unknown): EmployeeShiftType {
-  if (raw === "morning" || raw === "evening" || raw === "between_shifts") {
-    return raw;
-  }
-  return "morning";
-}
-
-export function getEmployeeShiftLabel(shift: EmployeeShiftType): string {
-  switch (shift) {
-    case "evening":
-      return "وردية مسائية";
-    case "between_shifts":
-      return "بين الصباح والمساء";
-    case "morning":
-    default:
-      return "وردية صباحية";
-  }
-}
-
-export function getShiftDefaultMeridiems(shift: EmployeeShiftType): {
-  checkIn: Meridiem;
-  checkOut: Meridiem;
-} {
-  if (shift === "morning") {
-    return { checkIn: "AM", checkOut: "PM" };
-  }
-  return { checkIn: "PM", checkOut: "AM" };
-}
-
-export function readEmployeeShiftsMap(): Record<string, EmployeeShiftType> {
-  try {
-    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Record<string, EmployeeShiftType> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      out[k] = normalizeEmployeeShift(v);
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function getEmployeeShift(userId: string): EmployeeShiftType {
-  const map = readEmployeeShiftsMap();
-  return map[userId] ?? "morning";
-}
-
-export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void {
-  const normalized = normalizeEmployeeShift(shift);
-  const map = readEmployeeShiftsMap();
-  map[userId] = normalized;
-  try {
-    window.localStorage.setItem(EMPLOYEE_SHIFT_STORAGE_KEY, JSON.stringify(map));
-    window.dispatchEvent(
-      new CustomEvent(EMPLOYEE_SHIFT_EVENT_NAME, {
-        detail: { userId, shift: normalized },
-      }),
-    );
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export function parseRowShiftFromNote(
-  note: string | undefined,
-  fallback: EmployeeShiftType = "morning",
-): EmployeeShiftType {
-  if (!note) return fallback;
-  const match = note.match(/\[shift:(morning|evening|between_shifts)\]/);
-  if (match?.[1]) return normalizeEmployeeShift(match[1]);
-  return fallback;
-}
-
-export function stripShiftTagFromNote(note: string | undefined): string {
-  if (!note) return "";
-  return note.replace(/\s*\[shift:(morning|evening|between_shifts)\]\s*/g, " ").trim();
-}
-
-export function composeNoteWithShift(note: string | undefined, shift: EmployeeShiftType): string {
-  const cleanText = stripShiftTagFromNote(note);
-  return cleanText ? `${cleanText} [shift:${shift}]` : `[shift:${shift}]`;
-}
-
-export function resolveRecordShift(
-  record: Pick<DailyAttendanceRecord, "shift" | "note" | "userId">,
-): EmployeeShiftType {
-  if (record.shift === "morning" || record.shift === "evening" || record.shift === "between_shifts") {
-    return record.shift;
-  }
-  if (record.note && /\[shift:(morning|evening|between_shifts)\]/.test(record.note)) {
-    return parseRowShiftFromNote(record.note, "morning");
-  }
-  return getEmployeeShift(record.userId);
-}
-
-export function toWesternDigits(value: string | number): string {
-  const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
-  const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
-  return String(value ?? "")
-    .replace(/[٠-٩]/g, (d) => String(arabicDigits.indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String(persianDigits.indexOf(d)));
-}
-
-export function minorToMajorMoney(value: number | null | undefined): number {
-  if (value === null || value === undefined || !Number.isFinite(value)) return 0;
-  return Math.round(value) / 100;
+  rows: AttendanceDayRow[];
 }
 
 export function roundToTwoDecimals(value: number): number {
@@ -224,260 +68,268 @@ export function roundToTwoDecimals(value: number): number {
 }
 
 export function formatExactDecimal(value: number): string {
-  if (!Number.isFinite(value)) return "0.00";
   const rounded = roundToTwoDecimals(value);
-  return toWesternDigits(rounded.toFixed(2));
+  return rounded.toFixed(2);
 }
 
-export function readAllDailyHours(): Record<string, number> {
-  try {
-    const raw = window.localStorage.getItem(HOURS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const num = typeof v === "number" ? v : Number(v);
-      if (Number.isFinite(num) && num > 0 && num <= 24) {
-        out[k] = num;
-      }
+export function isLeaveNote(note: string | undefined): boolean {
+  if (!note) return false;
+  return (
+    note.includes(LEAVE_MARKER_TAG) ||
+    /(?:^|\s)(?:إجازة|اجازه|leave)(?:\s|$)/i.test(note.trim())
+  );
+}
+
+export function stripLeaveTagFromNote(note: string | undefined): string {
+  if (!note) return "";
+  return note
+    .replace(/\[leave:(?:true|false)\]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function composeLeaveNote(note: string | undefined, isLeave: boolean): string {
+  const clean = stripLeaveTagFromNote(note);
+  if (!isLeave) return clean;
+  if (!clean) return `إجازة ${LEAVE_MARKER_TAG}`;
+  if (clean.includes("إجازة") || clean.includes("اجازه")) {
+    return `${clean} ${LEAVE_MARKER_TAG}`.trim();
+  }
+  return `إجازة — ${clean} ${LEAVE_MARKER_TAG}`.trim();
+}
+
+export function isLeaveRecord(record: Pick<AttendanceRecord, "isLeave" | "note">): boolean {
+  return record.isLeave === true || isLeaveNote(record.note);
+}
+
+export function resolveRecordShift(
+  record: Pick<AttendanceRecord, "shift" | "note">,
+  fallback: EmployeeShiftType = "morning",
+): EmployeeShiftType {
+  if (record.shift === "morning" || record.shift === "evening" || record.shift === "between_shifts") {
+    return record.shift;
+  }
+  if (record.note) {
+    const m = record.note.match(/\[shift:(morning|evening|between_shifts)\]/);
+    if (m?.[1]) {
+      return m[1] as EmployeeShiftType;
     }
-    return out;
-  } catch {
-    return {};
   }
+  return fallback;
 }
 
-export function getEmployeeDailyHours(userId: string): number {
-  const map = readAllDailyHours();
-  return map[userId] ?? DEFAULT_DAILY_HOURS;
-}
-
-export function setEmployeeDailyHours(userId: string, hours: number): void {
-  const safe = Number.isFinite(hours) && hours > 0 && hours <= 24 ? hours : DEFAULT_DAILY_HOURS;
-  const map = readAllDailyHours();
-  map[userId] = safe;
-  try {
-    window.localStorage.setItem(HOURS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export function readAllAttendanceRecords(): DailyAttendanceRecord[] {
-  try {
-    const raw = window.localStorage.getItem(ATTENDANCE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as DailyAttendanceRecord[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((rec) => {
-      const shift = resolveRecordShift(rec);
-      return {
-        ...rec,
-        shift,
-        note: composeNoteWithShift(rec.note, shift),
-      };
-    });
-  } catch {
-    return [];
-  }
-}
-
-export function writeAllAttendanceRecords(records: DailyAttendanceRecord[]): void {
-  try {
-    window.localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(records));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export function todayDateString(now = new Date()): string {
+export function todayDateString(): string {
+  const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
-export function formatReadableDateArabic(dateStr: string): string {
-  const normalizedDate = toWesternDigits(dateStr);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedDate)) return normalizedDate;
-  const [y, m, d] = normalizedDate.split("-").map(Number);
-  const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
-  if (Number.isNaN(dt.getTime())) return normalizedDate;
-  try {
-    return toWesternDigits(
-      dt.toLocaleDateString("ar-EG-u-nu-latn", {
-        weekday: "long",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }),
-    );
-  } catch {
-    return normalizedDate;
-  }
+export function currentMonthKey(): string {
+  return todayDateString().slice(0, 7);
 }
 
-export function formatWeekdayArabic(dateStr: string): string {
-  const normalizedDate = toWesternDigits(dateStr);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedDate)) return "";
-  const [y, m, d] = normalizedDate.split("-").map(Number);
-  const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
-  if (Number.isNaN(dt.getTime())) return "";
-  try {
-    return dt.toLocaleDateString("ar-EG-u-nu-latn", { weekday: "long" });
-  } catch {
-    return "";
-  }
+export function getDaysInMonth(monthKey: string): number {
+  const parts = monthKey.split("-");
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return 30;
+  return new Date(y, m, 0).getDate();
 }
 
 export function inspectAttendanceDate(
   dateStr: string,
-  explicitlyConfirmed = false,
-  now = new Date(),
-): DateCheckResult {
-  const todayStr = todayDateString(now);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+  dateConfirmed = true,
+): {
+  validFormat: boolean;
+  isToday: boolean;
+  isFuture: boolean;
+  isTrusted: boolean;
+  warningMessage: string | null;
+} {
+  const trimmed = (dateStr ?? "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) {
     return {
       validFormat: false,
       isToday: false,
       isFuture: false,
-      isStaleOrFarPast: false,
       isTrusted: false,
-      warningMessage: "صيغة التاريخ غير صحيحة؛ تأكد من ضبط تاريخ الجهاز.",
+      warningMessage: "صيغة التاريخ يجب أن تكون YYYY-MM-DD",
     };
   }
-
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const parsedDate = new Date(y!, (m ?? 1) - 1, d ?? 1);
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const checkDate = new Date(y, m - 1, d);
   if (
-    Number.isNaN(parsedDate.getTime()) ||
-    parsedDate.getFullYear() !== y ||
-    parsedDate.getMonth() !== (m ?? 1) - 1 ||
-    parsedDate.getDate() !== d
+    checkDate.getFullYear() !== y ||
+    checkDate.getMonth() !== m - 1 ||
+    checkDate.getDate() !== d
   ) {
     return {
       validFormat: false,
       isToday: false,
       isFuture: false,
-      isStaleOrFarPast: false,
       isTrusted: false,
-      warningMessage: "التاريخ المدخل غير موجود في التقويم.",
+      warningMessage: "التاريخ المدخل غير موجود في التقويم",
     };
   }
 
-  const isToday = dateStr === todayStr;
-  const isFuture = dateStr > todayStr;
-
-  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const diffDays = Math.round((todayMidnight - parsedDate.getTime()) / (1000 * 60 * 60 * 24));
-  const isStaleOrFarPast = diffDays > 7 || (y !== undefined && y < 2024);
+  const todayStr = todayDateString();
+  const isToday = trimmed === todayStr;
+  const isFuture = trimmed > todayStr;
 
   let warningMessage: string | null = null;
   if (isFuture) {
-    warningMessage = `تنبيه: التاريخ (${dateStr}) تاريخ مستقبلي أكبر من تاريخ اليوم (${todayStr})؛ راجع تاريخ الجهاز أو أكّد صحته.`;
-  } else if (isStaleOrFarPast) {
-    warningMessage = `تنبيه: التاريخ (${dateStr}) قديم أو بعيد عن تاريخ اليوم (${todayStr})؛ قد يكون تاريخ الجهاز غير مضبوط.`;
+    warningMessage = `التاريخ (${trimmed}) بعد تاريخ اليوم (${todayStr}).`;
   } else if (!isToday) {
-    warningMessage = `التاريخ المختار (${dateStr}) يختلف عن تاريخ اليوم (${todayStr})؛ يُنصح بتأكيده قبل الاعتماد.`;
+    warningMessage = `التاريخ المختار (${trimmed}) يختلف عن تاريخ اليوم (${todayStr}).`;
   }
 
-  const needsExplicitConfirmation = isFuture || isStaleOrFarPast || !isToday;
-  const isTrusted = !needsExplicitConfirmation || explicitlyConfirmed;
-
+  const isTrusted = isToday || Boolean(dateConfirmed);
   return {
     validFormat: true,
     isToday,
     isFuture,
-    isStaleOrFarPast,
     isTrusted,
     warningMessage,
   };
 }
 
-export function parseDecimalClockInput(raw: string): { hours: number; minutes: number } | null {
-  const cleaned = toWesternDigits(raw).trim().replace(/،/g, ".").replace(",", ".");
+export function formatReadableDateArabic(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr ?? "").trim());
+  if (!match) return dateStr || "";
+  const dt = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  try {
+    return new Intl.DateTimeFormat("ar-EG", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    }).format(dt);
+  } catch {
+    return dateStr;
+  }
+}
+
+export function formatWeekdayArabic(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr ?? "").trim());
+  if (!match) return "";
+  const dt = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(dt.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("ar-EG", { weekday: "long" }).format(dt);
+  } catch {
+    return "";
+  }
+}
+
+export function decimalAndMeridiemTo24h(
+  decimalText: string,
+  meridiem: Meridiem,
+): string | null {
+  const cleaned = decimalText
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/،/g, ".")
+    .replace(/,/g, ".");
   if (!cleaned) return null;
-  if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(cleaned)) return null;
 
-  const [hPart, mPart] = cleaned.split(".");
-  const hours = Number(hPart);
-  if (!Number.isInteger(hours) || hours < 0 || hours > 23) return null;
-
+  let hours = 0;
   let minutes = 0;
-  if (mPart !== undefined && mPart.length > 0) {
-    minutes = Number(mPart);
-  }
 
-  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 59) return null;
-  return { hours, minutes };
-}
-
-export function decimalAndMeridiemTo24h(raw: string, meridiem: Meridiem): string | null {
-  const parsed = parseDecimalClockInput(raw);
-  if (!parsed) return null;
-
-  let h24 = parsed.hours;
-  if (h24 <= 12) {
-    if (meridiem === "AM") {
-      h24 = h24 === 12 ? 0 : h24;
+  if (cleaned.includes(":")) {
+    const [hStr, mStr] = cleaned.split(":");
+    hours = Number(hStr);
+    minutes = Number(mStr);
+  } else if (cleaned.includes(".")) {
+    const [hStr, fracStr = "0"] = cleaned.split(".");
+    hours = Number(hStr);
+    // يدعم 8.30 (30 دقيقة) و 8.2 (20 دقيقة) و 8.5 (30 دقيقة إذا كانت خانة واحدة، أو 50 إذا أُدخلت كعشرية)
+    if (fracStr.length === 1) {
+      const oneDigit = Number(fracStr);
+      if (!Number.isFinite(oneDigit)) return null;
+      minutes = oneDigit * 10;
     } else {
-      h24 = h24 === 12 ? 12 : h24 + 12;
+      minutes = Number(fracStr.slice(0, 2).padEnd(2, "0"));
     }
+  } else {
+    hours = Number(cleaned);
+    minutes = 0;
   }
 
-  return `${String(h24).padStart(2, "0")}:${String(parsed.minutes).padStart(2, "0")}`;
+  if (
+    !Number.isFinite(hours) ||
+    !Number.isFinite(minutes) ||
+    hours < 0 ||
+    hours > 24 ||
+    minutes < 0 ||
+    minutes >= 60
+  ) {
+    return null;
+  }
+
+  let h24 = hours;
+  if (meridiem === "PM" && h24 < 12) {
+    h24 += 12;
+  } else if (meridiem === "AM" && h24 === 12) {
+    h24 = 0;
+  }
+
+  if (h24 === 24 && minutes > 0) return null;
+  if (h24 > 24) return null;
+
+  return `${String(Math.floor(h24)).padStart(2, "0")}:${String(Math.floor(minutes)).padStart(2, "0")}`;
 }
 
-export function time24hToDecimalAndMeridiem(
-  time24: string | null | undefined,
-): { decimalText: string; meridiem: Meridiem } {
-  const normalized = time24 ? toWesternDigits(time24) : "";
-  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) {
+export function time24hToDecimalAndMeridiem(time24: string | null | undefined): {
+  decimalText: string;
+  meridiem: Meridiem;
+} {
+  if (!time24 || !/^\d{2}:\d{2}$/.test(time24.trim())) {
     return { decimalText: "", meridiem: "AM" };
   }
-  const [hhStr, mmStr] = normalized.split(":");
-  const h24 = Number(hhStr);
-  const mm = Number(mmStr);
+  const [hRaw, mRaw] = time24.trim().split(":");
+  const h24 = Number(hRaw);
+  const mins = Number(mRaw);
+  if (!Number.isFinite(h24) || !Number.isFinite(mins)) {
+    return { decimalText: "", meridiem: "AM" };
+  }
   const meridiem: Meridiem = h24 >= 12 ? "PM" : "AM";
   let h12 = h24 % 12;
   if (h12 === 0) h12 = 12;
-
-  const mmFormatted = mm === 0 ? "" : `.${String(mm).padStart(2, "0")}`;
-  return { decimalText: `${h12}${mmFormatted}`, meridiem };
+  const decimalText =
+    mins === 0 ? String(h12) : `${h12}.${String(mins).padStart(2, "0")}`;
+  return { decimalText, meridiem };
 }
 
-export function formatTime24ToArabic12h(time24: string | null | undefined): string {
-  const normalized = time24 ? toWesternDigits(time24) : "";
-  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) return "-";
-  const [hhStr, mmStr] = normalized.split(":");
-  const h24 = Number(hhStr);
-  const suffix = h24 >= 12 ? "م" : "ص";
-  let h12 = h24 % 12;
-  if (h12 === 0) h12 = 12;
-  return toWesternDigits(`${h12}:${mmStr} ${suffix} (${normalized})`);
-}
-
-export function time24hToMinutes(time24: string | null): number | null {
-  const normalized = time24 ? toWesternDigits(time24) : "";
-  if (!normalized || !/^\d{2}:\d{2}$/.test(normalized)) return null;
-  const [hStr, mStr] = normalized.split(":");
-  const h = Number(hStr);
-  const m = Number(mStr);
-  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+export function parseTime24ToMinutes(time24: string | null | undefined): number | null {
+  if (!time24) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time24.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 24 || m < 0 || m >= 60) {
     return null;
   }
   return h * 60 + m;
 }
 
-export function computeWorkedMinutes(checkIn24: string | null, checkOut24: string | null): number {
-  const inMin = time24hToMinutes(checkIn24);
-  const outMin = time24hToMinutes(checkOut24);
+export function calculateWorkedMinutes(
+  checkIn24: string | null | undefined,
+  checkOut24: string | null | undefined,
+): number {
+  const inMin = parseTime24ToMinutes(checkIn24);
+  const outMin = parseTime24ToMinutes(checkOut24);
   if (inMin === null || outMin === null) return 0;
-  let diff = outMin - inMin;
-  if (diff <= 0) {
-    diff += 24 * 60;
+  if (outMin >= inMin) {
+    return outMin - inMin;
   }
-  return diff;
+  // عبور منتصف الليل (مثال: حضور 22:00 وانصراف 06:00)
+  return 24 * 60 - inMin + outMin;
 }
 
 export function splitMinutesToHoursAndMinutes(totalMinutes: number): {
@@ -487,143 +339,210 @@ export function splitMinutesToHoursAndMinutes(totalMinutes: number): {
   minutesLabel: string;
 } {
   const sign = totalMinutes < 0 ? -1 : 1;
-  const abs = Math.abs(Math.round(totalMinutes || 0));
-  const h = Math.floor(abs / 60) * sign;
-  const m = (abs % 60) * sign;
+  const absMins = Math.round(Math.abs(totalMinutes));
+  const hrs = Math.floor(absMins / 60);
+  const remMins = absMins % 60;
+  const signedHours = hrs === 0 ? 0 : sign * hrs;
+  const signedMins = remMins === 0 ? 0 : sign * remMins;
+
+  const hoursLabel =
+    sign < 0 && hrs > 0 ? `-${hrs}` : String(hrs);
+  const minutesLabel =
+    sign < 0 && hrs === 0 && remMins > 0
+      ? `-${String(remMins).padStart(2, "0")}`
+      : String(remMins).padStart(2, "0");
+
   return {
-    hoursValue: h,
-    minutesValue: m,
-    hoursLabel: toWesternDigits(`${h} س`),
-    minutesLabel: toWesternDigits(`${m} د`),
+    hoursValue: signedHours,
+    minutesValue: signedMins,
+    hoursLabel,
+    minutesLabel,
   };
 }
 
-export function formatMinutesAsHoursText(totalMinutes: number): string {
-  const sign = totalMinutes < 0 ? "-" : "";
-  const abs = Math.abs(Math.round(totalMinutes));
-  const h = Math.floor(abs / 60);
-  const m = abs % 60;
-  return toWesternDigits(`${sign}${h} س ${String(m).padStart(2, "0")} د`);
+export function readEmployeeDailyHoursMap(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_DAILY_HOURS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0 && n <= 24) {
+        out[k] = n;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
-export function getDaysInMonth(year: number, month1To12: number): number {
-  return new Date(year, month1To12, 0).getDate();
+export function getEmployeeDailyHours(userId: string, fallback = 8): number {
+  const map = readEmployeeDailyHoursMap();
+  return map[userId] ?? fallback;
 }
 
-export function currentMonthKey(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  return `${y}-${m}`;
+export function setEmployeeDailyHours(userId: string, hours: number): void {
+  const safeHours =
+    Number.isFinite(hours) && hours > 0 && hours <= 24 ? roundToTwoDecimals(hours) : 8;
+  const map = readEmployeeDailyHoursMap();
+  map[userId] = safeHours;
+  try {
+    window.localStorage.setItem(EMPLOYEE_DAILY_HOURS_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readAllAttendanceRecords(): AttendanceRecord[] {
+  try {
+    const raw = window.localStorage.getItem(ATTENDANCE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is AttendanceRecord => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const leave = isLeaveRecord(item as AttendanceRecord);
+        return {
+          id: String(item.id ?? `${item.userId}_${item.date}`),
+          userId: String(item.userId ?? ""),
+          date: String(item.date ?? ""),
+          dateConfirmed: item.dateConfirmed !== false,
+          shift: item.shift,
+          isLeave: leave,
+          checkIn24: leave ? null : item.checkIn24 ? String(item.checkIn24) : null,
+          checkOut24: leave ? null : item.checkOut24 ? String(item.checkOut24) : null,
+          advanceAmount: leave ? 0 : roundToTwoDecimals(Number(item.advanceAmount) || 0),
+          deductionAmount: leave ? 0 : roundToTwoDecimals(Number(item.deductionAmount) || 0),
+          note: typeof item.note === "string" ? item.note : undefined,
+        };
+      })
+      .filter((r) => Boolean(r.userId && r.date));
+  } catch {
+    return [];
+  }
+}
+
+function writeAllAttendanceRecords(records: AttendanceRecord[]): void {
+  try {
+    window.localStorage.setItem(ATTENDANCE_STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function upsertAttendanceRecord(input: UpsertAttendanceInput): AttendanceRecord[] {
+  const existingAll = readAllAttendanceRecords();
+  const idx = existingAll.findIndex(
+    (r) => r.userId === input.userId && r.date === input.date,
+  );
+  const prev = idx >= 0 ? existingAll[idx]! : undefined;
+
+  const leaveFlag =
+    typeof input.isLeave === "boolean"
+      ? input.isLeave
+      : input.note !== undefined
+        ? isLeaveNote(input.note)
+        : prev
+          ? isLeaveRecord(prev)
+          : false;
+
+  const resolvedShift =
+    input.shift ??
+    (prev ? resolveRecordShift(prev) : "morning");
+
+  let nextNote = input.note !== undefined ? input.note : prev?.note ?? "";
+  if (leaveFlag) {
+    nextNote = composeLeaveNote(nextNote, true);
+  } else {
+    nextNote = stripLeaveTagFromNote(nextNote);
+  }
+
+  const record: AttendanceRecord = {
+    id: prev?.id ?? `${input.userId}_${input.date}`,
+    userId: input.userId,
+    date: input.date,
+    dateConfirmed:
+      input.dateConfirmed !== undefined ? input.dateConfirmed : prev?.dateConfirmed ?? true,
+    shift: resolvedShift,
+    isLeave: leaveFlag,
+    checkIn24: leaveFlag
+      ? null
+      : input.checkIn24 !== undefined
+        ? input.checkIn24
+        : prev?.checkIn24 ?? null,
+    checkOut24: leaveFlag
+      ? null
+      : input.checkOut24 !== undefined
+        ? input.checkOut24
+        : prev?.checkOut24 ?? null,
+    advanceAmount: leaveFlag
+      ? 0
+      : input.advanceAmount !== undefined
+        ? roundToTwoDecimals(input.advanceAmount)
+        : prev?.advanceAmount ?? 0,
+    deductionAmount: leaveFlag
+      ? 0
+      : input.deductionAmount !== undefined
+        ? roundToTwoDecimals(input.deductionAmount)
+        : prev?.deductionAmount ?? 0,
+    note: nextNote,
+  };
+
+  const nextAll = [...existingAll];
+  if (idx >= 0) {
+    nextAll[idx] = record;
+  } else {
+    nextAll.push(record);
+  }
+  nextAll.sort((a, b) => a.date.localeCompare(b.date));
+  writeAllAttendanceRecords(nextAll);
+  return nextAll;
+}
+
+export function deleteAttendanceRecord(recordId: string): AttendanceRecord[] {
+  const existingAll = readAllAttendanceRecords();
+  const nextAll = existingAll.filter((r) => r.id !== recordId);
+  writeAllAttendanceRecords(nextAll);
+  return nextAll;
 }
 
 export function calculateMonthRates(
   monthlySalary: number | null | undefined,
   expectedDailyHours: number,
   monthKey: string,
-): MonthRateSummary {
-  const [yStr, mStr] = toWesternDigits(monthKey).split("-");
-  const year = Number(yStr) || new Date().getFullYear();
-  const month = Number(mStr) || new Date().getMonth() + 1;
-  const daysInMonth = getDaysInMonth(year, month);
-  const safeHours = expectedDailyHours > 0 ? expectedDailyHours : DEFAULT_DAILY_HOURS;
-  const expectedDailyMinutes = Math.round(safeHours * 60);
-
-  const baseMonthlySalary = monthlySalary && monthlySalary > 0 ? minorToMajorMoney(monthlySalary) : 0;
-
-  const dailyRate = baseMonthlySalary / STANDARD_MONTH_DAYS;
-  const daysDeltaFrom30 = daysInMonth - STANDARD_MONTH_DAYS;
-  const effectiveMonthlySalary =
-    daysInMonth === STANDARD_MONTH_DAYS ? baseMonthlySalary : dailyRate * daysInMonth;
-
-  const hourlyRate = safeHours > 0 ? dailyRate / safeHours : 0;
-  const minuteRate = hourlyRate / 60;
+): {
+  monthKey: string;
+  daysInMonth: number;
+  daysDeltaFrom30: number;
+  expectedDailyHours: number;
+  baseMonthlySalary: number;
+  effectiveMonthlySalary: number;
+  dailyRate: number;
+  hourlyRate: number;
+} {
+  const daysInMonth = getDaysInMonth(monthKey);
+  const daysDeltaFrom30 = daysInMonth - 30;
+  const baseMonthlySalary = roundToTwoDecimals(Number(monthlySalary) || 0);
+  const safeHours =
+    Number.isFinite(expectedDailyHours) && expectedDailyHours > 0 ? expectedDailyHours : 8;
+  const dailyRate = baseMonthlySalary / 30;
+  const hourlyRate = dailyRate / safeHours;
+  const effectiveMonthlySalary = roundToTwoDecimals(dailyRate * daysInMonth);
 
   return {
-    year,
-    month,
-    monthKey: `${year}-${String(month).padStart(2, "0")}`,
+    monthKey,
     daysInMonth,
+    daysDeltaFrom30,
+    expectedDailyHours: safeHours,
     baseMonthlySalary,
     effectiveMonthlySalary,
-    daysDeltaFrom30,
-    dailyRate,
-    hourlyRate,
-    minuteRate,
-    expectedDailyHours: safeHours,
-    expectedDailyMinutes,
+    dailyRate: roundToTwoDecimals(dailyRate),
+    hourlyRate: roundToTwoDecimals(hourlyRate),
   };
-}
-
-export function upsertAttendanceRecord(
-  patch: Partial<DailyAttendanceRecord> & { userId: string; date: string },
-): DailyAttendanceRecord[] {
-  const all = readAllAttendanceRecords();
-  const idx = all.findIndex((r) => r.userId === patch.userId && r.date === patch.date);
-  const now = Date.now();
-  const confirmed = patch.dateConfirmed ?? true;
-
-  if (idx >= 0) {
-    const existing = all[idx]!;
-    const resolvedShift =
-      patch.shift !== undefined
-        ? normalizeEmployeeShift(patch.shift)
-        : patch.note !== undefined && /\[shift:(morning|evening|between_shifts)\]/.test(patch.note)
-          ? parseRowShiftFromNote(patch.note, resolveRecordShift(existing))
-          : resolveRecordShift(existing);
-
-    const rawNote = patch.note !== undefined ? patch.note : existing.note;
-
-    const updated: DailyAttendanceRecord = {
-      ...existing,
-      ...patch,
-      shift: resolvedShift,
-      dateConfirmed: confirmed,
-      dateVerifiedAt: confirmed ? (patch.dateVerifiedAt ?? now) : existing.dateVerifiedAt,
-      checkIn24: patch.checkIn24 !== undefined ? patch.checkIn24 : existing.checkIn24,
-      checkOut24: patch.checkOut24 !== undefined ? patch.checkOut24 : existing.checkOut24,
-      advanceAmount:
-        patch.advanceAmount !== undefined ? patch.advanceAmount : existing.advanceAmount,
-      deductionAmount:
-        patch.deductionAmount !== undefined ? patch.deductionAmount : existing.deductionAmount,
-      note: composeNoteWithShift(rawNote, resolvedShift),
-      updatedAt: now,
-    };
-    const next = [...all];
-    next[idx] = updated;
-    writeAllAttendanceRecords(next);
-    return next;
-  }
-
-  const createdShift =
-    patch.shift !== undefined
-      ? normalizeEmployeeShift(patch.shift)
-      : patch.note && /\[shift:(morning|evening|between_shifts)\]/.test(patch.note)
-        ? parseRowShiftFromNote(patch.note, getEmployeeShift(patch.userId))
-        : getEmployeeShift(patch.userId);
-
-  const created: DailyAttendanceRecord = {
-    id: `${patch.userId}_${patch.date}`,
-    userId: patch.userId,
-    date: patch.date,
-    shift: createdShift,
-    dateConfirmed: confirmed,
-    dateVerifiedAt: confirmed ? now : undefined,
-    checkIn24: patch.checkIn24 ?? null,
-    checkOut24: patch.checkOut24 ?? null,
-    advanceAmount: patch.advanceAmount ?? 0,
-    deductionAmount: patch.deductionAmount ?? 0,
-    note: composeNoteWithShift(patch.note ?? "", createdShift),
-    updatedAt: now,
-  };
-  const next = [...all, created];
-  writeAllAttendanceRecords(next);
-  return next;
-}
-
-export function deleteAttendanceRecord(recordId: string): DailyAttendanceRecord[] {
-  const next = readAllAttendanceRecords().filter((r) => r.id !== recordId);
-  writeAllAttendanceRecords(next);
-  return next;
 }
 
 export function buildMonthlyAttendanceSheet(params: {
@@ -631,737 +550,214 @@ export function buildMonthlyAttendanceSheet(params: {
   monthKey: string;
   monthlySalary: number | null | undefined;
   expectedDailyHours: number;
-  records?: DailyAttendanceRecord[];
+  records?: AttendanceRecord[];
 }): MonthlyAttendanceSummary {
-  const rates = calculateMonthRates(params.monthlySalary, params.expectedDailyHours, params.monthKey);
-  const source = params.records ?? readAllAttendanceRecords();
+  const { userId, monthKey, monthlySalary, expectedDailyHours } = params;
+  const all = params.records ?? readAllAttendanceRecords();
+  const daysInMonth = getDaysInMonth(monthKey);
+  const baseSalary = Number(monthlySalary) || 0;
+  const safeHours =
+    Number.isFinite(expectedDailyHours) && expectedDailyHours > 0 ? expectedDailyHours : 8;
 
-  const monthRecords = source
-    .filter((r) => r.userId === params.userId && r.date.startsWith(rates.monthKey))
+  const exactDailyRate = baseSalary / 30;
+  const exactHourlyRate = exactDailyRate / safeHours;
+  const expectedDayMinutes = Math.round(safeHours * 60);
+
+  const monthRecords = all
+    .filter((r) => r.userId === userId && r.date.startsWith(`${monthKey}-`))
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  let exactRunningBalance = 0;
-  let exactRunningBalanceWithDeductions = 0;
   let totalWorkedMinutes = 0;
   let totalExpectedMinutes = 0;
-  let exactTotalEarned = 0;
+  let totalEarned = 0;
   let totalAdvances = 0;
   let totalDeductions = 0;
+  let runningBalance = 0;
 
-  const rows: ComputedDayRow[] = monthRecords.map((rec) => {
-    const recShift = resolveRecordShift(rec);
-    const workedMinutes = computeWorkedMinutes(rec.checkIn24, rec.checkOut24);
-    const hasAttendance = workedMinutes > 0;
-    const expectedMinutes = hasAttendance ? rates.expectedDailyMinutes : 0;
-    const diffMinutes = hasAttendance ? workedMinutes - expectedMinutes : 0;
+  const rows: AttendanceDayRow[] = monthRecords.map((rec) => {
+    const leaveDay = isLeaveRecord(rec);
 
-    const dayEarnedExact = workedMinutes * rates.minuteRate;
-    const advanceAmount = roundToTwoDecimals(rec.advanceAmount || 0);
-    const deductionAmount = roundToTwoDecimals(rec.deductionAmount || 0);
+    if (leaveDay) {
+      // يوم إجازة: كل القيم أصفار ولا يُحتسب له أي أجر أو خصم أو سلفة
+      const normalizedRec: AttendanceRecord = {
+        ...rec,
+        isLeave: true,
+        checkIn24: null,
+        checkOut24: null,
+        advanceAmount: 0,
+        deductionAmount: 0,
+      };
+      return {
+        record: normalizedRec,
+        isLeave: true,
+        workedMinutes: 0,
+        expectedMinutes: 0,
+        diffMinutes: 0,
+        dayEarned: 0,
+        dayNet: 0,
+        runningBalance: roundToTwoDecimals(runningBalance),
+      };
+    }
 
-    const dayNetExact = dayEarnedExact - advanceAmount - deductionAmount;
-    const dayNet = roundToTwoDecimals(dayNetExact);
-    const dayNetBeforeDeduction = dayNetExact;
-    exactRunningBalance += dayNetExact;
-    exactRunningBalanceWithDeductions += dayNetExact;
+    const hasCheckIn = Boolean(rec.checkIn24);
+    const hasCheckOut = Boolean(rec.checkOut24);
+    const workedMinutes =
+      hasCheckIn && hasCheckOut ? calculateWorkedMinutes(rec.checkIn24, rec.checkOut24) : 0;
+    const expectedMinutes = hasCheckIn && hasCheckOut ? expectedDayMinutes : 0;
+    const diffMinutes = workedMinutes - expectedMinutes;
+
+    const dayEarnedExact =
+      hasCheckIn && hasCheckOut ? (workedMinutes / 60) * exactHourlyRate : 0;
+    const dayEarned = roundToTwoDecimals(dayEarnedExact);
+    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+    const ded = roundToTwoDecimals(Number(rec.deductionAmount) || 0);
+    const dayNet = roundToTwoDecimals(dayEarnedExact - adv - ded);
 
     totalWorkedMinutes += workedMinutes;
     totalExpectedMinutes += expectedMinutes;
-    exactTotalEarned += dayEarnedExact;
-    totalAdvances += advanceAmount;
-    totalDeductions += deductionAmount;
+    totalEarned += dayEarnedExact;
+    totalAdvances += adv;
+    totalDeductions += ded;
+    runningBalance = roundToTwoDecimals(runningBalance + dayNet);
 
     return {
-      record: {
-        ...rec,
-        shift: recShift,
-        note: composeNoteWithShift(rec.note, recShift),
-      },
-      shift: recShift,
+      record: rec,
+      isLeave: false,
       workedMinutes,
       expectedMinutes,
       diffMinutes,
-      dayEarnedExact,
-      dayEarned: roundToTwoDecimals(dayEarnedExact),
+      dayEarned,
       dayNet,
-      dayNetBeforeDeduction: roundToTwoDecimals(dayNetBeforeDeduction),
-      runningBalance: roundToTwoDecimals(exactRunningBalance),
-      runningBalanceWithDeductions: roundToTwoDecimals(exactRunningBalanceWithDeductions),
+      runningBalance,
     };
   });
 
+  const finalBalance = roundToTwoDecimals(
+    totalEarned - roundToTwoDecimals(totalAdvances) - roundToTwoDecimals(totalDeductions),
+  );
+
   return {
-    rates,
-    rows,
+    userId,
+    monthKey,
+    monthlySalary: roundToTwoDecimals(baseSalary),
+    expectedDailyHours: safeHours,
+    dailyRate: roundToTwoDecimals(exactDailyRate),
+    hourlyRate: roundToTwoDecimals(exactHourlyRate),
     totalWorkedMinutes,
     totalExpectedMinutes,
-    totalEarned: roundToTwoDecimals(exactTotalEarned),
+    totalEarned: roundToTwoDecimals(totalEarned),
     totalAdvances: roundToTwoDecimals(totalAdvances),
     totalDeductions: roundToTwoDecimals(totalDeductions),
-    finalBalance: roundToTwoDecimals(exactRunningBalance),
-    finalBalanceAfterDeductions: roundToTwoDecimals(exactRunningBalanceWithDeductions),
+    finalBalance,
+    rows,
   };
 }
-
-export function escapeHtml(val: string | number): string {
-  return toWesternDigits(val ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-
-
-function crc32Table(): Uint32Array {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-}
-
-const CRC_TABLE = crc32Table();
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
-  const encoder = new TextEncoder();
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const data = entry.data;
-    const sum = crc32(data);
-
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true); // UTF-8
-    lv.setUint16(8, 0, true); // STORE
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0x21, true);
-    lv.setUint32(14, sum, true);
-    lv.setUint32(18, data.length, true);
-    lv.setUint32(22, data.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    localHeader.set(nameBytes, 30);
-
-    localParts.push(localHeader, data);
-
-    const centralHeader = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(centralHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0x21, true);
-    cv.setUint32(16, sum, true);
-    cv.setUint32(20, data.length, true);
-    cv.setUint32(24, data.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0x20, true);
-    cv.setUint32(42, offset, true);
-    centralHeader.set(nameBytes, 46);
-
-    centralParts.push(centralHeader);
-    offset += localHeader.length + data.length;
-  }
-
-  const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const totalLen = offset + centralSize + eocd.length;
-  const out = new Uint8Array(totalLen);
-  let pos = 0;
-  for (const part of localParts) {
-    out.set(part, pos);
-    pos += part.length;
-  }
-  for (const part of centralParts) {
-    out.set(part, pos);
-    pos += part.length;
-  }
-  out.set(eocd, pos);
-  return out;
-}
-
-function xmlEscape(val: string | number): string {
-  return toWesternDigits(val ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function colLetter(index0: number): string {
-  let n = index0 + 1;
-  let s = "";
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    s = String.fromCharCode(65 + rem) + s;
-    n = Math.floor((n - 1) / 26);
-  }
-  return s;
-}
-
 
 export async function exportAttendanceToExcelCsv(params: {
   employeeName: string;
   avatarDataUrl?: string | null;
   summary: MonthlyAttendanceSummary;
-  previousMonthBalance?: number;
-  actualEmployeeSalary?: number;
-  paidSalary?: number;
-  remainingOrCarryNextMonth?: number;
-  formatMoney?: (amount: number) => string;
+  previousMonthBalance: number;
+  actualEmployeeSalary: number;
+  paidSalary: number;
+  remainingOrCarryNextMonth: number;
 }): Promise<void> {
   const {
     employeeName,
     summary,
-    previousMonthBalance = 0,
-    actualEmployeeSalary = roundToTwoDecimals(previousMonthBalance + summary.finalBalance),
-    paidSalary = 0,
-    remainingOrCarryNextMonth = roundToTwoDecimals(actualEmployeeSalary - paidSalary),
+    previousMonthBalance,
+    actualEmployeeSalary,
+    paidSalary,
+    remainingOrCarryNextMonth,
   } = params;
-  const r = summary.rates;
 
-  const deltaNote =
-    r.daysDeltaFrom30 > 0
-      ? ` (+${r.daysDeltaFrom30} يوم إضافي)`
-      : r.daysDeltaFrom30 < 0
-        ? ` (${r.daysDeltaFrom30} يوم عن 30)`
-        : " (شهر قياسي 30 يوم)";
+  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
 
-  const netStatusText =
-    summary.finalBalance >= 0
-      ? `صافي ليه: ${formatExactDecimal(summary.finalBalance)}`
-      : `صافي عليه: ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
-
-  // 15 columns (A..O) in RTL order:
-  // A(0): اليوم
-  // B(1): التاريخ
-  // C(2): تأكيد التاريخ
-  // D(3): الوردية
-  // E(4): وقت الحضور
-  // F(5): وقت الانصراف
-  // G(6): ساعات العمل الفعلي -> س
-  // H(7): ساعات العمل الفعلي -> د
-  // I(8): فرق ساعات العمل -> س
-  // J(9): فرق ساعات العمل -> د
-  // K(10): مستحق اليوم
-  // L(11): السلف
-  // M(12): الخصم
-  // N(13): صافي اليوم
-  // O(14): ملاحظات
-  const colWidths = [13, 14, 13, 16, 17, 17, 11, 11, 11, 11, 14, 12, 12, 18, 22];
-
-  type CellSpec = {
-    col: number;
-    row: number;
-    val: string | number;
-    type: "s" | "n";
-    style: number;
-  };
-
-  const cells: CellSpec[] = [];
-  const merges: string[] = [];
-
-  const addCell = (
-    col: number,
-    row: number,
-    val: string | number,
-    type: "s" | "n",
-    style: number,
-  ) => {
-    cells.push({ col, row, val, type, style });
-  };
-
-  const addMerge = (c1: number, r1: number, c2: number, r2: number) => {
-    merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
-  };
-
-  // Row 1: Title Banner A1:O1
-  addCell(
-    0,
-    1,
-    `كشف الحضور والانصراف واليومية الشهرية — الموظف: ${employeeName}`,
-    "s",
-    1,
-  );
-  addMerge(0, 1, 14, 1);
-
-  // Row 2: Employee & Month
-  addCell(0, 2, "اسم الموظف", "s", 2);
-  addMerge(0, 2, 2, 2);
-  addCell(3, 2, employeeName, "s", 3);
-  addMerge(3, 2, 7, 2);
-  addCell(8, 2, "الشهر وأيامه", "s", 2);
-  addMerge(8, 2, 9, 2);
-  addCell(10, 2, `${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`, "s", 3);
-  addMerge(10, 2, 14, 2);
-
-  // Row 3: Base salary, month salary, daily hours
-  addCell(0, 3, "المرتب الأساسي (30 يوم)", "s", 2);
-  addMerge(0, 3, 2, 3);
-  addCell(3, 3, roundToTwoDecimals(r.baseMonthlySalary), "n", 4);
-  addCell(4, 3, `مرتب الشهر (${r.daysInMonth} يوم)`, "s", 2);
-  addMerge(4, 3, 7, 3);
-  addCell(8, 3, roundToTwoDecimals(r.effectiveMonthlySalary), "n", 4);
-  addMerge(8, 3, 9, 3);
-  addCell(10, 3, "الساعات اليومية", "s", 2);
-  addMerge(10, 3, 11, 3);
-  addCell(12, 3, `${r.expectedDailyHours} ساعة`, "s", 3);
-  addMerge(12, 3, 14, 3);
-
-  // Row 4: Daily rate, hourly rate, net result
-  addCell(0, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
-  addMerge(0, 4, 2, 4);
-  addCell(3, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
-  addCell(4, 4, "سعر الساعة", "s", 2);
-  addMerge(4, 4, 7, 4);
-  addCell(8, 4, roundToTwoDecimals(r.hourlyRate), "n", 4);
-  addMerge(8, 4, 9, 4);
-  addCell(10, 4, "صافي المستحق", "s", 2);
-  addMerge(10, 4, 11, 4);
-  addCell(12, 4, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
-  addMerge(12, 4, 14, 4);
-
-  // Row 5: Blank separator
-  addMerge(0, 5, 14, 5);
-
-  // Rows 6 & 7: Dual-row table header
-  // Single-column headers span rows 6..7
-  const singleCols: Array<{ col: number; label: string }> = [
-    { col: 0, label: "اليوم" },
-    { col: 1, label: "التاريخ" },
-    { col: 2, label: "تأكيد التاريخ" },
-    { col: 3, label: "الوردية" },
-    { col: 4, label: "وقت الحضور" },
-    { col: 5, label: "وقت الانصراف" },
-    { col: 10, label: "مستحق اليوم" },
-    { col: 11, label: "السلف" },
-    { col: 12, label: "الخصم" },
-    { col: 13, label: "صافي اليوم" },
-    { col: 14, label: "ملاحظات" },
-  ];
-  for (const sc of singleCols) {
-    addCell(sc.col, 6, sc.label, "s", 5);
-    addCell(sc.col, 7, "", "s", 5);
-    addMerge(sc.col, 6, sc.col, 7);
-  }
-
-  // Group header 1: ساعات العمل الفعلي (cols 6..7) -> subheaders س, د
-  addCell(6, 6, "ساعات العمل الفعلي", "s", 5);
-  addCell(7, 6, "", "s", 5);
-  addMerge(6, 6, 7, 6);
-  addCell(6, 7, "س", "s", 5);
-  addCell(7, 7, "د", "s", 5);
-
-  // Group header 2: فرق ساعات العمل (cols 8..9) -> subheaders س, د
-  addCell(8, 6, "فرق ساعات العمل", "s", 5);
-  addCell(9, 6, "", "s", 5);
-  addMerge(8, 6, 9, 6);
-  addCell(8, 7, "س", "s", 5);
-  addCell(9, 7, "د", "s", 5);
-
-  // Build all days of the selected month (01 .. daysInMonth)
-  const sortedExisting = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
-  const recByDate = new Map<string, ComputedDayRow>();
-  for (const rRow of sortedExisting) {
-    recByDate.set(rRow.record.date, rRow);
-  }
-
-  let currentRow = 8;
-  for (let dayNum = 1; dayNum <= r.daysInMonth; dayNum++) {
-    const dateStr = `${r.monthKey}-${String(dayNum).padStart(2, "0")}`;
-    const existingRow = recByDate.get(dateStr);
-    const rowStyle = (dayNum - 1) % 2 === 1 ? 6 : 0;
-
-    const workedMinutes = existingRow ? existingRow.workedMinutes : 0;
-    const diffMinutes = existingRow ? existingRow.diffMinutes : 0;
-    const workedSplit = splitMinutesToHoursAndMinutes(workedMinutes);
-    const diffSplit = splitMinutesToHoursAndMinutes(diffMinutes);
-    const dayEarnedVal = existingRow ? roundToTwoDecimals(existingRow.dayEarned) : 0;
-    const advanceVal = existingRow ? roundToTwoDecimals(existingRow.record.advanceAmount || 0) : 0;
-    const deductionVal = existingRow ? roundToTwoDecimals(existingRow.record.deductionAmount || 0) : 0;
-    const dayNetVal = existingRow ? roundToTwoDecimals(existingRow.dayNet ?? existingRow.runningBalance) : 0;
-
-    const balanceText =
-      dayNetVal >= 0
-        ? `ليه ${formatExactDecimal(dayNetVal)}`
-        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-    const weekday = formatWeekdayArabic(dateStr) || "—";
-    const dateStatus = existingRow
-      ? existingRow.record.dateConfirmed !== false
-        ? "مؤكد"
-        : "غير مؤكد"
-      : "—";
-    const rowShiftLabel = existingRow ? getEmployeeShiftLabel(existingRow.shift) : "—";
-    const checkInLabel = existingRow?.record.checkIn24
-      ? formatTime24ToArabic12h(existingRow.record.checkIn24)
-      : "—";
-    const checkOutLabel = existingRow?.record.checkOut24
-      ? formatTime24ToArabic12h(existingRow.record.checkOut24)
-      : "—";
-    const cleanNote = existingRow ? stripShiftTagFromNote(existingRow.record.note) : "";
-
-    addCell(0, currentRow, weekday, "s", rowStyle);
-    addCell(1, currentRow, dateStr, "s", rowStyle);
-    addCell(2, currentRow, dateStatus, "s", rowStyle);
-    addCell(3, currentRow, rowShiftLabel, "s", rowStyle);
-    addCell(4, currentRow, checkInLabel, "s", rowStyle);
-    addCell(5, currentRow, checkOutLabel, "s", rowStyle);
-    addCell(6, currentRow, workedSplit.hoursLabel, "s", rowStyle);
-    addCell(7, currentRow, workedSplit.minutesLabel, "s", rowStyle);
-    addCell(
-      8,
-      currentRow,
-      diffSplit.hoursLabel,
-      "s",
-      diffSplit.hoursValue > 0 ? 10 : diffSplit.hoursValue < 0 ? 11 : rowStyle,
-    );
-    addCell(
-      9,
-      currentRow,
-      diffSplit.minutesLabel,
-      "s",
-      diffSplit.minutesValue > 0 ? 10 : diffSplit.minutesValue < 0 ? 11 : rowStyle,
-    );
-    addCell(10, currentRow, dayEarnedVal, "n", 7);
-    addCell(11, currentRow, advanceVal, "n", 7);
-    addCell(12, currentRow, deductionVal, "n", 7);
-    addCell(13, currentRow, balanceText, "s", dayNetVal >= 0 ? 10 : 11);
-    addCell(14, currentRow, cleanNote, "s", rowStyle);
-    currentRow++;
-  }
-
-  // Totals row
-  const totalWorkedSplit = splitMinutesToHoursAndMinutes(summary.totalWorkedMinutes);
-  const totalDiffMinutes = summary.totalWorkedMinutes - summary.totalExpectedMinutes;
-  const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
-
-  addCell(0, currentRow, "الإجمالي الشهري", "s", 8);
-  addMerge(0, currentRow, 5, currentRow);
-  addCell(6, currentRow, totalWorkedSplit.hoursLabel, "s", 8);
-  addCell(7, currentRow, totalWorkedSplit.minutesLabel, "s", 8);
-  addCell(8, currentRow, totalDiffSplit.hoursLabel, "s", 8);
-  addCell(9, currentRow, totalDiffSplit.minutesLabel, "s", 8);
-  addCell(10, currentRow, roundToTwoDecimals(summary.totalEarned), "n", 9);
-  addCell(11, currentRow, roundToTwoDecimals(summary.totalAdvances), "n", 9);
-  addCell(12, currentRow, roundToTwoDecimals(summary.totalDeductions), "n", 9);
-  addCell(13, currentRow, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
-  addMerge(13, currentRow, 14, currentRow);
-
-  // Separator + Settlement summary row
-  const sepRow = currentRow + 1;
-  addMerge(0, sepRow, 14, sepRow);
-
-  const settleRow = currentRow + 2;
-  addCell(0, settleRow, "رصيد من الشهر السابق", "s", 2);
-  addMerge(0, settleRow, 1, settleRow);
-  addCell(2, settleRow, roundToTwoDecimals(previousMonthBalance), "n", previousMonthBalance >= 0 ? 10 : 11);
-  addCell(3, settleRow, "راتب الموظف الفعلي", "s", 2);
-  addMerge(3, settleRow, 4, settleRow);
-  addCell(5, settleRow, roundToTwoDecimals(actualEmployeeSalary), "n", 4);
-  addMerge(5, settleRow, 6, settleRow);
-  addCell(7, settleRow, "الراتب الذي تم قبضه", "s", 2);
-  addMerge(7, settleRow, 9, settleRow);
-  addCell(10, settleRow, roundToTwoDecimals(paidSalary), "n", 4);
-  addCell(11, settleRow, "المتبقي / مرحّل للشهر التالي", "s", 2);
-  addMerge(11, settleRow, 12, settleRow);
-  addCell(
-    13,
-    settleRow,
-    roundToTwoDecimals(remainingOrCarryNextMonth),
-    "n",
-    remainingOrCarryNextMonth >= 0 ? 10 : 11,
-  );
-  addMerge(13, settleRow, 14, settleRow);
-
-  // Build complete style map for every merged/non-empty cell so borders never break in Excel
-  const cellMap = new Map<string, CellSpec>();
-  for (const c of cells) {
-    cellMap.set(`${c.col}:${c.row}`, c);
-  }
-  for (const mRef of merges) {
-    const match = mRef.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
-    if (!match) continue;
-    const cStart = match[1]!.split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
-    const rStart = Number(match[2]);
-    const cEnd = match[3]!.split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
-    const rEnd = Number(match[4]);
-    const anchor = cellMap.get(`${cStart}:${rStart}`);
-    const baseStyle = anchor?.style ?? 0;
-    for (let rr = rStart; rr <= rEnd; rr++) {
-      for (let cc = cStart; cc <= cEnd; cc++) {
-        const key = `${cc}:${rr}`;
-        if (!cellMap.has(key)) {
-          cellMap.set(key, { col: cc, row: rr, val: "", type: "s", style: baseStyle });
-        }
-      }
-    }
-  }
-
-  const maxRow = settleRow;
-  const sheetRowsXml: string[] = [];
-  for (let rIdx = 1; rIdx <= maxRow; rIdx++) {
-    const rCells: CellSpec[] = [];
-    for (let cIdx = 0; cIdx < 15; cIdx++) {
-      const existing = cellMap.get(`${cIdx}:${rIdx}`);
-      if (existing) {
-        rCells.push(existing);
-      } else if (rIdx === 5 || rIdx === sepRow) {
-        rCells.push({ col: cIdx, row: rIdx, val: "", type: "s", style: 0 });
-      }
-    }
-    rCells.sort((a, b) => a.col - b.col);
-
-    let htAttr = ' ht="24" customHeight="1"';
-    if (rIdx === 1) htAttr = ' ht="34" customHeight="1"';
-    else if (rIdx >= 2 && rIdx <= 4) htAttr = ' ht="26" customHeight="1"';
-    else if (rIdx === 5 || rIdx === sepRow) htAttr = ' ht="12" customHeight="1"';
-    else if (rIdx === 6 || rIdx === 7) htAttr = ' ht="26" customHeight="1"';
-    else if (rIdx === currentRow || rIdx === settleRow) htAttr = ' ht="28" customHeight="1"';
-
-    const cXml = rCells
-      .map((c) => {
-        const ref = `${colLetter(c.col)}${c.row}`;
-        if (c.type === "n" && typeof c.val === "number") {
-          return `<c r="${ref}" s="${c.style}"><v>${c.val}</v></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr" s="${c.style}"><is><t>${xmlEscape(c.val)}</t></is></c>`;
-      })
-      .join("");
-    sheetRowsXml.push(`<row r="${rIdx}"${htAttr}>${cXml}</row>`);
-  }
-
-  const colsXml = colWidths
-    .map(
-      (w, idx) =>
-        `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`,
-    )
-    .join("");
-
-  const mergesXml =
-    merges.length > 0
-      ? `<mergeCells count="${merges.length}">${merges
-          .map((ref) => `<mergeCell ref="${ref}"/>`)
-          .join("")}</mergeCells>`
-      : "";
-
-  const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetViews>
-    <sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/>
-  </sheetViews>
-  <sheetFormatPr defaultRowHeight="24"/>
-  <cols>${colsXml}</cols>
-  <sheetData>${sheetRowsXml.join("")}</sheetData>
-  ${mergesXml}
-</worksheet>`;
-
-  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-</Types>`;
-
-  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>`;
-
-  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="كشف الحضور والمرتب" sheetId="1" r:id="rId1"/>
-  </sheets>
-</workbook>`;
-
-  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`;
-
-  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="1">
-    <numFmt numFmtId="164" formatCode="#,##0.00"/>
-  </numFmts>
-  <fonts count="6">
-    <font><sz val="10"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="10"/><color rgb="FF047857"/><name val="Tahoma"/><family val="2"/></font>
-  </fonts>
-  <fills count="8">
-    <fill><patternFill patternType="none"/></fill>
-    <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF0F4C81"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill>
-  </fills>
-  <borders count="3">
-    <border>
-      <left style="thin"><color rgb="FFCBD5E1"/></left>
-      <right style="thin"><color rgb="FFCBD5E1"/></right>
-      <top style="thin"><color rgb="FFCBD5E1"/></top>
-      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
-    </border>
-    <border>
-      <left style="thin"><color rgb="FF94A3B8"/></left>
-      <right style="thin"><color rgb="FF94A3B8"/></right>
-      <top style="thin"><color rgb="FF94A3B8"/></top>
-      <bottom style="thin"><color rgb="FF94A3B8"/></bottom>
-    </border>
-    <border>
-      <left style="thin"><color rgb="FF94A3B8"/></left>
-      <right style="thin"><color rgb="FF94A3B8"/></right>
-      <top style="medium"><color rgb="FF1E3A5F"/></top>
-      <bottom style="medium"><color rgb="FF1E3A5F"/></bottom>
-    </border>
-  </borders>
-  <cellXfs count="13">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="164" fontId="3" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="4" fillId="5" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="6" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="164" fontId="3" fillId="0" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="7" borderId="2" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="164" fontId="3" fillId="7" borderId="2" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="164" fontId="5" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="164" fontId="3" fillId="3" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-  </cellXfs>
-</styleSheet>`;
-
-  const enc = new TextEncoder();
-  const zipEntries: Array<{ name: string; data: Uint8Array }> = [
-    { name: "[Content_Types].xml", data: enc.encode(contentTypesXml) },
-    { name: "_rels/.rels", data: enc.encode(rootRelsXml) },
-    { name: "xl/workbook.xml", data: enc.encode(workbookXml) },
-    { name: "xl/_rels/workbook.xml.rels", data: enc.encode(workbookRelsXml) },
-    { name: "xl/styles.xml", data: enc.encode(stylesXml) },
-    { name: "xl/worksheets/sheet1.xml", data: enc.encode(worksheetXml) },
+  const lines: string[] = [
+    ["الموظف", employeeName, "الشهر", summary.monthKey].map(esc).join(","),
+    [
+      "اليوم",
+      "التاريخ",
+      "الحالة",
+      "الحضور",
+      "الانصراف",
+      "ساعات العمل",
+      "فرق الساعات",
+      "مستحق اليوم",
+      "السلف",
+      "الخصم",
+      "صافي اليوم",
+    ]
+      .map(esc)
+      .join(","),
   ];
 
-  const zipBytes = buildStoredZip(zipEntries);
-  const blob = new Blob([zipBytes as unknown as BlobPart], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  for (const row of summary.rows) {
+    const w = splitMinutesToHoursAndMinutes(row.workedMinutes);
+    const d = splitMinutesToHoursAndMinutes(row.diffMinutes);
+    const statusLabel = row.isLeave ? "إجازة" : "حضور";
+    lines.push(
+      [
+        formatWeekdayArabic(row.record.date) || "—",
+        row.record.date,
+        statusLabel,
+        row.isLeave ? "—" : row.record.checkIn24 ?? "—",
+        row.isLeave ? "—" : row.record.checkOut24 ?? "—",
+        row.isLeave ? "0:00" : `${w.hoursLabel}:${w.minutesLabel}`,
+        row.isLeave ? "0:00" : `${d.hoursLabel}:${d.minutesLabel}`,
+        formatExactDecimal(row.dayEarned),
+        formatExactDecimal(row.record.advanceAmount),
+        formatExactDecimal(row.record.deductionAmount),
+        formatExactDecimal(row.dayNet),
+      ]
+        .map(esc)
+        .join(","),
+    );
+  }
+
+  lines.push(
+    [
+      "الإجمالي",
+      summary.monthKey,
+      "",
+      "",
+      "",
+      formatExactDecimal(summary.totalWorkedMinutes / 60),
+      "",
+      formatExactDecimal(summary.totalEarned),
+      formatExactDecimal(summary.totalAdvances),
+      formatExactDecimal(summary.totalDeductions),
+      formatExactDecimal(summary.finalBalance),
+    ]
+      .map(esc)
+      .join(","),
+  );
+
+  lines.push(
+    [
+      "رصيد سابق",
+      formatExactDecimal(previousMonthBalance),
+      "الراتب الفعلي",
+      formatExactDecimal(actualEmployeeSalary),
+      "ما تم قبضه",
+      formatExactDecimal(paidSalary),
+      "المتبقي / مرحّل",
+      formatExactDecimal(remainingOrCarryNextMonth),
+    ]
+      .map(esc)
+      .join(","),
+  );
+
+  const bom = "\uFEFF";
+  const blob = new Blob([bom + lines.join("\r\n")], {
+    type: "text/csv;charset=utf-8;",
   });
   const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = toWesternDigits(`attendance-${employeeName.replace(/\s+/g, "_")}-${r.monthKey}.xlsx`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
-export function computeLoanAdvancesForEmployee(params: {
-  userId: string;
-  monthKey?: string;
-  date?: string;
-  records?: DailyAttendanceRecord[];
-}): EmployeeLoanAdvanceSummary {
-  const targetMonth = params.monthKey ?? currentMonthKey();
-  const source = (params.records ?? readAllAttendanceRecords()).filter(
-    (r) => r.userId === params.userId && r.date.startsWith(targetMonth),
-  );
-  const totalAdvances = roundToTwoDecimals(
-    source.reduce((sum, r) => sum + (Number(r.advanceAmount) || 0), 0),
-  );
-  const dayAdvances = params.date
-    ? roundToTwoDecimals(
-        source
-          .filter((r) => r.date === params.date)
-          .reduce((sum, r) => sum + (Number(r.advanceAmount) || 0), 0),
-      )
-    : 0;
-
-  return {
-    userId: params.userId,
-    monthKey: targetMonth,
-    totalAdvances,
-    dayAdvances,
-    records: source,
-  };
-}
-
-export function computeLoansAdvancesForEmployee(params: {
-  userId: string;
-  monthKey?: string;
-  date?: string;
-  records?: DailyAttendanceRecord[];
-}): EmployeeLoanAdvanceSummary {
-  return computeLoanAdvancesForEmployee(params);
-}
-
-export function computeStaffAdvancesForEmployee(params: {
-  userId: string;
-  monthKey?: string;
-  date?: string;
-  records?: DailyAttendanceRecord[];
-}): EmployeeLoanAdvanceSummary {
-  return computeLoanAdvancesForEmployee(params);
-}
-
-export function computeLiveAdvancesForEmployee(
-  input:
-    | string
-    | {
-        userId: string;
-        monthKey?: string;
-        date?: string;
-        records?: DailyAttendanceRecord[];
-      },
-): number {
-  const params = typeof input === "string" ? { userId: input } : input;
-  const summary = computeLoanAdvancesForEmployee(params);
-  return summary.totalAdvances;
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `attendance-${employeeName.replace(/\s+/g, "_")}-${summary.monthKey}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
