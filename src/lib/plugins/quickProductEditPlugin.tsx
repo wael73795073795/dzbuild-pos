@@ -255,7 +255,7 @@ function buildProductUpdateInput(
     ? (raw.barcodes as Array<{ code?: unknown; barcode?: unknown; label?: unknown; packQty?: unknown; primary?: unknown }>).map(
         (b, idx) => {
           const rawCode = typeof b.code === "string" ? b.code : typeof b.barcode === "string" ? b.barcode : "";
-          const labelVal = typeof b.label === "string" && b.label.trim() ? b.label.trim() : rawCode;
+          const labelVal: string | null = typeof b.label === "string" && b.label.trim() ? b.label.trim() : (rawCode || null);
           return {
             code: rawCode,
             barcode: rawCode,
