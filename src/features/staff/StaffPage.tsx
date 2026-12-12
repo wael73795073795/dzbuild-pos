@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, CalendarCheck, Check, CheckCircle2, ChevronDown, Download, FileSpreadsheet, FileText, Image as ImageIcon, Lock, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Check, CheckCircle2, ChevronDown, Download, FileSpreadsheet, FileText, Image as ImageIcon, Lock, Palmtree, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -30,14 +30,17 @@ import {
   formatWeekdayArabic,
   getEmployeeDailyHours,
   inspectAttendanceDate,
+  isLeaveRecord,
   readAllAttendanceRecords,
+  resolveRecordShift,
   setEmployeeDailyHours,
+  stripLeaveTagFromNote,
   time24hToDecimalAndMeridiem,
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
 import { type DateRange, rangeOf, today } from "@/lib/dates";
-import { formatAmountInput, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
+import { formatAmountInput, formatDZD, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
 import { useSession } from "@/lib/ipc/auth";
 import { useSetProfile, useShifts, useStaff } from "@/lib/ipc/staff";
 import type { Permission, ShiftRow, StaffProfile } from "@/lib/ipc/types";
@@ -477,6 +480,7 @@ function EmployeeFile({
   back: ReactNode;
 }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
@@ -492,6 +496,18 @@ function EmployeeFile({
     readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
   );
 
+  const currentMonthSummaryForHeader = useMemo(
+    () =>
+      buildMonthlyAttendanceSheet({
+        userId: employee.userId,
+        monthKey: selectedMonth,
+        monthlySalary: employee.monthlySalary,
+        expectedDailyHours: dailyHours,
+        records,
+      }),
+    [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
+  );
+
   const monthRepaidAmount = useMemo(() => {
     const sum = repayLedger
       .filter((entry) => entry.userId === employee.userId && entry.date.startsWith(selectedMonth))
@@ -499,7 +515,29 @@ function EmployeeFile({
     return roundToTwoDecimals(sum);
   }, [employee.userId, repayLedger, selectedMonth]);
 
+  const monthAdvancesRecorded = roundToTwoDecimals(currentMonthSummaryForHeader.totalAdvances);
+  const totalAdvancesGross = roundToTwoDecimals(monthAdvancesRecorded + monthRepaidAmount);
+  const monthDeductionsAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalDeductions);
+  const monthEarnedAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalEarned);
+
+  const settledFromEarnings = useMemo(() => {
+    const grossOut = roundToTwoDecimals(monthAdvancesRecorded + monthDeductionsAmount);
+    return roundToTwoDecimals(Math.min(monthEarnedAmount, grossOut));
+  }, [monthAdvancesRecorded, monthDeductionsAmount, monthEarnedAmount]);
+
+  const remainingAdvancesAmount = roundToTwoDecimals(
+    Math.max(0, currentMonthSummaryForHeader.totalAdvances - settledFromEarnings),
+  );
+  const netBalanceAfterSettlement = roundToTwoDecimals(currentMonthSummaryForHeader.finalBalance);
+
   useEffect(() => {
+    const syncAllFromStorage = () => {
+      setRecords(readAllAttendanceRecords());
+      setRepayLedger(readRepayLedger());
+      setDailyHours(getEmployeeDailyHours(employee.userId));
+      setEmployeeShiftState(getEmployeeShift(employee.userId));
+    };
+
     const syncShift = (event: Event) => {
       const custom = event as CustomEvent<{ userId?: string; shift?: EmployeeShiftType }>;
       if (!custom.detail?.userId || custom.detail.userId === employee.userId) {
@@ -513,11 +551,18 @@ function EmployeeFile({
       if (!e.key || e.key === STAFF_REPAY_LEDGER_KEY) {
         setRepayLedger(readRepayLedger());
       }
+      if (!e.key || e.key === "dzbuild_staff_attendance_v1") {
+        setRecords(readAllAttendanceRecords());
+      }
     };
     window.addEventListener(EMPLOYEE_SHIFT_EVENT_NAME, syncShift);
+    window.addEventListener(ATTENDANCE_DATA_CHANGED_EVENT, syncAllFromStorage);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, syncAllFromStorage);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener(EMPLOYEE_SHIFT_EVENT_NAME, syncShift);
+      window.removeEventListener(ATTENDANCE_DATA_CHANGED_EVENT, syncAllFromStorage);
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, syncAllFromStorage);
       window.removeEventListener("storage", onStorage);
     };
   }, [employee.userId]);
@@ -566,6 +611,7 @@ function EmployeeFile({
         userId: employee.userId,
         date: targetDate,
         dateConfirmed: true,
+        isLeave: false,
         checkIn24: existing?.checkIn24,
         checkOut24: existing?.checkOut24,
         advanceAmount: nextAdvance,
@@ -587,6 +633,7 @@ function EmployeeFile({
         userId: employee.userId,
         date: targetDate,
         dateConfirmed: true,
+        isLeave: false,
         checkIn24: existing?.checkIn24,
         checkOut24: existing?.checkOut24,
         advanceAmount: currentAdvance,
@@ -602,7 +649,6 @@ function EmployeeFile({
       return;
     }
 
-    // repay: يُخصم مباشرة من السلف المسجلة ولا يُضاف إلى "الراتب الذي تم قبضه"
     const targetMonthKey = targetDate.slice(0, 7);
     let remainingRepay = cleanAmount;
     let nextDayAdvance = currentAdvance;
@@ -617,6 +663,7 @@ function EmployeeFile({
       userId: employee.userId,
       date: targetDate,
       dateConfirmed: true,
+      isLeave: existing ? isLeaveRecord(existing) : false,
       checkIn24: existing?.checkIn24,
       checkOut24: existing?.checkOut24,
       advanceAmount: nextDayAdvance,
@@ -645,6 +692,7 @@ function EmployeeFile({
           userId: employee.userId,
           date: row.date,
           dateConfirmed: row.dateConfirmed !== false,
+          isLeave: isLeaveRecord(row),
           checkIn24: row.checkIn24,
           checkOut24: row.checkOut24,
           advanceAmount: nextRowAdv,
@@ -703,6 +751,46 @@ function EmployeeFile({
             </h1>
             <p className="text-ink-2">{employee.roleName}</p>
 
+            <div
+              role="status"
+              aria-label="تفاصيل السلف والتسوية والمتبقي على الموظف"
+              className="mt-1 flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface-2 px-3 py-2 text-xs font-bold"
+            >
+              <span className="rounded bg-surface px-2.5 py-1 text-ink">
+                استلف: <bdi dir="ltr">{formatExactDecimal(totalAdvancesGross)}</bdi>
+              </span>
+              <span className="rounded bg-emerald-500/15 px-2.5 py-1 text-emerald-700">
+                سدّد: <bdi dir="ltr">{formatExactDecimal(monthRepaidAmount)}</bdi>
+              </span>
+              <span className="rounded bg-amber-500/15 px-2.5 py-1 text-amber-700">
+                خصومات: <bdi dir="ltr">{formatExactDecimal(monthDeductionsAmount)}</bdi>
+              </span>
+              <span className="rounded bg-brand/15 px-2.5 py-1 text-brand">
+                تسوية من المستحقات: <bdi dir="ltr">{formatExactDecimal(settledFromEarnings)}</bdi>
+              </span>
+              <span
+                className={`rounded px-2.5 py-1 ${
+                  remainingAdvancesAmount > 0
+                    ? "bg-danger/15 text-danger"
+                    : "bg-emerald-500/15 text-emerald-700"
+                }`}
+              >
+                متبقي سلف: <bdi dir="ltr">{formatExactDecimal(remainingAdvancesAmount)}</bdi>
+              </span>
+              <span
+                className={`rounded px-2.5 py-1 ${
+                  netBalanceAfterSettlement >= 0
+                    ? "bg-emerald-500/15 text-emerald-700"
+                    : "bg-danger/15 text-danger"
+                }`}
+              >
+                {netBalanceAfterSettlement >= 0 ? "صافي ليه بعد التسوية: " : "صافي عليه بعد التسوية: "}
+                <bdi dir="ltr">{formatExactDecimal(Math.abs(netBalanceAfterSettlement))}</bdi>
+              </span>
+              <span className="text-ink-2">
+                ({t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })})
+              </span>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -816,6 +904,10 @@ function ProfileCard({
   useEffect(() => {
     setShiftInput(shift);
   }, [shift]);
+
+  useEffect(() => {
+    setHoursInput(String(dailyHours));
+  }, [dailyHours]);
 
   const salaryValue = salary.trim() === "" ? null : parseAmount(salary);
   const salaryOk = salary.trim() === "" || (salaryValue !== null && salaryValue >= 0);
@@ -998,6 +1090,7 @@ interface RowEditDraft {
   date: string;
   dateConfirmed: boolean;
   shift: EmployeeShiftType;
+  isLeave: boolean;
   checkInDec: string;
   checkInMeridiem: Meridiem;
   checkOutDec: string;
@@ -1010,6 +1103,7 @@ interface ExportScheduleRow {
   id: string;
   date: string;
   dateConfirmed: boolean;
+  isLeave: boolean;
   shiftLabel: string;
   checkIn24: string | null;
   checkOut24: string | null;
@@ -1111,9 +1205,30 @@ function exportScheduleWithAvatarHtml(params: {
 
   const bodyRowsHtml =
     rows.length === 0
-      ? `<tr><td colspan="15" style="padding:12px;color:#475569;font-weight:bold;">لا توجد سجلات حضور أو سلف أو خصومات في شهر ${escapeHtmlText(monthKey)}</td></tr>`
+      ? `<tr><td colspan="15" style="padding:12px;color:#475569;font-weight:bold;">لا توجد سجلات حضور أو إجازات أو سلف أو خصومات في شهر ${escapeHtmlText(monthKey)}</td></tr>`
       : rows
           .map((r) => {
+            if (r.isLeave) {
+              return `
+                <tr style="background:#F0F9FF;">
+                  <td>${escapeHtmlText(formatWeekdayArabic(r.date) || "—")}</td>
+                  <td dir="ltr">${escapeHtmlText(r.date)}</td>
+                  <td>${r.dateConfirmed ? "مؤكد" : "غير مؤكد"}</td>
+                  <td style="font-weight:bold;color:#0369A1;">إجازة</td>
+                  <td dir="ltr">00:00</td>
+                  <td dir="ltr">00:00</td>
+                  <td dir="ltr">0</td>
+                  <td dir="ltr">00</td>
+                  <td dir="ltr">0</td>
+                  <td dir="ltr">00</td>
+                  <td dir="ltr">0.00</td>
+                  <td dir="ltr">0.00</td>
+                  <td dir="ltr">0.00</td>
+                  <td dir="ltr" style="font-weight:bold;color:#0369A1;">0.00</td>
+                  <td>إجازة</td>
+                </tr>
+              `;
+            }
             const wSplit = splitMinutesToHoursAndMinutes(r.workedMinutes);
             const dSplit = splitMinutesToHoursAndMinutes(r.diffMinutes);
             const dayNetVal = roundToTwoDecimals(r.dayNet ?? r.runningBalance);
@@ -1301,34 +1416,30 @@ async function exportMonthlyScheduleAsPng(params: {
     remainingOrCarryNextMonth,
   } = params;
 
-  const colWidths = [88, 98, 78, 108, 118, 118, 56, 56, 56, 56, 102, 88, 88, 134, 146];
+  const colWidths = [92, 104, 88, 112, 126, 126, 62, 62, 62, 62, 108, 94, 94, 146, 154];
   const tableWidth = colWidths.reduce((a, b) => a + b, 0);
   const padX = 24;
   const padY = 24;
   const width = tableWidth + padX * 2;
 
   const titleH = 54;
-  const metaRowH = 38;
+  const metaRowH = 40;
   const metaBlockH = metaRowH * 3;
   const gap1H = 14;
-  const headerTopH = 24;
-  const headerSubH = 22;
-  const dataRowH = 34;
-  const totalRowH = 42;
+  const headerRowH = 44;
+  const dataRowH = 38;
+  const totalRowH = 44;
   const gap2H = 14;
-  const settleRowH = 44;
+  const settleRowH = 46;
   const footerNoteH = 28;
-
-  const fullMonthDays = Math.max(daysInMonth, rows.length, 1);
 
   const height =
     padY * 2 +
     titleH +
     metaBlockH +
     gap1H +
-    headerTopH +
-    headerSubH +
-    fullMonthDays * dataRowH +
+    headerRowH +
+    Math.max(rows.length, 1) * dataRowH +
     totalRowH +
     gap2H +
     settleRowH +
@@ -1342,6 +1453,7 @@ async function exportMonthlyScheduleAsPng(params: {
   if (!ctx) return;
 
   ctx.scale(scale, scale);
+
   ctx.fillStyle = "#F8FAFC";
   ctx.fillRect(0, 0, width, height);
 
@@ -1365,7 +1477,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ) => {
     const bg = opts?.bg ?? "#FFFFFF";
     const color = opts?.color ?? "#0F172A";
-    const font = opts?.font ?? "600 12.5px Tahoma, Arial, sans-serif";
+    const font = opts?.font ?? "600 13px Tahoma, Arial, sans-serif";
     const borderColor = opts?.borderColor ?? "#CBD5E1";
     const align = opts?.align ?? "center";
     const pad = opts?.pad ?? 6;
@@ -1406,7 +1518,7 @@ async function exportMonthlyScheduleAsPng(params: {
     {
       bg: "#1E3A5F",
       color: "#FFFFFF",
-      font: "bold 18px Tahoma, Arial, sans-serif",
+      font: "bold 19px Tahoma, Arial, sans-serif",
       borderColor: "#1E3A5F",
     },
   );
@@ -1432,7 +1544,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ctx.lineWidth = 1;
   ctx.strokeRect(metaRightX + 0.5, y + 0.5, avatarColW - 1, metaBlockH - 1);
 
-  const imgSize = 88;
+  const imgSize = 92;
   const imgX = metaRightX + (avatarColW - imgSize) / 2;
   const imgY = y + (metaBlockH - imgSize) / 2;
 
@@ -1444,7 +1556,9 @@ async function exportMonthlyScheduleAsPng(params: {
     const iw = avatarImg.naturalWidth || avatarImg.width;
     const ih = avatarImg.naturalHeight || avatarImg.height;
     const side = Math.min(iw, ih);
-    ctx.drawImage(avatarImg, (iw - side) / 2, (ih - side) / 2, side, side, imgX, imgY, imgSize, imgSize);
+    const sx = (iw - side) / 2;
+    const sy = (ih - side) / 2;
+    ctx.drawImage(avatarImg, sx, sy, side, side, imgX, imgY, imgSize, imgSize);
     ctx.restore();
     ctx.strokeStyle = "#1E3A5F";
     ctx.lineWidth = 2;
@@ -1463,7 +1577,7 @@ async function exportMonthlyScheduleAsPng(params: {
         .join("")
         .toUpperCase() || "؟";
     ctx.fillStyle = "#FFFFFF";
-    ctx.font = "bold 26px Tahoma, Arial, sans-serif";
+    ctx.font = "bold 28px Tahoma, Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(initials, imgX + imgSize / 2, imgY + imgSize / 2 + 1);
@@ -1520,7 +1634,7 @@ async function exportMonthlyScheduleAsPng(params: {
       drawCell(cursorX, y + rIdx * metaRowH, segW, metaRowH, item.text, {
         bg: item.bg,
         color: item.color,
-        font: `${item.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
+        font: `${item.bold ? "bold" : "600"} 13px Tahoma, Arial, sans-serif`,
         borderColor: "#94A3B8",
       });
       cursorX += segW;
@@ -1529,114 +1643,128 @@ async function exportMonthlyScheduleAsPng(params: {
 
   y += metaBlockH + gap1H;
 
-  // Dual-row table header in RTL
+  const headers = [
+    "اليوم",
+    "التاريخ",
+    "تأكيد التاريخ",
+    "الوردية",
+    "الحضور (24س)",
+    "الانصراف (24س)",
+    "الفعلي س",
+    "الفعلي د",
+    "الفرق س",
+    "الفرق د",
+    "مستحق اليوم",
+    "السلف",
+    "الخصم",
+    "صافي اليوم",
+    "ملاحظات",
+  ];
+
   let rtlCursorX = startX + tableWidth;
-  const drawSingleHead = (colIdx: number, label: string) => {
-    const cw = colWidths[colIdx]!;
+  headers.forEach((hText, idx) => {
+    const cw = colWidths[idx]!;
     rtlCursorX -= cw;
-    drawCell(rtlCursorX, y, cw, headerTopH + headerSubH, label, {
+    drawCell(rtlCursorX, y, cw, headerRowH, hText, {
       bg: "#0F4C81",
       color: "#FFFFFF",
-      font: "bold 12px Tahoma, Arial, sans-serif",
+      font: "bold 13px Tahoma, Arial, sans-serif",
       borderColor: "#CBD5E1",
     });
-  };
-  const drawGroupHead = (c1: number, c2: number, groupTitle: string) => {
-    const w1 = colWidths[c1]!;
-    const w2 = colWidths[c2]!;
-    const gw = w1 + w2;
-    rtlCursorX -= gw;
-    drawCell(rtlCursorX, y, gw, headerTopH, groupTitle, {
-      bg: "#0F4C81",
-      color: "#FFFFFF",
-      font: "bold 11.5px Tahoma, Arial, sans-serif",
-      borderColor: "#CBD5E1",
-    });
-    drawCell(rtlCursorX + w2, y + headerTopH, w1, headerSubH, "س", {
-      bg: "#1E3A5F",
-      color: "#FFFFFF",
-      font: "bold 11.5px Tahoma, Arial, sans-serif",
-      borderColor: "#CBD5E1",
-    });
-    drawCell(rtlCursorX, y + headerTopH, w2, headerSubH, "د", {
-      bg: "#1E3A5F",
-      color: "#FFFFFF",
-      font: "bold 11.5px Tahoma, Arial, sans-serif",
-      borderColor: "#CBD5E1",
-    });
-  };
+  });
+  y += headerRowH;
 
-  drawSingleHead(0, "اليوم");
-  drawSingleHead(1, "التاريخ");
-  drawSingleHead(2, "تأكيد التاريخ");
-  drawSingleHead(3, "الوردية");
-  drawSingleHead(4, "الحضور (24س)");
-  drawSingleHead(5, "الانصراف (24س)");
-  drawGroupHead(6, 7, "الفعلي");
-  drawGroupHead(8, 9, "الفرق");
-  drawSingleHead(10, "مستحق اليوم");
-  drawSingleHead(11, "السلف");
-  drawSingleHead(12, "الخصم");
-  drawSingleHead(13, "صافي اليوم");
-  drawSingleHead(14, "ملاحظات");
-  y += headerTopH + headerSubH;
-
-  const rowByDate = new Map<string, ExportScheduleRow>();
-  for (const r of rows) rowByDate.set(r.date, r);
-
-  for (let dNum = 1; dNum <= fullMonthDays; dNum++) {
-    const dateStr = `${monthKey}-${String(dNum).padStart(2, "0")}`;
-    const r = rowByDate.get(dateStr) ?? rows[dNum - 1];
-    const rowBg = (dNum - 1) % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
-
-    const dayNetVal = r ? roundToTwoDecimals(r.dayNet ?? r.runningBalance) : 0;
-    const balPositive = dayNetVal >= 0;
-    const balText = balPositive
-      ? `ليه ${formatExactDecimal(dayNetVal)}`
-      : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-    const diffMin = r?.diffMinutes ?? 0;
-    const diffColor = diffMin > 0 ? "#047857" : diffMin < 0 ? "#B91C1C" : "#0F172A";
-    const workedSplit = splitMinutesToHoursAndMinutes(r?.workedMinutes ?? 0);
-    const diffSplit = splitMinutesToHoursAndMinutes(diffMin);
-
-    const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
-      { text: formatWeekdayArabic(dateStr) || "—", bold: true },
-      { text: dateStr, bold: true },
-      {
-        text: r ? (r.dateConfirmed ? "مؤكد" : "غير مؤكد") : "—",
-        color: r ? (r.dateConfirmed ? "#047857" : "#B45309") : "#64748B",
-        bold: true,
-      },
-      { text: r?.shiftLabel ?? "—", bold: true },
-      { text: r?.checkIn24 ?? "—" },
-      { text: r?.checkOut24 ?? "—" },
-      { text: workedSplit.hoursLabel, bold: true },
-      { text: workedSplit.minutesLabel, bold: true },
-      { text: diffSplit.hoursLabel, color: diffColor, bold: diffSplit.hoursValue !== 0 },
-      { text: diffSplit.minutesLabel, color: diffColor, bold: diffSplit.minutesValue !== 0 },
-      { text: formatExactDecimal(r?.dayEarned ?? 0), bold: true },
-      { text: formatExactDecimal(r?.advanceAmount ?? 0) },
-      { text: formatExactDecimal(r?.deductionAmount ?? 0) },
-      {
-        text: balText,
-        bg: balPositive ? "#ECFDF5" : "#FEF2F2",
-        color: balPositive ? "#047857" : "#B91C1C",
-        bold: true,
-      },
-      { text: "" },
-    ];
-
-    let rx = startX + tableWidth;
-    values.forEach((cell, cIdx) => {
-      const cw = colWidths[cIdx]!;
-      rx -= cw;
-      drawCell(rx, y, cw, dataRowH, cell.text, {
-        bg: cell.bg ?? rowBg,
-        color: cell.color ?? "#0F172A",
-        font: `${cell.bold ? "bold" : "600"} 12px Tahoma, Arial, sans-serif`,
-      });
+  if (rows.length === 0) {
+    drawCell(startX, y, tableWidth, dataRowH, `لا توجد سجلات حضور أو إجازات أو سلف أو خصومات في شهر ${monthKey}`, {
+      bg: "#FFFFFF",
+      color: "#475569",
+      font: "bold 13px Tahoma, Arial, sans-serif",
     });
     y += dataRowH;
+  } else {
+    rows.forEach((r, idx) => {
+      if (r.isLeave) {
+        const leaveCells: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
+          { text: formatWeekdayArabic(r.date) || "—", bold: true },
+          { text: r.date, bold: true },
+          { text: r.dateConfirmed ? "مؤكد" : "غير مؤكد", bold: true },
+          { text: "إجازة", color: "#0369A1", bold: true },
+          { text: "00:00" },
+          { text: "00:00" },
+          { text: "0" },
+          { text: "00" },
+          { text: "0" },
+          { text: "00" },
+          { text: "0.00" },
+          { text: "0.00" },
+          { text: "0.00" },
+          { text: "0.00", bg: "#F0F9FF", color: "#0369A1", bold: true },
+          { text: "إجازة" },
+        ];
+        let rx = startX + tableWidth;
+        leaveCells.forEach((cell, cIdx) => {
+          const cw = colWidths[cIdx]!;
+          rx -= cw;
+          drawCell(rx, y, cw, dataRowH, cell.text, {
+            bg: cell.bg ?? "#F0F9FF",
+            color: cell.color ?? "#0F172A",
+            font: `${cell.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
+          });
+        });
+        y += dataRowH;
+        return;
+      }
+
+      const rowBg = idx % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
+      const dayNetVal = roundToTwoDecimals(r.dayNet ?? r.runningBalance);
+      const balPositive = dayNetVal >= 0;
+      const balText = balPositive
+        ? `ليه ${formatExactDecimal(dayNetVal)}`
+        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
+      const diffColor =
+        r.diffMinutes > 0 ? "#047857" : r.diffMinutes < 0 ? "#B91C1C" : "#0F172A";
+
+      const workedSplit = splitMinutesToHoursAndMinutes(r.workedMinutes);
+      const diffSplit = splitMinutesToHoursAndMinutes(r.diffMinutes);
+      const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
+        { text: formatWeekdayArabic(r.date) || "—", bold: true },
+        { text: r.date, bold: true },
+        {
+          text: r.dateConfirmed ? "مؤكد" : "غير مؤكد",
+          color: r.dateConfirmed ? "#047857" : "#B45309",
+          bold: true,
+        },
+        { text: r.shiftLabel, bold: true },
+        { text: r.checkIn24 ?? "—" },
+        { text: r.checkOut24 ?? "—" },
+        { text: workedSplit.hoursLabel, bold: true },
+        { text: workedSplit.minutesLabel, bold: true },
+        { text: diffSplit.hoursLabel, color: diffColor, bold: diffSplit.hoursValue !== 0 },
+        { text: diffSplit.minutesLabel, color: diffColor, bold: diffSplit.minutesValue !== 0 },
+        { text: formatExactDecimal(r.dayEarned), bold: true },
+        { text: formatExactDecimal(r.advanceAmount) },
+        { text: formatExactDecimal(r.deductionAmount) },
+        {
+          text: balText,
+          bg: balPositive ? "#ECFDF5" : "#FEF2F2",
+          color: balPositive ? "#047857" : "#B91C1C",
+          bold: true,
+        },
+        { text: r.dateConfirmed && !r.checkIn24 && !r.checkOut24 && (r.advanceAmount > 0 || r.deductionAmount > 0) ? "مالية" : "" },
+      ];
+
+      let rx = startX + tableWidth;
+      values.forEach((cell, cIdx) => {
+        const cw = colWidths[cIdx]!;
+        rx -= cw;
+        drawCell(rx, y, cw, dataRowH, cell.text, {
+          bg: cell.bg ?? rowBg,
+          color: cell.color ?? "#0F172A",
+          font: `${cell.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
+        });
+      });
+      y += dataRowH;
+    });
   }
 
   const totalSpanRightW = colWidths.slice(0, 6).reduce((a, b) => a + b, 0);
@@ -1649,7 +1777,7 @@ async function exportMonthlyScheduleAsPng(params: {
   drawCell(txCursor, y, totalSpanRightW, totalRowH, "الإجمالي الشهري", {
     bg: "#DBEAFE",
     color: "#0F172A",
-    font: "bold 13.5px Tahoma, Arial, sans-serif",
+    font: "bold 14px Tahoma, Arial, sans-serif",
     borderColor: "#1E3A5F",
   });
 
@@ -1669,7 +1797,7 @@ async function exportMonthlyScheduleAsPng(params: {
     drawCell(txCursor, y, cw, totalRowH, tc.text, {
       bg: "#DBEAFE",
       color: "#0F172A",
-      font: "bold 12.5px Tahoma, Arial, sans-serif",
+      font: "bold 13px Tahoma, Arial, sans-serif",
       borderColor: "#1E3A5F",
     });
   });
@@ -1678,7 +1806,7 @@ async function exportMonthlyScheduleAsPng(params: {
   drawCell(txCursor, y, totalSpanLeftW, totalRowH, netLabel, {
     bg: finalBalance >= 0 ? "#ECFDF5" : "#FEF2F2",
     color: finalBalance >= 0 ? "#047857" : "#B91C1C",
-    font: "bold 13px Tahoma, Arial, sans-serif",
+    font: "bold 13.5px Tahoma, Arial, sans-serif",
     borderColor: "#1E3A5F",
   });
 
@@ -1718,14 +1846,14 @@ async function exportMonthlyScheduleAsPng(params: {
     drawCell(sxCursor, y, eachBoxW, settleRowH, item.label, {
       bg: "#E2E8F0",
       color: "#1E3A5F",
-      font: "bold 12.5px Tahoma, Arial, sans-serif",
+      font: "bold 13px Tahoma, Arial, sans-serif",
       borderColor: "#94A3B8",
     });
     sxCursor -= eachBoxW;
     drawCell(sxCursor, y, eachBoxW, settleRowH, item.value, {
       bg: item.bg,
       color: item.color,
-      font: "bold 13.5px Tahoma, Arial, sans-serif",
+      font: "bold 14px Tahoma, Arial, sans-serif",
       borderColor: "#94A3B8",
     });
   });
@@ -1735,7 +1863,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ctx.font = "600 11.5px Tahoma, Arial, sans-serif";
   ctx.textAlign = "right";
   ctx.fillText(
-    `تم استخراج كشف الشهر الكامل (${monthKey}) للموظف: ${employeeName} — جميع أيام الشهر مضمّنة`,
+    `تم استخراج كشف الشهر الكامل (${monthKey}) للموظف: ${employeeName} — جميع الخانات والأرصدة مضمّنة بدون نقصان`,
     startX + tableWidth,
     y + 12,
   );
@@ -1749,182 +1877,12 @@ async function exportMonthlyScheduleAsPng(params: {
   document.body.removeChild(link);
 }
 
-function exportMonthlyScheduleAsPdf(params: {
-  employeeName: string;
-  roleName?: string;
-  monthKey: string;
-  daysInMonth: number;
-  avatarDataUrl?: string | null;
-  rows: ExportScheduleRow[];
-  totalWorkedMinutes: number;
-  totalDiffMinutes: number;
-  totalEarned: number;
-  totalAdvances: number;
-  totalDeductions: number;
-  finalBalance: number;
-  previousMonthBalance: number;
-  actualEmployeeSalary: number;
-  paidSalary: number;
-  remainingOrCarryNextMonth: number;
-}): void {
-  const {
-    employeeName,
-    roleName,
-    monthKey,
-    daysInMonth,
-    avatarDataUrl,
-    rows,
-    totalWorkedMinutes,
-    totalDiffMinutes,
-    totalEarned,
-    totalAdvances,
-    totalDeductions,
-    finalBalance,
-    previousMonthBalance,
-    actualEmployeeSalary,
-    paidSalary,
-    remainingOrCarryNextMonth,
-  } = params;
-
-  const rowByDate = new Map<string, ExportScheduleRow>();
-  for (const r of rows) rowByDate.set(r.date, r);
-
-  const bodyHtml = Array.from({ length: daysInMonth }, (_, i) => {
-    const dayNum = i + 1;
-    const dateStr = `${monthKey}-${String(dayNum).padStart(2, "0")}`;
-    const r = rowByDate.get(dateStr);
-    const workedSplit = splitMinutesToHoursAndMinutes(r?.workedMinutes ?? 0);
-    const diffSplit = splitMinutesToHoursAndMinutes(r?.diffMinutes ?? 0);
-    const dayNetVal = r ? roundToTwoDecimals(r.dayNet ?? r.runningBalance) : 0;
-    const netText =
-      dayNetVal >= 0
-        ? `ليه ${formatExactDecimal(dayNetVal)}`
-        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-
-    return `<tr>
-      <td>${formatWeekdayArabic(dateStr) || "—"}</td>
-      <td>${dateStr}</td>
-      <td>${r ? (r.dateConfirmed ? "مؤكد" : "غير مؤكد") : "—"}</td>
-      <td>${r?.shiftLabel ?? "—"}</td>
-      <td>${r?.checkIn24 ?? "—"}</td>
-      <td>${r?.checkOut24 ?? "—"}</td>
-      <td>${workedSplit.hoursLabel}</td>
-      <td>${workedSplit.minutesLabel}</td>
-      <td>${diffSplit.hoursLabel}</td>
-      <td>${diffSplit.minutesLabel}</td>
-      <td>${formatExactDecimal(r?.dayEarned ?? 0)}</td>
-      <td>${formatExactDecimal(r?.advanceAmount ?? 0)}</td>
-      <td>${formatExactDecimal(r?.deductionAmount ?? 0)}</td>
-      <td>${netText}</td>
-    </tr>`;
-  }).join("");
-
-  const totalWorkedSplit = splitMinutesToHoursAndMinutes(totalWorkedMinutes);
-  const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
-  const netLabel =
-    finalBalance >= 0
-      ? `صافي ليه: ${formatExactDecimal(finalBalance)}`
-      : `صافي عليه: ${formatExactDecimal(Math.abs(finalBalance))}`;
-
-  const avatarHtml = avatarDataUrl
-    ? `<img src="${escapeHtmlText(avatarDataUrl)}" alt="${escapeHtmlText(employeeName)}" style="width:68px;height:68px;object-fit:cover;border-radius:10px;border:2px solid #1e3a5f;" />`
-    : `<div style="width:68px;height:68px;border-radius:10px;background:#1e3a5f;color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:bold;">${escapeHtmlText(employeeName.slice(0, 1) || "؟")}</div>`;
-
-  const html = `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <title>كشف الحضور — ${employeeName} (${monthKey})</title>
-  <style>
-    @page { size: A4 landscape; margin: 10mm; }
-    body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; }
-    .header-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; border-bottom: 2px solid #1e3a5f; padding-bottom: 8px; }
-    h1 { font-size: 17px; margin: 0 0 6px; color: #1e3a5f; }
-    .summary { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-    th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: center; }
-    thead th { background: #0f4c81; color: #ffffff; font-weight: bold; }
-    tfoot td { background: #dbeafe; font-weight: bold; border-top: 2px solid #1e3a5f; }
-  </style>
-</head>
-<body>
-  <div class="header-box">
-    <div>
-      <h1>كشف الحضور والانصراف واليومية الشهرية — ${escapeHtmlText(employeeName)}${roleName ? ` (${escapeHtmlText(roleName)})` : ""} — ${escapeHtmlText(monthKey)}</h1>
-      <div class="summary">
-        <span><strong>رصيد سابق:</strong> ${formatExactDecimal(previousMonthBalance)}</span>
-        <span><strong>الراتب الفعلي:</strong> ${formatExactDecimal(actualEmployeeSalary)}</span>
-        <span><strong>ما تم قبضه:</strong> ${formatExactDecimal(paidSalary)}</span>
-        <span><strong>المتبقي / مرحّل:</strong> ${formatExactDecimal(remainingOrCarryNextMonth)}</span>
-      </div>
-    </div>
-    <div>${avatarHtml}</div>
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th rowspan="2">اليوم</th>
-        <th rowspan="2">التاريخ</th>
-        <th rowspan="2">تأكيد التاريخ</th>
-        <th rowspan="2">الوردية</th>
-        <th rowspan="2">الحضور</th>
-        <th rowspan="2">الانصراف</th>
-        <th colspan="2">ساعات العمل الفعلي</th>
-        <th colspan="2">فرق ساعات العمل</th>
-        <th rowspan="2">مستحق اليوم</th>
-        <th rowspan="2">السلف</th>
-        <th rowspan="2">الخصم</th>
-        <th rowspan="2">صافي اليوم</th>
-      </tr>
-      <tr>
-        <th>س</th>
-        <th>د</th>
-        <th>س</th>
-        <th>د</th>
-      </tr>
-    </thead>
-    <tbody>${bodyHtml}</tbody>
-    <tfoot>
-      <tr>
-        <td colspan="6">الإجمالي الشهري</td>
-        <td>${totalWorkedSplit.hoursLabel}</td>
-        <td>${totalWorkedSplit.minutesLabel}</td>
-        <td>${totalDiffSplit.hoursLabel}</td>
-        <td>${totalDiffSplit.minutesLabel}</td>
-        <td>${formatExactDecimal(totalEarned)}</td>
-        <td>${formatExactDecimal(totalAdvances)}</td>
-        <td>${formatExactDecimal(totalDeductions)}</td>
-        <td>${netLabel}</td>
-      </tr>
-    </tfoot>
-  </table>
-  <script>window.onload = function() { setTimeout(function() { window.print(); }, 180); };</script>
-</body>
-</html>`;
-
-  const win = window.open("", "_blank", "width=1200,height=800");
-  if (!win) {
-    toast.error("يرجى السماح بالنوافث المنبثقة لتصدير PDF");
-    return;
-  }
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
-}
-
 function parseMajorMoneyInput(raw: string): number | null {
   const cleaned = raw.trim().replace(/,/g, "").replace(/٬/g, "").replace(/٫/g, ".");
   if (cleaned === "") return 0;
   const num = Number(cleaned);
   if (!Number.isFinite(num) || num < 0) return null;
   return roundToTwoDecimals(num);
-}
-
-function parseRowShiftFromNote(note: string | undefined, fallback: EmployeeShiftType): EmployeeShiftType {
-  if (!note) return fallback;
-  const match = note.match(/\[shift:(morning|evening|between_shifts)\]/);
-  if (match?.[1]) return normalizeEmployeeShift(match[1]);
-  return fallback;
 }
 
 function stripShiftTagFromNote(note: string | undefined): string {
@@ -1968,6 +1926,7 @@ function AttendanceSheetCard({
 }) {
   const initialMeridiems = getShiftDefaultMeridiems(shift);
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
+  const [isLeaveForm, setIsLeaveForm] = useState<boolean>(false);
   const [checkInDec, setCheckInDec] = useState<string>("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>(initialMeridiems.checkIn);
   const [checkOutDec, setCheckOutDec] = useState<string>("");
@@ -2005,7 +1964,6 @@ function AttendanceSheetCard({
     });
   }, [dailyHours, employee.monthlySalary, employee.userId, prevMonthKey, records]);
 
-  // ترحيل الرصيد من الشهر السابق حتى عند الانتقال من سنة إلى سنة جديدة (مثل 12-2026 إلى 01-2027)
   const computedPrevMonthBalance = useMemo(() => {
     if (!prevMonthSummary || prevMonthSummary.rows.length === 0) return 0;
     const prevCarryIn = prevMonthId && prevMonthId in prevOverrideMap ? prevOverrideMap[prevMonthId]! : 0;
@@ -2015,14 +1973,11 @@ function AttendanceSheetCard({
   }, [paidMap, prevMonthId, prevMonthSummary, prevOverrideMap]);
 
   const previousMonthBalance = useMemo(() => {
-    if (prevMonthKey && prevMonthSummary && prevMonthSummary.rows.length > 0) {
-      return computedPrevMonthBalance;
-    }
     if (monthKeyId in prevOverrideMap) {
       return prevOverrideMap[monthKeyId]!;
     }
     return computedPrevMonthBalance;
-  }, [computedPrevMonthBalance, monthKeyId, prevMonthKey, prevMonthSummary, prevOverrideMap]);
+  }, [computedPrevMonthBalance, monthKeyId, prevOverrideMap]);
 
   const [prevBalanceInput, setPrevBalanceInput] = useState<string>(() =>
     previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0",
@@ -2137,19 +2092,59 @@ function AttendanceSheetCard({
     const existing = records.find((r) => r.userId === employee.userId && r.date === dateStr);
     setDateConfirmed(existing ? existing.dateConfirmed !== false : dateStr === todayDateString());
     if (existing) {
-      const rowShift = parseRowShiftFromNote(existing.note, shift);
+      const rowShift = resolveRecordShift(existing, shift);
       onShiftChange(rowShift);
-      const inParsed = time24hToDecimalAndMeridiem(existing.checkIn24);
-      const outParsed = time24hToDecimalAndMeridiem(existing.checkOut24);
+      const rowLeave = isLeaveRecord(existing);
+      setIsLeaveForm(rowLeave);
+      const inParsed = time24hToDecimalAndMeridiem(rowLeave ? null : existing.checkIn24);
+      const outParsed = time24hToDecimalAndMeridiem(rowLeave ? null : existing.checkOut24);
       const defaults = getShiftDefaultMeridiems(rowShift);
       setCheckInDec(inParsed.decimalText);
-      setCheckInMeridiem(existing.checkIn24 ? inParsed.meridiem : defaults.checkIn);
+      setCheckInMeridiem(!rowLeave && existing.checkIn24 ? inParsed.meridiem : defaults.checkIn);
       setCheckOutDec(outParsed.decimalText);
-      setCheckOutMeridiem(existing.checkOut24 ? outParsed.meridiem : defaults.checkOut);
+      setCheckOutMeridiem(!rowLeave && existing.checkOut24 ? outParsed.meridiem : defaults.checkOut);
       setAdvanceInput("");
       setDeductionInput("");
-      setNoteInput(stripShiftTagFromNote(existing.note));
+      setNoteInput(stripLeaveTagFromNote(stripShiftTagFromNote(existing.note)));
+    } else {
+      setIsLeaveForm(false);
     }
+  };
+
+  const handleMarkSelectedDayLeave = () => {
+    if (!activeDate || !dateCheck.validFormat) {
+      toast.error(dateCheck.warningMessage ?? "اختر تاريخاً صحيحاً أولاً");
+      return;
+    }
+    if (!dateCheck.isTrusted) {
+      toast.error("يرجى تأكيد صحة التاريخ أولاً قبل تسجيل الإجازة");
+      return;
+    }
+
+    const updated = upsertAttendanceRecord({
+      userId: employee.userId,
+      date: activeDate,
+      dateConfirmed: true,
+      shift,
+      isLeave: true,
+      checkIn24: null,
+      checkOut24: null,
+      advanceAmount: 0,
+      deductionAmount: 0,
+      note: composeNoteWithShift(noteInput.trim() || "إجازة", shift),
+    });
+    onRecordsChange(updated);
+    if (activeDate.slice(0, 7) !== selectedMonth) {
+      onSelectedMonthChange(activeDate.slice(0, 7));
+    }
+    setIsLeaveForm(false);
+    setCheckInDec("");
+    setCheckOutDec("");
+    setAdvanceInput("");
+    setDeductionInput("");
+    setNoteInput("");
+    notifyAttendanceChanged();
+    toast.success(`تم تسجيل يوم ${activeDate} إجازة (0.00) لـ ${employee.displayName}`);
   };
 
   const handleSaveDay = (e: FormEvent) => {
@@ -2160,6 +2155,11 @@ function AttendanceSheetCard({
     }
     if (!dateCheck.isTrusted) {
       toast.error("يرجى تأكيد صحة التاريخ أولاً قبل حفظ اليومية");
+      return;
+    }
+
+    if (isLeaveForm) {
+      handleMarkSelectedDayLeave();
       return;
     }
 
@@ -2187,8 +2187,9 @@ function AttendanceSheetCard({
     const existing = latestRecords.find(
       (r) => r.userId === employee.userId && r.date === activeDate,
     );
-    const currentAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
-    const currentDeduction = roundToTwoDecimals(existing?.deductionAmount ?? 0);
+    const wasLeave = existing ? isLeaveRecord(existing) : false;
+    const currentAdvance = wasLeave ? 0 : roundToTwoDecimals(existing?.advanceAmount ?? 0);
+    const currentDeduction = wasLeave ? 0 : roundToTwoDecimals(existing?.deductionAmount ?? 0);
 
     const addedAdv =
       advanceInput.trim() === "" ? 0 : parseMajorMoneyInput(advanceInput);
@@ -2206,14 +2207,16 @@ function AttendanceSheetCard({
 
     const nextAdvance = roundToTwoDecimals(currentAdvance + addedAdv);
     const nextDeduction = roundToTwoDecimals(currentDeduction + addedDed);
-    const rawNote = noteInput.trim() || stripShiftTagFromNote(existing?.note);
+    const rawNote = noteInput.trim() || (wasLeave ? "" : stripShiftTagFromNote(existing?.note));
 
     const updated = upsertAttendanceRecord({
       userId: employee.userId,
       date: activeDate,
       dateConfirmed: true,
-      checkIn24: checkIn24 !== undefined ? checkIn24 : existing?.checkIn24,
-      checkOut24: checkOut24 !== undefined ? checkOut24 : existing?.checkOut24,
+      shift,
+      isLeave: false,
+      checkIn24: checkIn24 !== undefined ? checkIn24 : wasLeave ? null : existing?.checkIn24,
+      checkOut24: checkOut24 !== undefined ? checkOut24 : wasLeave ? null : existing?.checkOut24,
       advanceAmount: nextAdvance,
       deductionAmount: nextDeduction,
       note: composeNoteWithShift(rawNote, shift),
@@ -2235,21 +2238,23 @@ function AttendanceSheetCard({
   };
 
   const beginEditRow = (row: (typeof summary.rows)[number]) => {
-    const rowShift = parseRowShiftFromNote(row.record.note, shift);
-    const inParsed = time24hToDecimalAndMeridiem(row.record.checkIn24);
-    const outParsed = time24hToDecimalAndMeridiem(row.record.checkOut24);
+    const rowShift = resolveRecordShift(row.record, shift);
+    const rowLeave = isLeaveRecord(row.record);
+    const inParsed = time24hToDecimalAndMeridiem(rowLeave ? null : row.record.checkIn24);
+    const outParsed = time24hToDecimalAndMeridiem(rowLeave ? null : row.record.checkOut24);
     const defaults = getShiftDefaultMeridiems(rowShift);
     setEditingRecordId(row.record.id);
     setEditDraft({
       date: row.record.date,
       dateConfirmed: row.record.dateConfirmed !== false,
       shift: rowShift,
+      isLeave: rowLeave,
       checkInDec: inParsed.decimalText,
-      checkInMeridiem: row.record.checkIn24 ? inParsed.meridiem : defaults.checkIn,
+      checkInMeridiem: !rowLeave && row.record.checkIn24 ? inParsed.meridiem : defaults.checkIn,
       checkOutDec: outParsed.decimalText,
-      checkOutMeridiem: row.record.checkOut24 ? outParsed.meridiem : defaults.checkOut,
-      advance: row.record.advanceAmount ? formatExactDecimal(row.record.advanceAmount) : "0",
-      deduction: row.record.deductionAmount ? formatExactDecimal(row.record.deductionAmount) : "0",
+      checkOutMeridiem: !rowLeave && row.record.checkOut24 ? outParsed.meridiem : defaults.checkOut,
+      advance: rowLeave ? "0.00" : formatExactDecimal(row.record.advanceAmount),
+      deduction: rowLeave ? "0.00" : formatExactDecimal(row.record.deductionAmount),
     });
   };
 
@@ -2261,6 +2266,34 @@ function AttendanceSheetCard({
   const commitEditRow = (recordId: string, originalDate: string, originalNote?: string) => {
     if (!editDraft || !editDraft.date.trim()) {
       toast.error("يرجى إدخال تاريخ صحيح");
+      return;
+    }
+
+    if (editDraft.isLeave) {
+      let nextRecords = records;
+      if (editDraft.date !== originalDate) {
+        nextRecords = deleteAttendanceRecord(recordId);
+      }
+      nextRecords = upsertAttendanceRecord({
+        userId: employee.userId,
+        date: editDraft.date,
+        dateConfirmed: editDraft.dateConfirmed,
+        shift: editDraft.shift,
+        isLeave: true,
+        checkIn24: null,
+        checkOut24: null,
+        advanceAmount: 0,
+        deductionAmount: 0,
+        note: composeNoteWithShift(originalNote || "إجازة", editDraft.shift),
+      });
+      onRecordsChange(nextRecords);
+      if (editDraft.date.slice(0, 7) !== selectedMonth) {
+        onSelectedMonthChange(editDraft.date.slice(0, 7));
+      }
+      setEditingRecordId(null);
+      setEditDraft(null);
+      notifyAttendanceChanged();
+      toast.success("تم حفظ اليوم كإجازة وتصفير القيم");
       return;
     }
 
@@ -2305,6 +2338,8 @@ function AttendanceSheetCard({
       userId: employee.userId,
       date: editDraft.date,
       dateConfirmed: editDraft.dateConfirmed,
+      shift: editDraft.shift,
+      isLeave: false,
       checkIn24,
       checkOut24,
       advanceAmount: roundToTwoDecimals(adv),
@@ -2347,9 +2382,12 @@ function AttendanceSheetCard({
       id: r.record.id,
       date: r.record.date,
       dateConfirmed: r.record.dateConfirmed !== false,
-      shiftLabel: getEmployeeShiftLabel(parseRowShiftFromNote(r.record.note, shift)),
-      checkIn24: r.record.checkIn24,
-      checkOut24: r.record.checkOut24,
+      isLeave: r.isLeave,
+      shiftLabel: r.isLeave
+        ? "إجازة"
+        : getEmployeeShiftLabel(resolveRecordShift(r.record, shift)),
+      checkIn24: r.isLeave ? "00:00" : r.record.checkIn24,
+      checkOut24: r.isLeave ? "00:00" : r.record.checkOut24,
       workedMinutes: r.workedMinutes,
       diffMinutes: r.diffMinutes,
       dayEarned: r.dayEarned,
@@ -2419,7 +2457,6 @@ function AttendanceSheetCard({
     );
   };
 
-  // تصدير Excel نظيف بدون سحب صورة الموظف
   const handleExportCleanExcel = async () => {
     setExportMenuOpen(false);
     await exportAttendanceToExcelCsv({
@@ -2434,7 +2471,6 @@ function AttendanceSheetCard({
     toast.success("تم تصدير جدول Excel نظيف بدون صورة الموظف");
   };
 
-  // تصدير صيغة جدول متكامل تدعم سحب صورة الموظف بنفس تفاصيل الجدول
   const handleExportTableWithPhoto = () => {
     setExportMenuOpen(false);
     const avatarMap = readUserAvatarsMap();
@@ -2464,30 +2500,6 @@ function AttendanceSheetCard({
       remainingOrCarryNextMonth,
     });
     toast.success("تم تصدير الجدول الكامل متضمناً صورة الموظف");
-  };
-
-  const handleExportSchedulePdf = () => {
-    setExportMenuOpen(false);
-    const avatarMap = readUserAvatarsMap();
-    const avatarDataUrl = avatarMap[employee.userId] ?? null;
-    exportMonthlyScheduleAsPdf({
-      employeeName: employee.displayName,
-      roleName: employee.roleName,
-      monthKey: selectedMonth,
-      daysInMonth: rates.daysInMonth,
-      avatarDataUrl,
-      rows: buildExportRows(),
-      totalWorkedMinutes: summary.totalWorkedMinutes,
-      totalDiffMinutes: summary.totalWorkedMinutes - summary.totalExpectedMinutes,
-      totalEarned: summary.totalEarned,
-      totalAdvances: summary.totalAdvances,
-      totalDeductions: summary.totalDeductions,
-      finalBalance: summary.finalBalance,
-      previousMonthBalance,
-      actualEmployeeSalary,
-      paidSalary: paidSalaryValue,
-      remainingOrCarryNextMonth,
-    });
   };
 
   void repaidAmountForMonth;
@@ -2570,19 +2582,6 @@ function AttendanceSheetCard({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleExportSchedulePdf}
-                  className="flex w-full items-center gap-2.5 rounded px-3 py-2.5 text-start text-xs font-bold hover:bg-surface-2"
-                >
-                  <FileText aria-hidden className="size-4 shrink-0 text-rose-600" />
-                  <div>
-                    <div>تصدير ملف PDF</div>
-                    <div className="text-[11px] font-normal text-ink-2">
-                      طباعة أو حفظ كشف الشهر الكامل بصيغة PDF
-                    </div>
-                  </div>
-                </button>
               </div>
             ) : null}
           </div>
@@ -2660,11 +2659,13 @@ function AttendanceSheetCard({
                 dir="ltr"
                 inputMode="decimal"
                 placeholder="8.30"
+                disabled={isLeaveForm}
                 value={checkInDec}
                 onChange={(e) => setCheckInDec(e.target.value)}
               />
               <NativeSelect
                 aria-label="فترة الحضور"
+                disabled={isLeaveForm}
                 value={checkInMeridiem}
                 onChange={(e) => setCheckInMeridiem(e.target.value as Meridiem)}
                 className="w-20"
@@ -2682,11 +2683,13 @@ function AttendanceSheetCard({
                 dir="ltr"
                 inputMode="decimal"
                 placeholder="8.30"
+                disabled={isLeaveForm}
                 value={checkOutDec}
                 onChange={(e) => setCheckOutDec(e.target.value)}
               />
               <NativeSelect
                 aria-label="فترة الانصراف"
+                disabled={isLeaveForm}
                 value={checkOutMeridiem}
                 onChange={(e) => setCheckOutMeridiem(e.target.value as Meridiem)}
                 className="w-20"
@@ -2698,17 +2701,35 @@ function AttendanceSheetCard({
           </Field>
 
           <Field id="att-adv" label="إضافة سلفة لليوم">
-            <NumericInput id="att-adv" value={advanceInput} onValueChange={setAdvanceInput} />
+            <NumericInput
+              id="att-adv"
+              value={isLeaveForm ? "0.00" : advanceInput}
+              onValueChange={setAdvanceInput}
+            />
           </Field>
 
           <Field id="att-ded" label="إضافة خصم لليوم">
-            <NumericInput id="att-ded" value={deductionInput} onValueChange={setDeductionInput} />
+            <NumericInput
+              id="att-ded"
+              value={isLeaveForm ? "0.00" : deductionInput}
+              onValueChange={setDeductionInput}
+            />
           </Field>
 
-          <div className="flex items-end">
-            <Button type="submit" variant="primary" className="w-full" disabled={!dateCheck.isTrusted}>
+          <div className="flex items-end gap-1.5">
+            <Button type="submit" variant="primary" className="flex-1" disabled={!dateCheck.isTrusted}>
               <Plus aria-hidden />
               حفظ اليوم
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!dateCheck.isTrusted}
+              onClick={handleMarkSelectedDayLeave}
+              title="تسجيل اليوم إجازة مع جعل باقي الخانات أصفار (0.00)"
+            >
+              <Palmtree aria-hidden className="size-4 text-sky-600" />
+              إجازة
             </Button>
           </div>
         </div>
@@ -2766,7 +2787,7 @@ function AttendanceSheetCard({
       </form>
 
       {summary.rows.length === 0 ? (
-        <p className="mt-4 text-ink-2">لا توجد سجلات حضور أو سلف أو خصومات في شهر {selectedMonth}.</p>
+        <p className="mt-4 text-ink-2">لا توجد سجلات حضور أو إجازات أو سلف أو خصومات في شهر {selectedMonth}.</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
           <table className="w-full border-collapse">
@@ -2829,7 +2850,8 @@ function AttendanceSheetCard({
             </thead>
             <tbody>
               {summary.rows.map((row) => {
-                const dayNetAmount = roundToTwoDecimals(row.dayNet ?? row.runningBalance);
+                const isLeaveRow = isEditing ? editDraft!.isLeave : row.isLeave;
+                const dayNetAmount = isLeaveRow ? 0 : roundToTwoDecimals(row.dayNet ?? row.runningBalance);
                 const isOwedToEmp = dayNetAmount >= 0;
                 const isEditing = editingRecordId === row.record.id && editDraft !== null;
                 const effectiveDate = isEditing ? editDraft.date : row.record.date;
@@ -2838,12 +2860,16 @@ function AttendanceSheetCard({
                   : row.record.dateConfirmed !== false;
                 const rowShift = isEditing
                   ? editDraft.shift
-                  : parseRowShiftFromNote(row.record.note, shift);
+                  : resolveRecordShift(row.record, shift);
 
                 return (
                   <tr
                     key={row.record.id}
-                    className="h-10 cursor-pointer border-t border-line even:bg-surface-2 hover:bg-brand-soft/40"
+                    className={`h-10 cursor-pointer border-t border-line ${
+                      isLeaveRow
+                        ? "bg-sky-500/10 hover:bg-sky-500/15"
+                        : "even:bg-surface-2 hover:bg-brand-soft/40"
+                    }`}
                     onClick={() => {
                       if (!isEditing) handleLoadExistingDay(row.record.date);
                     }}
@@ -2893,25 +2919,49 @@ function AttendanceSheetCard({
 
                     <td className="px-2 whitespace-nowrap" onClick={(e) => isEditing && e.stopPropagation()}>
                       {isEditing ? (
-                        <NativeSelect
-                          aria-label="تعديل وردية اليوم"
-                          value={editDraft.shift}
-                          onChange={(e) => {
-                            const nextShift = normalizeEmployeeShift(e.target.value);
-                            const defaults = getShiftDefaultMeridiems(nextShift);
-                            setEditDraft({
-                              ...editDraft,
-                              shift: nextShift,
-                              checkInMeridiem: defaults.checkIn,
-                              checkOutMeridiem: defaults.checkOut,
-                            });
-                          }}
-                          className="h-8 w-32"
-                        >
-                          <option value="morning">وردية صباحية</option>
-                          <option value="evening">وردية مسائية</option>
-                          <option value="between_shifts">بين الصباح والمساء</option>
-                        </NativeSelect>
+                        <div className="flex items-center gap-1.5">
+                          <NativeSelect
+                            aria-label="تعديل وردية اليوم"
+                            disabled={editDraft.isLeave}
+                            value={editDraft.shift}
+                            onChange={(e) => {
+                              const nextShift = normalizeEmployeeShift(e.target.value);
+                              const defaults = getShiftDefaultMeridiems(nextShift);
+                              setEditDraft({
+                                ...editDraft,
+                                shift: nextShift,
+                                checkInMeridiem: defaults.checkIn,
+                                checkOutMeridiem: defaults.checkOut,
+                              });
+                            }}
+                            className="h-8 w-28"
+                          >
+                            <option value="morning">وردية صباحية</option>
+                            <option value="evening">وردية مسائية</option>
+                            <option value="between_shifts">بين الصباح والمساء</option>
+                          </NativeSelect>
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded bg-sky-500/15 px-1.5 py-1 text-xs font-bold text-sky-700">
+                            <input
+                              type="checkbox"
+                              checked={editDraft.isLeave}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  isLeave: e.target.checked,
+                                  checkInDec: e.target.checked ? "" : editDraft.checkInDec,
+                                  checkOutDec: e.target.checked ? "" : editDraft.checkOutDec,
+                                  advance: e.target.checked ? "0.00" : editDraft.advance,
+                                  deduction: e.target.checked ? "0.00" : editDraft.deduction,
+                                })
+                              }
+                            />
+                            <span>إجازة</span>
+                          </label>
+                        </div>
+                      ) : isLeaveRow ? (
+                        <span className="inline-block rounded bg-sky-500/20 px-2 py-0.5 text-xs font-bold text-sky-700">
+                          إجازة
+                        </span>
                       ) : (
                         <span className="inline-block rounded bg-brand/10 px-2 py-0.5 text-xs font-semibold text-brand">
                           {getEmployeeShiftLabel(rowShift)}
@@ -2925,12 +2975,14 @@ function AttendanceSheetCard({
                           <Input
                             dir="ltr"
                             inputMode="decimal"
-                            value={editDraft.checkInDec}
+                            disabled={editDraft.isLeave}
+                            value={editDraft.isLeave ? "00:00" : editDraft.checkInDec}
                             onChange={(e) => setEditDraft({ ...editDraft, checkInDec: e.target.value })}
                             className="h-8 w-20"
                           />
                           <NativeSelect
                             aria-label="تعديل فترة الحضور"
+                            disabled={editDraft.isLeave}
                             value={editDraft.checkInMeridiem}
                             onChange={(e) =>
                               setEditDraft({
@@ -2945,7 +2997,7 @@ function AttendanceSheetCard({
                           </NativeSelect>
                         </div>
                       ) : (
-                        <bdi dir="ltr">{row.record.checkIn24 ?? "—"}</bdi>
+                        <bdi dir="ltr">{isLeaveRow ? "00:00" : row.record.checkIn24 ?? "—"}</bdi>
                       )}
                     </td>
 
@@ -2955,12 +3007,14 @@ function AttendanceSheetCard({
                           <Input
                             dir="ltr"
                             inputMode="decimal"
-                            value={editDraft.checkOutDec}
+                            disabled={editDraft.isLeave}
+                            value={editDraft.isLeave ? "00:00" : editDraft.checkOutDec}
                             onChange={(e) => setEditDraft({ ...editDraft, checkOutDec: e.target.value })}
                             className="h-8 w-20"
                           />
                           <NativeSelect
                             aria-label="تعديل فترة الانصراف"
+                            disabled={editDraft.isLeave}
                             value={editDraft.checkOutMeridiem}
                             onChange={(e) =>
                               setEditDraft({
@@ -2975,11 +3029,29 @@ function AttendanceSheetCard({
                           </NativeSelect>
                         </div>
                       ) : (
-                        <bdi dir="ltr">{row.record.checkOut24 ?? "—"}</bdi>
+                        <bdi dir="ltr">{isLeaveRow ? "00:00" : row.record.checkOut24 ?? "—"}</bdi>
                       )}
                     </td>
 
                     {(() => {
+                      if (isLeaveRow) {
+                        return (
+                          <>
+                            <td className="px-1.5 text-center tabular-nums whitespace-nowrap text-sky-700 font-semibold">
+                              <bdi dir="ltr">0</bdi>
+                            </td>
+                            <td className="px-1.5 text-center tabular-nums whitespace-nowrap text-sky-700 font-semibold">
+                              <bdi dir="ltr">00</bdi>
+                            </td>
+                            <td className="px-1.5 text-center tabular-nums whitespace-nowrap text-sky-700 font-semibold">
+                              <bdi dir="ltr">0</bdi>
+                            </td>
+                            <td className="px-1.5 text-center tabular-nums whitespace-nowrap text-sky-700 font-semibold">
+                              <bdi dir="ltr">00</bdi>
+                            </td>
+                          </>
+                        );
+                      }
                       const workedSplit = splitMinutesToHoursAndMinutes(row.workedMinutes);
                       const diffSplit = splitMinutesToHoursAndMinutes(row.diffMinutes);
                       return (
@@ -3017,7 +3089,7 @@ function AttendanceSheetCard({
                     })()}
 
                     <td className="px-2 text-end font-semibold tabular-nums">
-                      <bdi dir="ltr">{formatExactDecimal(row.dayEarned)}</bdi>
+                      <bdi dir="ltr">{isLeaveRow ? "0.00" : formatExactDecimal(row.dayEarned)}</bdi>
                     </td>
 
                     <td className="px-2 text-end tabular-nums" onClick={(e) => isEditing && e.stopPropagation()}>
@@ -3025,12 +3097,15 @@ function AttendanceSheetCard({
                         <Input
                           dir="ltr"
                           inputMode="decimal"
-                          value={editDraft.advance}
+                          disabled={editDraft.isLeave}
+                          value={editDraft.isLeave ? "0.00" : editDraft.advance}
                           onChange={(e) => setEditDraft({ ...editDraft, advance: e.target.value })}
                           className="h-8 w-24"
                         />
                       ) : (
-                        <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.advanceAmount))}</bdi>
+                        <bdi dir="ltr">
+                          {isLeaveRow ? "0.00" : formatExactDecimal(roundToTwoDecimals(row.record.advanceAmount))}
+                        </bdi>
                       )}
                     </td>
 
@@ -3039,22 +3114,35 @@ function AttendanceSheetCard({
                         <Input
                           dir="ltr"
                           inputMode="decimal"
-                          value={editDraft.deduction}
+                          disabled={editDraft.isLeave}
+                          value={editDraft.isLeave ? "0.00" : editDraft.deduction}
                           onChange={(e) => setEditDraft({ ...editDraft, deduction: e.target.value })}
                           className="h-8 w-24"
                         />
                       ) : (
-                        <bdi dir="ltr">{formatExactDecimal(roundToTwoDecimals(row.record.deductionAmount))}</bdi>
+                        <bdi dir="ltr">
+                          {isLeaveRow ? "0.00" : formatExactDecimal(roundToTwoDecimals(row.record.deductionAmount))}
+                        </bdi>
                       )}
                     </td>
 
                     <td
                       className={`px-2 text-end font-bold tabular-nums ${
-                        isOwedToEmp ? "text-emerald-600" : "text-danger"
+                        isLeaveRow
+                          ? "text-sky-700"
+                          : isOwedToEmp
+                            ? "text-emerald-600"
+                            : "text-danger"
                       }`}
                     >
-                      <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
-                      <bdi dir="ltr">{formatExactDecimal(Math.abs(dayNetAmount))}</bdi>
+                      {isLeaveRow ? (
+                        <bdi dir="ltr">0.00</bdi>
+                      ) : (
+                        <>
+                          <span>{isOwedToEmp ? "ليه " : "عليه "}</span>
+                          <bdi dir="ltr">{formatExactDecimal(Math.abs(dayNetAmount))}</bdi>
+                        </>
+                      )}
                     </td>
 
                     <td
