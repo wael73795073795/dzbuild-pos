@@ -44,7 +44,7 @@ import {
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
-import { type DateRange, rangeOf, today } from "@/lib/dates";
+import { type DateRange, rangeOf } from "@/lib/dates";
 import { formatAmountInput, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
 import { useSession } from "@/lib/ipc/auth";
 import { useSetProfile, useShifts, useStaff } from "@/lib/ipc/staff";
@@ -1973,7 +1973,6 @@ function exportMonthlyScheduleAsPdf(params: {
 </body>
 </html>`;
 
-  // Direct hidden iframe print path (avoids popup blockers completely)
   try {
     const iframe = document.createElement("iframe");
     iframe.style.position = "fixed";
@@ -2070,7 +2069,6 @@ function AttendanceSheetCard({
   const [noteInput, setNoteInput] = useState<string>("");
   const [exportMenuOpen, setExportMenuOpen] = useState<boolean>(false);
 
-  // Period filter state (default: worked_only -> الأيام الفعلية المشتغلة فقط)
   const [periodMode, setPeriodMode] = useState<ExportPeriodMode>("worked_only");
   const [upToDate, setUpToDate] = useState<string>(() => todayDateString());
   const [rangeFrom, setRangeFrom] = useState<string>(() => `${currentMonthKey()}-01`);
@@ -2824,7 +2822,6 @@ function AttendanceSheetCard({
         </div>
       </div>
 
-      {/* Period / Day selector bar for PNG, Excel, PDF, and Advances report */}
       <div className="mt-3 flex flex-wrap items-center gap-3 rounded-control border border-line bg-surface-2/80 px-3 py-2 text-xs">
         <span className="font-bold text-ink">نطاق أيام التصدير (صورة / Excel / PDF / سلف):</span>
         <NativeSelect
@@ -3586,9 +3583,11 @@ function AttendanceSheetCard({
 
 function Shifts({ userId }: { userId: string }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const errorText = useErrorText();
-  const [range, setRange] = useState<DateRange>(() => rangeOf(today(), 30));
+  const [range, setRange] = useState<DateRange>(() => rangeOf("this_month"));
   const shifts = useShifts({ userId, ...range });
+
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3626,23 +3625,48 @@ function Shifts({ userId }: { userId: string }) {
               </tr>
             </thead>
             <tbody>
-              {shifts.data.map((s: ShiftRow) => (
-                <tr key={s.shiftId} className="h-11 border-t border-line even:bg-surface-2">
-                  <td className="px-3">{formatDate(s.openedAt, "short")}</td>
-                  <td className="px-3">
-                    {s.closedAt ? formatDate(s.closedAt, "short") : t("staff:shifts.open")}
-                  </td>
-                  <td className="px-3 text-end tabular-nums">
-                    <Amount value={s.openingCash} />
-                  </td>
-                  <td className="px-3 text-end tabular-nums">
-                    {s.closingCash === null ? "—" : <Amount value={s.closingCash} />}
-                  </td>
-                  <td className="px-3 text-end tabular-nums">
-                    {s.overShort === null ? "—" : <Amount value={s.overShort} signed />}
-                  </td>
-                </tr>
-              ))}
+              {shifts.data.map((s: ShiftRow, idx: number) => {
+                const row = s as ShiftRow & {
+                  id?: string;
+                  shiftId?: string;
+                  openingCash?: number;
+                  openingFloat?: number;
+                  closingCash?: number | null;
+                  countedCash?: number | null;
+                  overShort?: number | null;
+                  variance?: number | null;
+                };
+                const key = row.id ?? row.shiftId ?? `${row.openedAt}_${idx}`;
+                const opening = row.openingCash ?? row.openingFloat ?? 0;
+                const closing = row.closingCash ?? row.countedCash ?? null;
+                const diff = row.overShort ?? row.variance ?? null;
+
+                return (
+                  <tr key={key} className="h-11 border-t border-line even:bg-surface-2">
+                    <td className="px-3">{formatDate(s.openedAt, lang)}</td>
+                    <td className="px-3">
+                      {s.closedAt ? formatDate(s.closedAt, lang) : t("staff:shifts.open")}
+                    </td>
+                    <td className="px-3 text-end tabular-nums">
+                      <Amount value={opening} />
+                    </td>
+                    <td className="px-3 text-end tabular-nums">
+                      {closing === null ? "—" : <Amount value={closing} />}
+                    </td>
+                    <td
+                      className={`px-3 text-end tabular-nums ${
+                        diff !== null && diff < 0
+                          ? "text-danger"
+                          : diff !== null && diff > 0
+                            ? "text-emerald-600"
+                            : ""
+                      }`}
+                    >
+                      {diff === null ? "—" : <Amount value={diff} />}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
