@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useCart } from "@/features/pos/cart-store";
@@ -250,16 +251,30 @@ function buildProductUpdateInput(
   costPrice: number,
 ): ProductInput {
   const raw = product as unknown as Record<string, unknown>;
-  const barcodes = Array.isArray(raw.barcodes)
-    ? (raw.barcodes as Array<{ code?: string; packQty?: number; primary?: boolean }>).map(
-        (b) => ({
-          code: String(b.code ?? ""),
-          packQty: typeof b.packQty === "number" && b.packQty > 0 ? b.packQty : 1_000,
-          primary: Boolean(b.primary),
-        }),
+  const barcodes: ProductInput["barcodes"] = Array.isArray(raw.barcodes)
+    ? (raw.barcodes as Array<{ code?: unknown; barcode?: unknown; label?: unknown; packQty?: unknown; primary?: unknown }>).map(
+        (b, idx) => {
+          const rawCode = typeof b.code === "string" ? b.code : typeof b.barcode === "string" ? b.barcode : "";
+          const labelVal = typeof b.label === "string" && b.label.trim() ? b.label.trim() : rawCode;
+          return {
+            code: rawCode,
+            barcode: rawCode,
+            label: labelVal,
+            packQty: typeof b.packQty === "number" && b.packQty > 0 ? b.packQty : 1_000,
+            primary: typeof b.primary === "boolean" ? b.primary : idx === 0,
+          };
+        },
       )
     : typeof raw.barcode === "string" && raw.barcode.trim()
-      ? [{ code: raw.barcode.trim(), packQty: 1_000, primary: true }]
+      ? [
+          {
+            code: raw.barcode.trim(),
+            barcode: raw.barcode.trim(),
+            label: raw.barcode.trim(),
+            packQty: 1_000,
+            primary: true,
+          },
+        ]
       : [];
 
   return {
@@ -294,19 +309,27 @@ function extractPrimaryBarcode(product: Product): string {
   if (Array.isArray(raw.barcodes) && raw.barcodes.length > 0) {
     const primary = raw.barcodes.find(
       (b) => b && typeof b === "object" && (b as { primary?: boolean }).primary,
-    ) as { code?: string } | undefined;
-    const first = raw.barcodes[0] as { code?: string } | undefined;
-    return String(primary?.code ?? first?.code ?? "");
+    ) as { code?: string; barcode?: string } | undefined;
+    const first = raw.barcodes[0] as { code?: string; barcode?: string } | undefined;
+    return String(primary?.code ?? primary?.barcode ?? first?.code ?? first?.barcode ?? "");
   }
   if (typeof raw.barcode === "string") return raw.barcode;
   if (typeof raw.sku === "string") return raw.sku;
   return "";
 }
 
+function normalizeLang(lang: string): "ar" | "fr" | "en" {
+  const lower = (lang || "").toLowerCase();
+  if (lower.startsWith("fr")) return "fr";
+  if (lower.startsWith("en")) return "en";
+  return "ar";
+}
+
 function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const queryClient = useQueryClient();
   const lines = useCart((s) => s.lines);
   const selectedIndex = useCart((s) => s.selected);
+  const uiLang = normalizeLang(host.lang);
 
   const [hasPermission, setHasPermission] = useState<boolean>(() =>
     canUserUseQuickProductEdit(host.session),
@@ -378,13 +401,13 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         product,
         displayBarcode: code,
       });
-      setSellPriceText(formatAmountInput(effectiveSell, host.lang));
-      setCostPriceText(formatAmountInput(rawCost, host.lang));
+      setSellPriceText(formatAmountInput(effectiveSell, uiLang));
+      setCostPriceText(formatAmountInput(rawCost, uiLang));
       setBarcodeText(code);
       setStatusError(null);
       setPendingConfirm(null);
     },
-    [host.lang],
+    [uiLang],
   );
 
   const loadSelectedCartProduct = useCallback(
@@ -433,7 +456,6 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     void loadSelectedCartProduct(selectedIndex);
   }, [open, hasPermission, selectedIndex, lines.length, manualBarcodeLock, loadSelectedCartProduct]);
 
-  // الاختصار الفيزيائي الثابت Ctrl + KeyE مهما كانت لغة لوحة المفاتيح أو حالة الأحرف
   useEffect(() => {
     if (!hasPermission) return;
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -545,7 +567,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         }
       }
 
-      const prodName = localizedName(data.target.product, host.lang);
+      const prodName = localizedName(data.target.product, uiLang);
       host.notify(
         data.target.source === "cart"
           ? `تم تحديث «${prodName}» في شاشة البيع والمخزن بنجاح.`
@@ -599,7 +621,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     }
   };
 
-  const productTitle = target ? localizedName(target.product, host.lang) : null;
+  const productTitle = target ? localizedName(target.product, uiLang) : null;
   const rawProduct = target?.product as unknown as Record<string, unknown> | undefined;
   const oldCostPrice =
     typeof rawProduct?.costPrice === "number" ? rawProduct.costPrice : 0;
@@ -812,7 +834,7 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
                     <AlertTriangle aria-hidden className="size-4 shrink-0" />
                     <span>
                       تأكيد حفظ التعديل على «
-                      {localizedName(pendingConfirm.target.product, host.lang)}»؟
+                      {localizedName(pendingConfirm.target.product, uiLang)}»؟
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 rounded bg-surface px-2.5 py-1.5 text-[11px]">
@@ -821,17 +843,17 @@ function QuickProductEditSlotRenderer({ plugin, host }: PluginSlotViewProps) {
                       <bdi dir="ltr" className="font-bold text-ink">
                         {formatAmountInput(
                           pendingConfirm.target.product.sellPrice,
-                          host.lang,
+                          uiLang,
                         )}{" "}
                         →{" "}
-                        {formatAmountInput(pendingConfirm.newSellPrice, host.lang)}
+                        {formatAmountInput(pendingConfirm.newSellPrice, uiLang)}
                       </bdi>
                     </div>
                     <div>
                       <span className="text-ink-2">سعر التكلفة: </span>
                       <bdi dir="ltr" className="font-bold text-ink">
-                        {formatAmountInput(oldCostPrice, host.lang)} →{" "}
-                        {formatAmountInput(pendingConfirm.newCostPrice, host.lang)}
+                        {formatAmountInput(oldCostPrice, uiLang)} →{" "}
+                        {formatAmountInput(pendingConfirm.newCostPrice, uiLang)}
                       </bdi>
                     </div>
                   </div>
