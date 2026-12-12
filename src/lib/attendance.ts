@@ -945,7 +945,6 @@ export async function exportAttendanceToExcelCsv(params: {
 }): Promise<void> {
   const {
     employeeName,
-    avatarDataUrl,
     summary,
     previousMonthBalance = 0,
     actualEmployeeSalary = roundToTwoDecimals(previousMonthBalance + summary.finalBalance),
@@ -953,9 +952,6 @@ export async function exportAttendanceToExcelCsv(params: {
     remainingOrCarryNextMonth = roundToTwoDecimals(actualEmployeeSalary - paidSalary),
   } = params;
   const r = summary.rates;
-
-  const resolvedAvatarSrc = await prepareExcelAvatarPng(avatarDataUrl, employeeName, 140);
-  const pngBytes = resolvedAvatarSrc ? dataUrlToPngBytes(resolvedAvatarSrc) : null;
 
   const deltaNote =
     r.daysDeltaFrom30 > 0
@@ -976,10 +972,10 @@ export async function exportAttendanceToExcelCsv(params: {
   // D(3): الوردية
   // E(4): وقت الحضور
   // F(5): وقت الانصراف
-  // G(6): الفعلي (س) [شمال]
-  // H(7): الفعلي (د) [يمين]
-  // I(8): الفرق (س) [شمال]
-  // J(9): الفرق (د) [يمين]
+  // G(6): ساعات العمل الفعلي -> س
+  // H(7): ساعات العمل الفعلي -> د
+  // I(8): فرق ساعات العمل -> س
+  // J(9): فرق ساعات العمل -> د
   // K(10): مستحق اليوم
   // L(11): السلف
   // M(12): الخصم
@@ -987,24 +983,9 @@ export async function exportAttendanceToExcelCsv(params: {
   // O(14): ملاحظات
   const colWidths = [13, 14, 13, 16, 17, 17, 11, 11, 11, 11, 14, 12, 12, 18, 22];
 
-  // Style indices:
-  // 0: normal data cell (center)
-  // 1: title banner
-  // 2: meta label
-  // 3: meta value
-  // 4: meta number
-  // 5: table header
-  // 6: zebra data cell
-  // 7: number cell (#,##0.00)
-  // 8: total row text
-  // 9: total row number
-  // 10: positive / emerald highlight
-  // 11: negative / danger highlight
-  // 12: avatar frame cell
-
   type CellSpec = {
     col: number;
-    row: number; // 1-based
+    row: number;
     val: string | number;
     type: "s" | "n";
     style: number;
@@ -1027,7 +1008,7 @@ export async function exportAttendanceToExcelCsv(params: {
     merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
   };
 
-  // Row 1: Banner A1:O1
+  // Row 1: Title Banner A1:O1
   addCell(
     0,
     1,
@@ -1037,26 +1018,22 @@ export async function exportAttendanceToExcelCsv(params: {
   );
   addMerge(0, 1, 14, 1);
 
-  // Rows 2..4: Avatar on A2:B4, metadata on C..O
-  addCell(0, 2, "", "s", 12);
-  addMerge(0, 2, 1, 4);
-
-  // Row 2
-  addCell(2, 2, "اسم الموظف", "s", 2);
-  addMerge(2, 2, 3, 2);
-  addCell(4, 2, employeeName, "s", 3);
-  addMerge(4, 2, 7, 2);
+  // Row 2: Employee & Month
+  addCell(0, 2, "اسم الموظف", "s", 2);
+  addMerge(0, 2, 2, 2);
+  addCell(3, 2, employeeName, "s", 3);
+  addMerge(3, 2, 7, 2);
   addCell(8, 2, "الشهر وأيامه", "s", 2);
   addMerge(8, 2, 9, 2);
   addCell(10, 2, `${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`, "s", 3);
   addMerge(10, 2, 14, 2);
 
-  // Row 3
-  addCell(2, 3, "المرتب الأساسي (30 يوم)", "s", 2);
-  addMerge(2, 3, 3, 3);
-  addCell(4, 3, roundToTwoDecimals(r.baseMonthlySalary), "n", 4);
-  addCell(5, 3, `مرتب الشهر (${r.daysInMonth} يوم)`, "s", 2);
-  addMerge(5, 3, 7, 3);
+  // Row 3: Base salary, month salary, daily hours
+  addCell(0, 3, "المرتب الأساسي (30 يوم)", "s", 2);
+  addMerge(0, 3, 2, 3);
+  addCell(3, 3, roundToTwoDecimals(r.baseMonthlySalary), "n", 4);
+  addCell(4, 3, `مرتب الشهر (${r.daysInMonth} يوم)`, "s", 2);
+  addMerge(4, 3, 7, 3);
   addCell(8, 3, roundToTwoDecimals(r.effectiveMonthlySalary), "n", 4);
   addMerge(8, 3, 9, 3);
   addCell(10, 3, "الساعات اليومية", "s", 2);
@@ -1064,12 +1041,12 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(12, 3, `${r.expectedDailyHours} ساعة`, "s", 3);
   addMerge(12, 3, 14, 3);
 
-  // Row 4
-  addCell(2, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
-  addMerge(2, 4, 3, 4);
-  addCell(4, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
-  addCell(5, 4, "سعر الساعة", "s", 2);
-  addMerge(5, 4, 7, 4);
+  // Row 4: Daily rate, hourly rate, net result
+  addCell(0, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
+  addMerge(0, 4, 2, 4);
+  addCell(3, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
+  addCell(4, 4, "سعر الساعة", "s", 2);
+  addMerge(4, 4, 7, 4);
   addCell(8, 4, roundToTwoDecimals(r.hourlyRate), "n", 4);
   addMerge(8, 4, 9, 4);
   addCell(10, 4, "صافي المستحق", "s", 2);
@@ -1080,51 +1057,88 @@ export async function exportAttendanceToExcelCsv(params: {
   // Row 5: Blank separator
   addMerge(0, 5, 14, 5);
 
-  // Row 6: Table headers (15 columns)
-  const headers = [
-    "اليوم",
-    "التاريخ",
-    "تأكيد التاريخ",
-    "الوردية",
-    "وقت الحضور",
-    "وقت الانصراف",
-    "الفعلي (س)",
-    "الفعلي (د)",
-    "الفرق (س)",
-    "الفرق (د)",
-    "مستحق اليوم",
-    "السلف",
-    "الخصم",
-    "صافي اليوم",
-    "ملاحظات",
+  // Rows 6 & 7: Dual-row table header
+  // Single-column headers span rows 6..7
+  const singleCols: Array<{ col: number; label: string }> = [
+    { col: 0, label: "اليوم" },
+    { col: 1, label: "التاريخ" },
+    { col: 2, label: "تأكيد التاريخ" },
+    { col: 3, label: "الوردية" },
+    { col: 4, label: "وقت الحضور" },
+    { col: 5, label: "وقت الانصراف" },
+    { col: 10, label: "مستحق اليوم" },
+    { col: 11, label: "السلف" },
+    { col: 12, label: "الخصم" },
+    { col: 13, label: "صافي اليوم" },
+    { col: 14, label: "ملاحظات" },
   ];
-  headers.forEach((hText, idx) => {
-    addCell(idx, 6, hText, "s", 5);
-  });
+  for (const sc of singleCols) {
+    addCell(sc.col, 6, sc.label, "s", 5);
+    addCell(sc.col, 7, "", "s", 5);
+    addMerge(sc.col, 6, sc.col, 7);
+  }
 
-  const sortedRows = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
-  let currentRow = 7;
+  // Group header 1: ساعات العمل الفعلي (cols 6..7) -> subheaders س, د
+  addCell(6, 6, "ساعات العمل الفعلي", "s", 5);
+  addCell(7, 6, "", "s", 5);
+  addMerge(6, 6, 7, 6);
+  addCell(6, 7, "س", "s", 5);
+  addCell(7, 7, "د", "s", 5);
 
-  sortedRows.forEach((row, idx) => {
-    const rowStyle = idx % 2 === 1 ? 6 : 0;
-    const workedSplit = splitMinutesToHoursAndMinutes(row.workedMinutes);
-    const diffSplit = splitMinutesToHoursAndMinutes(row.diffMinutes);
-    const dayNetVal = roundToTwoDecimals(row.dayNet ?? row.runningBalance);
+  // Group header 2: فرق ساعات العمل (cols 8..9) -> subheaders س, د
+  addCell(8, 6, "فرق ساعات العمل", "s", 5);
+  addCell(9, 6, "", "s", 5);
+  addMerge(8, 6, 9, 6);
+  addCell(8, 7, "س", "s", 5);
+  addCell(9, 7, "د", "s", 5);
+
+  // Build all days of the selected month (01 .. daysInMonth)
+  const sortedExisting = [...summary.rows].sort((a, b) => a.record.date.localeCompare(b.record.date));
+  const recByDate = new Map<string, ComputedDayRow>();
+  for (const rRow of sortedExisting) {
+    recByDate.set(rRow.record.date, rRow);
+  }
+
+  let currentRow = 8;
+  for (let dayNum = 1; dayNum <= r.daysInMonth; dayNum++) {
+    const dateStr = `${r.monthKey}-${String(dayNum).padStart(2, "0")}`;
+    const existingRow = recByDate.get(dateStr);
+    const rowStyle = (dayNum - 1) % 2 === 1 ? 6 : 0;
+
+    const workedMinutes = existingRow ? existingRow.workedMinutes : 0;
+    const diffMinutes = existingRow ? existingRow.diffMinutes : 0;
+    const workedSplit = splitMinutesToHoursAndMinutes(workedMinutes);
+    const diffSplit = splitMinutesToHoursAndMinutes(diffMinutes);
+    const dayEarnedVal = existingRow ? roundToTwoDecimals(existingRow.dayEarned) : 0;
+    const advanceVal = existingRow ? roundToTwoDecimals(existingRow.record.advanceAmount || 0) : 0;
+    const deductionVal = existingRow ? roundToTwoDecimals(existingRow.record.deductionAmount || 0) : 0;
+    const dayNetVal = existingRow ? roundToTwoDecimals(existingRow.dayNet ?? existingRow.runningBalance) : 0;
+
     const balanceText =
       dayNetVal >= 0
         ? `ليه ${formatExactDecimal(dayNetVal)}`
         : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-    const weekday = formatWeekdayArabic(row.record.date) || "—";
-    const dateStatus = row.record.dateConfirmed !== false ? "مؤكد" : "غير مؤكد";
-    const rowShiftLabel = getEmployeeShiftLabel(row.shift);
-    const cleanNote = stripShiftTagFromNote(row.record.note);
+    const weekday = formatWeekdayArabic(dateStr) || "—";
+    const dateStatus = existingRow
+      ? existingRow.record.dateConfirmed !== false
+        ? "مؤكد"
+        : "غير مؤكد"
+      : "—";
+    const rowShiftLabel = existingRow ? getEmployeeShiftLabel(existingRow.shift) : "—";
+    const checkInLabel = existingRow?.record.checkIn24
+      ? formatTime24ToArabic12h(existingRow.record.checkIn24)
+      : "—";
+    const checkOutLabel = existingRow?.record.checkOut24
+      ? formatTime24ToArabic12h(existingRow.record.checkOut24)
+      : "—";
+    const cleanNote = existingRow ? stripShiftTagFromNote(existingRow.record.note) : "";
 
     addCell(0, currentRow, weekday, "s", rowStyle);
-    addCell(1, currentRow, row.record.date, "s", rowStyle);
+    addCell(1, currentRow, dateStr, "s", rowStyle);
     addCell(2, currentRow, dateStatus, "s", rowStyle);
     addCell(3, currentRow, rowShiftLabel, "s", rowStyle);
-    addCell(4, currentRow, formatTime24ToArabic12h(row.record.checkIn24), "s", rowStyle);
-    addCell(5, currentRow, formatTime24ToArabic12h(row.record.checkOut24), "s", rowStyle);
+    addCell(4, currentRow, checkInLabel, "s", rowStyle);
+    addCell(5, currentRow, checkOutLabel, "s", rowStyle);
     addCell(6, currentRow, workedSplit.hoursLabel, "s", rowStyle);
     addCell(7, currentRow, workedSplit.minutesLabel, "s", rowStyle);
     addCell(
@@ -1141,13 +1155,13 @@ export async function exportAttendanceToExcelCsv(params: {
       "s",
       diffSplit.minutesValue > 0 ? 10 : diffSplit.minutesValue < 0 ? 11 : rowStyle,
     );
-    addCell(10, currentRow, roundToTwoDecimals(row.dayEarned), "n", 7);
-    addCell(11, currentRow, roundToTwoDecimals(row.record.advanceAmount), "n", 7);
-    addCell(12, currentRow, roundToTwoDecimals(row.record.deductionAmount), "n", 7);
+    addCell(10, currentRow, dayEarnedVal, "n", 7);
+    addCell(11, currentRow, advanceVal, "n", 7);
+    addCell(12, currentRow, deductionVal, "n", 7);
     addCell(13, currentRow, balanceText, "s", dayNetVal >= 0 ? 10 : 11);
     addCell(14, currentRow, cleanNote, "s", rowStyle);
     currentRow++;
-  });
+  }
 
   // Totals row
   const totalWorkedSplit = splitMinutesToHoursAndMinutes(summary.totalWorkedMinutes);
@@ -1192,23 +1206,49 @@ export async function exportAttendanceToExcelCsv(params: {
   );
   addMerge(13, settleRow, 14, settleRow);
 
-  // Group cells by row
-  const rowMap = new Map<number, CellSpec[]>();
+  // Build complete style map for every merged/non-empty cell so borders never break in Excel
+  const cellMap = new Map<string, CellSpec>();
   for (const c of cells) {
-    const arr = rowMap.get(c.row) ?? [];
-    arr.push(c);
-    rowMap.set(c.row, arr);
+    cellMap.set(`${c.col}:${c.row}`, c);
+  }
+  for (const mRef of merges) {
+    const match = mRef.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+    if (!match) continue;
+    const cStart = match[1]!.split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+    const rStart = Number(match[2]);
+    const cEnd = match[3]!.split("").reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+    const rEnd = Number(match[4]);
+    const anchor = cellMap.get(`${cStart}:${rStart}`);
+    const baseStyle = anchor?.style ?? 0;
+    for (let rr = rStart; rr <= rEnd; rr++) {
+      for (let cc = cStart; cc <= cEnd; cc++) {
+        const key = `${cc}:${rr}`;
+        if (!cellMap.has(key)) {
+          cellMap.set(key, { col: cc, row: rr, val: "", type: "s", style: baseStyle });
+        }
+      }
+    }
   }
 
   const maxRow = settleRow;
   const sheetRowsXml: string[] = [];
   for (let rIdx = 1; rIdx <= maxRow; rIdx++) {
-    const rCells = (rowMap.get(rIdx) ?? []).sort((a, b) => a.col - b.col);
+    const rCells: CellSpec[] = [];
+    for (let cIdx = 0; cIdx < 15; cIdx++) {
+      const existing = cellMap.get(`${cIdx}:${rIdx}`);
+      if (existing) {
+        rCells.push(existing);
+      } else if (rIdx === 5 || rIdx === sepRow) {
+        rCells.push({ col: cIdx, row: rIdx, val: "", type: "s", style: 0 });
+      }
+    }
+    rCells.sort((a, b) => a.col - b.col);
+
     let htAttr = ' ht="24" customHeight="1"';
     if (rIdx === 1) htAttr = ' ht="34" customHeight="1"';
     else if (rIdx >= 2 && rIdx <= 4) htAttr = ' ht="26" customHeight="1"';
     else if (rIdx === 5 || rIdx === sepRow) htAttr = ' ht="12" customHeight="1"';
-    else if (rIdx === 6) htAttr = ' ht="30" customHeight="1"';
+    else if (rIdx === 6 || rIdx === 7) htAttr = ' ht="26" customHeight="1"';
     else if (rIdx === currentRow || rIdx === settleRow) htAttr = ' ht="28" customHeight="1"';
 
     const cXml = rCells
@@ -1237,11 +1277,8 @@ export async function exportAttendanceToExcelCsv(params: {
           .join("")}</mergeCells>`
       : "";
 
-  const hasImage = Boolean(pngBytes && pngBytes.length > 0);
-
   const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetViews>
     <sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/>
   </sheetViews>
@@ -1249,18 +1286,15 @@ export async function exportAttendanceToExcelCsv(params: {
   <cols>${colsXml}</cols>
   <sheetData>${sheetRowsXml.join("")}</sheetData>
   ${mergesXml}
-  ${hasImage ? `<drawing r:id="rId1"/>` : ""}
 </worksheet>`;
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  ${hasImage ? `<Default Extension="png" ContentType="image/png"/>` : ""}
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-  ${hasImage ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-vnd.drawing+xml"/>` : ""}
 </Types>`;
 
   const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1280,51 +1314,6 @@ export async function exportAttendanceToExcelCsv(params: {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>`;
-
-  const sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
-</Relationships>`;
-
-  const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
-           xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
-           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <xdr:twoCellAnchor editAs="oneCell">
-    <xdr:from>
-      <xdr:col>0</xdr:col>
-      <xdr:colOff>120000</xdr:colOff>
-      <xdr:row>1</xdr:row>
-      <xdr:rowOff>80000</xdr:rowOff>
-    </xdr:from>
-    <xdr:to>
-      <xdr:col>2</xdr:col>
-      <xdr:colOff>-120000</xdr:colOff>
-      <xdr:row>4</xdr:row>
-      <xdr:rowOff>-80000</xdr:rowOff>
-    </xdr:to>
-    <xdr:pic>
-      <xdr:nvPicPr>
-        <xdr:cNvPr id="2" name="EmployeeAvatar"/>
-        <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
-      </xdr:nvPicPr>
-      <xdr:blipFill>
-        <a:blip r:embed="rId1"/>
-        <a:stretch><a:fillRect/></a:stretch>
-      </xdr:blipFill>
-      <xdr:spPr>
-        <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
-        <a:ln w="19050"><a:solidFill><a:srgbClr val="1E3A5F"/></a:solidFill></a:ln>
-      </xdr:spPr>
-    </xdr:pic>
-    <xdr:clientData/>
-  </xdr:twoCellAnchor>
-</xdr:wsDr>`;
-
-  const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/avatar.png"/>
 </Relationships>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1371,14 +1360,14 @@ export async function exportAttendanceToExcelCsv(params: {
     </border>
   </borders>
   <cellXfs count="13">
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="164" fontId="3" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-    <xf numFmtId="0" fontId="4" fillId="5" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="6" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="164" fontId="3" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="5" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="6" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="0" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="3" fillId="7" borderId="2" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="164" fontId="3" fillId="7" borderId="2" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="164" fontId="5" fillId="4" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -1396,15 +1385,6 @@ export async function exportAttendanceToExcelCsv(params: {
     { name: "xl/styles.xml", data: enc.encode(stylesXml) },
     { name: "xl/worksheets/sheet1.xml", data: enc.encode(worksheetXml) },
   ];
-
-  if (hasImage && pngBytes) {
-    zipEntries.push(
-      { name: "xl/worksheets/_rels/sheet1.xml.rels", data: enc.encode(sheetRelsXml) },
-      { name: "xl/drawings/drawing1.xml", data: enc.encode(drawingXml) },
-      { name: "xl/drawings/_rels/drawing1.xml.rels", data: enc.encode(drawingRelsXml) },
-      { name: "xl/media/avatar.png", data: pngBytes },
-    );
-  }
 
   const zipBytes = buildStoredZip(zipEntries);
   const blob = new Blob([zipBytes as unknown as BlobPart], {
