@@ -266,6 +266,7 @@ export function PosMenu({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         if (pickerSlotIndex !== null) {
           setPickerSlotIndex(null);
           return;
@@ -277,8 +278,8 @@ export function PosMenu({
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [onClose, pickerSlotIndex, viewMenuOpen]);
 
   const go = (path: string) => {
