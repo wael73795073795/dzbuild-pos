@@ -68,6 +68,7 @@ export function AppShell({ session }: { session: Session }) {
           return;
         }
         event.preventDefault();
+        event.stopPropagation();
         setMenuOpen(true);
       }
     };
