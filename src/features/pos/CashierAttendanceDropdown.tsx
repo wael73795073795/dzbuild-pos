@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { CalendarCheck, ChevronDown, Clock, ShieldAlert, UserCheck } from "lucide-react";
+import { CalendarCheck, ChevronDown, Clock, Palmtree, ShieldAlert, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStaff } from "@/lib/ipc/staff";
 import {
+  ATTENDANCE_DATA_CHANGED_EVENT,
+  ATTENDANCE_UPDATED_EVENT,
   decimalAndMeridiemTo24h,
   EMPLOYEE_SHIFT_EVENT_NAME,
   type EmployeeShiftType,
@@ -11,6 +13,7 @@ import {
   getEmployeeShiftLabel,
   getShiftDefaultMeridiems,
   inspectAttendanceDate,
+  isLeaveRecord,
   type Meridiem,
   readAllAttendanceRecords,
   resolveRecordShift,
@@ -39,11 +42,9 @@ function parseExactNumber(raw: string): number | null {
 
   if (!normalized) return null;
 
-  // If there is a comma and a dot, treat comma as thousands separator
   if (normalized.includes(",") && normalized.includes(".")) {
     normalized = normalized.replace(/,/g, "");
   } else if (normalized.includes(",")) {
-    // If single comma with up to 2 trailing digits, treat as decimal separator; otherwise thousands
     const parts = normalized.split(",");
     if (parts.length === 2 && parts[1]!.length > 0 && parts[1]!.length <= 2) {
       normalized = `${parts[0]}.${parts[1]}`;
@@ -57,11 +58,20 @@ function parseExactNumber(raw: string): number | null {
   return parsed;
 }
 
+function dispatchAttendanceSync(): void {
+  try {
+    window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
+    window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT));
+  } catch {
+    // ignore event dispatch errors
+  }
+}
+
 /**
- * Quick POS attendance/advance/deduction dropdown:
- * Stays accessible on SaleScreen without permission gating so cashiers can
- * record daily attendance smoothly, while enforcing date verification/confirmation
- * against wrong or unconfirmed dates and syncing employee shift meridiems.
+ * Quick POS attendance/leave/advance/deduction dropdown:
+ * Stays accessible on SaleScreen so cashiers can record daily attendance,
+ * mark any employee on leave ("إجازة") with zeroed hours/pay, or record
+ * advances and deductions smoothly.
  */
 export function CashierAttendanceDropdown({
   onSaved,
@@ -78,6 +88,7 @@ export function CashierAttendanceDropdown({
   const [entryDate, setEntryDate] = useState<string>(() => todayDateString());
   const [dateConfirmed, setDateConfirmed] = useState<boolean>(true);
   const [shift, setShift] = useState<EmployeeShiftType>("morning");
+  const [isLeaveSelected, setIsLeaveSelected] = useState<boolean>(false);
   const [checkInDec, setCheckInDec] = useState("");
   const [checkInMeridiem, setCheckInMeridiem] = useState<Meridiem>("AM");
   const [checkOutDec, setCheckOutDec] = useState("");
@@ -105,8 +116,18 @@ export function CashierAttendanceDropdown({
       ? resolveRecordShift(existing)
       : getEmployeeShift(userId);
     const defaults = getShiftDefaultMeridiems(resolvedShift);
+    const existingLeave = existing ? isLeaveRecord(existing) : false;
 
     setShift(resolvedShift);
+    setIsLeaveSelected(existingLeave);
+
+    if (existingLeave) {
+      setCheckInDec("");
+      setCheckOutDec("");
+      setAdvanceText("");
+      setDeductionText("");
+      return;
+    }
 
     if (existing?.checkIn24) {
       const parsedIn = time24hToDecimalAndMeridiem(existing.checkIn24);
@@ -211,6 +232,41 @@ export function CashierAttendanceDropdown({
     return true;
   };
 
+  const applyLeaveForSelectedEmployee = (): boolean => {
+    if (!activeEmployee) {
+      toast.error("اختر موظفاً أولاً");
+      return false;
+    }
+    if (!ensureDateIsVerified()) return false;
+
+    const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
+    upsertAttendanceRecord({
+      userId: activeEmployee.userId,
+      date: entryDate,
+      dateConfirmed: true,
+      shift,
+      isLeave: true,
+      checkIn24: null,
+      checkOut24: null,
+      advanceAmount: 0,
+      deductionAmount: 0,
+      note: existing?.note ?? "إجازة",
+    });
+
+    setIsLeaveSelected(true);
+    setCheckInDec("");
+    setCheckOutDec("");
+    setAdvanceText("");
+    setDeductionText("");
+    setLastConvertedInfo(
+      `إجازة لـ ${activeEmployee.displayName} بتاريخ ${entryDate} — باقي الخانات أصفار (0.00) بدون احتساب أجر`,
+    );
+    toast.success(`تم تسجيل إجازة لـ ${activeEmployee.displayName} بتاريخ ${entryDate}`);
+    dispatchAttendanceSync();
+    onSaved?.();
+    return true;
+  };
+
   const commitField = (
     field: "checkIn" | "checkOut" | "advance" | "deduction",
   ): boolean => {
@@ -231,11 +287,13 @@ export function CashierAttendanceDropdown({
         toast.error("صيغة وقت الحضور غير صحيحة (مثال: 8.30 أو 8.2)");
         return false;
       }
+      setIsLeaveSelected(false);
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
         shift,
+        isLeave: false,
         checkIn24: t24,
         checkOut24: existing?.checkOut24,
         advanceAmount: currentAdvance,
@@ -245,6 +303,7 @@ export function CashierAttendanceDropdown({
       setLastConvertedInfo(`حضور ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل حضور ${activeEmployee.displayName} (${t24})`);
       setCheckInDec("");
+      dispatchAttendanceSync();
       onSaved?.();
       return true;
     }
@@ -256,11 +315,13 @@ export function CashierAttendanceDropdown({
         toast.error("صيغة وقت الانصراف غير صحيحة (مثال: 8.30 أو 8.2)");
         return false;
       }
+      setIsLeaveSelected(false);
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
         shift,
+        isLeave: false,
         checkIn24: existing?.checkIn24,
         checkOut24: t24,
         advanceAmount: currentAdvance,
@@ -270,6 +331,7 @@ export function CashierAttendanceDropdown({
       setLastConvertedInfo(`انصراف ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل انصراف ${activeEmployee.displayName} (${t24})`);
       setCheckOutDec("");
+      dispatchAttendanceSync();
       onSaved?.();
       return true;
     }
@@ -281,12 +343,14 @@ export function CashierAttendanceDropdown({
         toast.error("قيمة السلفة غير صحيحة");
         return false;
       }
+      setIsLeaveSelected(false);
       const nextAdvance = roundToTwoDecimals(currentAdvance + amt);
       upsertAttendanceRecord({
         userId: activeEmployee.userId,
         date: entryDate,
         dateConfirmed: true,
         shift,
+        isLeave: false,
         checkIn24: existing?.checkIn24,
         checkOut24: existing?.checkOut24,
         advanceAmount: nextAdvance,
@@ -298,6 +362,7 @@ export function CashierAttendanceDropdown({
       );
       toast.success(`تم إضافة سلفة (${amt}) لـ ${activeEmployee.displayName}`);
       setAdvanceText("");
+      dispatchAttendanceSync();
       onSaved?.();
       return true;
     }
@@ -308,12 +373,14 @@ export function CashierAttendanceDropdown({
       toast.error("قيمة الخصم غير صحيحة");
       return false;
     }
+    setIsLeaveSelected(false);
     const nextDeduction = roundToTwoDecimals(currentDeduction + ded);
     upsertAttendanceRecord({
       userId: activeEmployee.userId,
       date: entryDate,
       dateConfirmed: true,
       shift,
+      isLeave: false,
       checkIn24: existing?.checkIn24,
       checkOut24: existing?.checkOut24,
       advanceAmount: currentAdvance,
@@ -325,6 +392,7 @@ export function CashierAttendanceDropdown({
     );
     toast.success(`تم إضافة خصم (${ded}) على ${activeEmployee.displayName}`);
     setDeductionText("");
+    dispatchAttendanceSync();
     onSaved?.();
     return true;
   };
@@ -333,6 +401,11 @@ export function CashierAttendanceDropdown({
     e.preventDefault();
     if (!activeEmployee) return;
     if (!ensureDateIsVerified()) return;
+
+    if (isLeaveSelected) {
+      applyLeaveForSelectedEmployee();
+      return;
+    }
 
     const existing = getExistingDayRecord(activeEmployee.userId, entryDate);
     let nextAdvance = roundToTwoDecimals(existing?.advanceAmount ?? 0);
@@ -343,6 +416,7 @@ export function CashierAttendanceDropdown({
       date: entryDate,
       dateConfirmed: true,
       shift,
+      isLeave: false,
       checkIn24: existing?.checkIn24,
       checkOut24: existing?.checkOut24,
       advanceAmount: nextAdvance,
@@ -407,6 +481,7 @@ export function CashierAttendanceDropdown({
     setAdvanceText("");
     setDeductionText("");
     toast.success(`تم حفظ بيانات يوم ${entryDate} لـ ${activeEmployee.displayName}`);
+    dispatchAttendanceSync();
     onSaved?.();
   };
 
@@ -432,8 +507,8 @@ export function CashierAttendanceDropdown({
       {open ? (
         <div
           role="dialog"
-          aria-label="حضور وانصراف وسلف وخصومات"
-          className="absolute start-0 top-full z-50 mt-1 w-[360px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
+          aria-label="حضور وانصراف وإجازة وسلف وخصومات"
+          className="absolute start-0 top-full z-50 mt-1 w-[368px] rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-2xl"
         >
           <form onSubmit={handleFormSubmit} className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between border-b border-line pb-1.5">
@@ -502,6 +577,30 @@ export function CashierAttendanceDropdown({
               </select>
             </div>
 
+            {/* زر إجازة سريع للموظف المختار */}
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-2">
+              <div className="text-[11px]">
+                <div className="font-bold text-sky-700">تسجيل اليوم إجازة للموظف</div>
+                <div className="text-[10px] text-ink-2">
+                  ينزل في الجدول «إجازة» وباقي الخانات أصفار (0.00) ولا يُحسب على المرتب
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!dateCheck.isTrusted || !activeEmployee}
+                onClick={applyLeaveForSelectedEmployee}
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors",
+                  dateCheck.isTrusted && activeEmployee
+                    ? "bg-sky-600 text-white hover:bg-sky-500"
+                    : "cursor-not-allowed bg-slate-500/30 text-ink-2",
+                )}
+              >
+                <Palmtree aria-hidden className="size-3.5" />
+                <span>إجازة</span>
+              </button>
+            </div>
+
             <div className="rounded-lg border border-line bg-surface-2/80 p-2 text-[11px]">
               <div className="flex items-center justify-between gap-1 font-semibold">
                 <span className="inline-flex items-center gap-1 text-ink">
@@ -557,7 +656,10 @@ export function CashierAttendanceDropdown({
                   inputMode="decimal"
                   placeholder="8.30"
                   value={checkInDec}
-                  onChange={(e) => setCheckInDec(e.target.value)}
+                  onChange={(e) => {
+                    setIsLeaveSelected(false);
+                    setCheckInDec(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -587,7 +689,10 @@ export function CashierAttendanceDropdown({
                   inputMode="decimal"
                   placeholder="8.30"
                   value={checkOutDec}
-                  onChange={(e) => setCheckOutDec(e.target.value)}
+                  onChange={(e) => {
+                    setIsLeaveSelected(false);
+                    setCheckOutDec(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -617,7 +722,10 @@ export function CashierAttendanceDropdown({
                   inputMode="decimal"
                   placeholder="0.00"
                   value={advanceText}
-                  onChange={(e) => setAdvanceText(e.target.value)}
+                  onChange={(e) => {
+                    setIsLeaveSelected(false);
+                    setAdvanceText(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -636,7 +744,10 @@ export function CashierAttendanceDropdown({
                   inputMode="decimal"
                   placeholder="0.00"
                   value={deductionText}
-                  onChange={(e) => setDeductionText(e.target.value)}
+                  onChange={(e) => {
+                    setIsLeaveSelected(false);
+                    setDeductionText(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
