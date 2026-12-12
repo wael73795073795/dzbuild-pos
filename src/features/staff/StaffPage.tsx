@@ -477,7 +477,6 @@ function EmployeeFile({
   back: ReactNode;
 }) {
   const { t } = useTranslation();
-  const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const isManager = can("settings.users");
   const [open, setOpen] = useState<Open>(null);
@@ -511,10 +510,6 @@ function EmployeeFile({
       .reduce((acc, entry) => acc + entry.amount, 0);
     return roundToTwoDecimals(sum);
   }, [employee.userId, repayLedger, selectedMonth]);
-
-  const monthAdvancesRecorded = roundToTwoDecimals(currentMonthSummaryForHeader.totalAdvances);
-  const monthDeductionsAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalDeductions);
-  const monthEarnedAmount = roundToTwoDecimals(currentMonthSummaryForHeader.totalEarned);
 
 
 
