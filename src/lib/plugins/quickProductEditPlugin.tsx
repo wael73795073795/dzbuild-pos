@@ -285,7 +285,7 @@ function buildProductUpdateInput(
     nameEn: typeof raw.nameEn === "string" ? raw.nameEn : "",
     categoryId: typeof raw.categoryId === "string" ? raw.categoryId : null,
     brandId: typeof raw.brandId === "string" ? raw.brandId : null,
-    unitCode: typeof raw.unitCode === "string" && raw.unitCode ? raw.unitCode : "PCS",
+    unitCode: typeof raw.unitCode === "string" && raw.unitCode ? raw.unitCode : "PCS" as string,
     taxRateId: typeof raw.taxRateId === "string" ? raw.taxRateId : null,
     costPrice,
     sellPrice,
