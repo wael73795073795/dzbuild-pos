@@ -39,6 +39,7 @@ import {
 } from "@/lib/ipc/users";
 import { localizedName } from "@/lib/names";
 import { pinErrors } from "@/lib/pin";
+import { QuickProductEditPermissionsCard } from "@/lib/plugins/quickProductEditPlugin";
 import { useErrorText, useFieldError } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { DuplicateRoleDialog, RoleDialog } from "./RoleDialog";
@@ -557,6 +558,7 @@ export function UsersSettings({ session }: { session: Session }) {
 
       <AutoLockCard />
       <OwnerBarcodeCard isOwner={session.isOwner} />
+      <QuickProductEditPermissionsCard isOwner={session.isOwner} />
 
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1005,4 +1007,3 @@ function AutoLockCard() {
     </Card>
   );
 }
-
