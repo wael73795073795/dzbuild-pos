@@ -732,47 +732,6 @@ function EmployeeFile({
             </h1>
             <p className="text-ink-2">{employee.roleName}</p>
 
-            {/* خانة تفصيلية واضحة للسلف والسداد والتسوية مع أجر اليوم والمتبقي */}
-            <div
-              role="status"
-              aria-label="تفاصيل السلف والتسوية والمتبقي على الموظف"
-              className="mt-1 flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface-2 px-3 py-2 text-xs font-bold"
-            >
-              <span className="rounded bg-surface px-2.5 py-1 text-ink">
-                استلف: <bdi dir="ltr">{formatExactDecimal(totalAdvancesGross)}</bdi>
-              </span>
-              <span className="rounded bg-emerald-500/15 px-2.5 py-1 text-emerald-700">
-                سدّد: <bdi dir="ltr">{formatExactDecimal(monthRepaidAmount)}</bdi>
-              </span>
-              <span className="rounded bg-amber-500/15 px-2.5 py-1 text-amber-700">
-                خصومات: <bdi dir="ltr">{formatExactDecimal(monthDeductionsAmount)}</bdi>
-              </span>
-              <span className="rounded bg-brand/15 px-2.5 py-1 text-brand">
-                تسوية من المستحقات: <bdi dir="ltr">{formatExactDecimal(settledFromEarnings)}</bdi>
-              </span>
-              <span
-                className={`rounded px-2.5 py-1 ${
-                  remainingAdvancesAmount > 0
-                    ? "bg-danger/15 text-danger"
-                    : "bg-emerald-500/15 text-emerald-700"
-                }`}
-              >
-                متبقي سلف: <bdi dir="ltr">{formatExactDecimal(remainingAdvancesAmount)}</bdi>
-              </span>
-              <span
-                className={`rounded px-2.5 py-1 ${
-                  netBalanceAfterSettlement >= 0
-                    ? "bg-emerald-500/15 text-emerald-700"
-                    : "bg-danger/15 text-danger"
-                }`}
-              >
-                {netBalanceAfterSettlement >= 0 ? "صافي ليه بعد التسوية: " : "صافي عليه بعد التسوية: "}
-                <bdi dir="ltr">{formatExactDecimal(Math.abs(netBalanceAfterSettlement))}</bdi>
-              </span>
-              <span className="text-ink-2">
-                ({t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })})
-              </span>
-            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1371,30 +1330,34 @@ async function exportMonthlyScheduleAsPng(params: {
     remainingOrCarryNextMonth,
   } = params;
 
-  const colWidths = [92, 104, 88, 112, 126, 126, 62, 62, 62, 62, 108, 94, 94, 146, 154];
+  const colWidths = [88, 98, 78, 108, 118, 118, 56, 56, 56, 56, 102, 88, 88, 134, 146];
   const tableWidth = colWidths.reduce((a, b) => a + b, 0);
   const padX = 24;
   const padY = 24;
   const width = tableWidth + padX * 2;
 
   const titleH = 54;
-  const metaRowH = 40;
+  const metaRowH = 38;
   const metaBlockH = metaRowH * 3;
   const gap1H = 14;
-  const headerRowH = 44;
-  const dataRowH = 38;
-  const totalRowH = 44;
+  const headerTopH = 24;
+  const headerSubH = 22;
+  const dataRowH = 34;
+  const totalRowH = 42;
   const gap2H = 14;
-  const settleRowH = 46;
+  const settleRowH = 44;
   const footerNoteH = 28;
+
+  const fullMonthDays = Math.max(daysInMonth, rows.length, 1);
 
   const height =
     padY * 2 +
     titleH +
     metaBlockH +
     gap1H +
-    headerRowH +
-    Math.max(rows.length, 1) * dataRowH +
+    headerTopH +
+    headerSubH +
+    fullMonthDays * dataRowH +
     totalRowH +
     gap2H +
     settleRowH +
@@ -1408,7 +1371,6 @@ async function exportMonthlyScheduleAsPng(params: {
   if (!ctx) return;
 
   ctx.scale(scale, scale);
-
   ctx.fillStyle = "#F8FAFC";
   ctx.fillRect(0, 0, width, height);
 
@@ -1432,7 +1394,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ) => {
     const bg = opts?.bg ?? "#FFFFFF";
     const color = opts?.color ?? "#0F172A";
-    const font = opts?.font ?? "600 13px Tahoma, Arial, sans-serif";
+    const font = opts?.font ?? "600 12.5px Tahoma, Arial, sans-serif";
     const borderColor = opts?.borderColor ?? "#CBD5E1";
     const align = opts?.align ?? "center";
     const pad = opts?.pad ?? 6;
@@ -1473,7 +1435,7 @@ async function exportMonthlyScheduleAsPng(params: {
     {
       bg: "#1E3A5F",
       color: "#FFFFFF",
-      font: "bold 19px Tahoma, Arial, sans-serif",
+      font: "bold 18px Tahoma, Arial, sans-serif",
       borderColor: "#1E3A5F",
     },
   );
@@ -1499,7 +1461,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ctx.lineWidth = 1;
   ctx.strokeRect(metaRightX + 0.5, y + 0.5, avatarColW - 1, metaBlockH - 1);
 
-  const imgSize = 92;
+  const imgSize = 88;
   const imgX = metaRightX + (avatarColW - imgSize) / 2;
   const imgY = y + (metaBlockH - imgSize) / 2;
 
@@ -1511,9 +1473,7 @@ async function exportMonthlyScheduleAsPng(params: {
     const iw = avatarImg.naturalWidth || avatarImg.width;
     const ih = avatarImg.naturalHeight || avatarImg.height;
     const side = Math.min(iw, ih);
-    const sx = (iw - side) / 2;
-    const sy = (ih - side) / 2;
-    ctx.drawImage(avatarImg, sx, sy, side, side, imgX, imgY, imgSize, imgSize);
+    ctx.drawImage(avatarImg, (iw - side) / 2, (ih - side) / 2, side, side, imgX, imgY, imgSize, imgSize);
     ctx.restore();
     ctx.strokeStyle = "#1E3A5F";
     ctx.lineWidth = 2;
@@ -1532,7 +1492,7 @@ async function exportMonthlyScheduleAsPng(params: {
         .join("")
         .toUpperCase() || "؟";
     ctx.fillStyle = "#FFFFFF";
-    ctx.font = "bold 28px Tahoma, Arial, sans-serif";
+    ctx.font = "bold 26px Tahoma, Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(initials, imgX + imgSize / 2, imgY + imgSize / 2 + 1);
@@ -1589,7 +1549,7 @@ async function exportMonthlyScheduleAsPng(params: {
       drawCell(cursorX, y + rIdx * metaRowH, segW, metaRowH, item.text, {
         bg: item.bg,
         color: item.color,
-        font: `${item.bold ? "bold" : "600"} 13px Tahoma, Arial, sans-serif`,
+        font: `${item.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
         borderColor: "#94A3B8",
       });
       cursorX += segW;
@@ -1598,96 +1558,114 @@ async function exportMonthlyScheduleAsPng(params: {
 
   y += metaBlockH + gap1H;
 
-  const headers = [
-    "اليوم",
-    "التاريخ",
-    "تأكيد التاريخ",
-    "الوردية",
-    "الحضور (24س)",
-    "الانصراف (24س)",
-    "الفعلي س",
-    "الفعلي د",
-    "الفرق س",
-    "الفرق د",
-    "مستحق اليوم",
-    "السلف",
-    "الخصم",
-    "صافي اليوم",
-    "ملاحظات",
-  ];
-
+  // Dual-row table header in RTL
   let rtlCursorX = startX + tableWidth;
-  headers.forEach((hText, idx) => {
-    const cw = colWidths[idx]!;
+  const drawSingleHead = (colIdx: number, label: string) => {
+    const cw = colWidths[colIdx]!;
     rtlCursorX -= cw;
-    drawCell(rtlCursorX, y, cw, headerRowH, hText, {
+    drawCell(rtlCursorX, y, cw, headerTopH + headerSubH, label, {
       bg: "#0F4C81",
       color: "#FFFFFF",
-      font: "bold 13px Tahoma, Arial, sans-serif",
+      font: "bold 12px Tahoma, Arial, sans-serif",
       borderColor: "#CBD5E1",
     });
-  });
-  y += headerRowH;
+  };
+  const drawGroupHead = (c1: number, c2: number, groupTitle: string) => {
+    const w1 = colWidths[c1]!;
+    const w2 = colWidths[c2]!;
+    const gw = w1 + w2;
+    rtlCursorX -= gw;
+    drawCell(rtlCursorX, y, gw, headerTopH, groupTitle, {
+      bg: "#0F4C81",
+      color: "#FFFFFF",
+      font: "bold 11.5px Tahoma, Arial, sans-serif",
+      borderColor: "#CBD5E1",
+    });
+    drawCell(rtlCursorX + w2, y + headerTopH, w1, headerSubH, "س", {
+      bg: "#1E3A5F",
+      color: "#FFFFFF",
+      font: "bold 11.5px Tahoma, Arial, sans-serif",
+      borderColor: "#CBD5E1",
+    });
+    drawCell(rtlCursorX, y + headerTopH, w2, headerSubH, "د", {
+      bg: "#1E3A5F",
+      color: "#FFFFFF",
+      font: "bold 11.5px Tahoma, Arial, sans-serif",
+      borderColor: "#CBD5E1",
+    });
+  };
 
-  if (rows.length === 0) {
-    drawCell(startX, y, tableWidth, dataRowH, `لا توجد سجلات حضور أو سلف أو خصومات في شهر ${monthKey}`, {
-      bg: "#FFFFFF",
-      color: "#475569",
-      font: "bold 13px Tahoma, Arial, sans-serif",
+  drawSingleHead(0, "اليوم");
+  drawSingleHead(1, "التاريخ");
+  drawSingleHead(2, "تأكيد التاريخ");
+  drawSingleHead(3, "الوردية");
+  drawSingleHead(4, "الحضور (24س)");
+  drawSingleHead(5, "الانصراف (24س)");
+  drawGroupHead(6, 7, "الفعلي");
+  drawGroupHead(8, 9, "الفرق");
+  drawSingleHead(10, "مستحق اليوم");
+  drawSingleHead(11, "السلف");
+  drawSingleHead(12, "الخصم");
+  drawSingleHead(13, "صافي اليوم");
+  drawSingleHead(14, "ملاحظات");
+  y += headerTopH + headerSubH;
+
+  const rowByDate = new Map<string, ExportScheduleRow>();
+  for (const r of rows) rowByDate.set(r.date, r);
+
+  for (let dNum = 1; dNum <= fullMonthDays; dNum++) {
+    const dateStr = `${monthKey}-${String(dNum).padStart(2, "0")}`;
+    const r = rowByDate.get(dateStr) ?? rows[dNum - 1];
+    const rowBg = (dNum - 1) % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
+
+    const dayNetVal = r ? roundToTwoDecimals(r.dayNet ?? r.runningBalance) : 0;
+    const balPositive = dayNetVal >= 0;
+    const balText = balPositive
+      ? `ليه ${formatExactDecimal(dayNetVal)}`
+      : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
+    const diffMin = r?.diffMinutes ?? 0;
+    const diffColor = diffMin > 0 ? "#047857" : diffMin < 0 ? "#B91C1C" : "#0F172A";
+    const workedSplit = splitMinutesToHoursAndMinutes(r?.workedMinutes ?? 0);
+    const diffSplit = splitMinutesToHoursAndMinutes(diffMin);
+
+    const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
+      { text: formatWeekdayArabic(dateStr) || "—", bold: true },
+      { text: dateStr, bold: true },
+      {
+        text: r ? (r.dateConfirmed ? "مؤكد" : "غير مؤكد") : "—",
+        color: r ? (r.dateConfirmed ? "#047857" : "#B45309") : "#64748B",
+        bold: true,
+      },
+      { text: r?.shiftLabel ?? "—", bold: true },
+      { text: r?.checkIn24 ?? "—" },
+      { text: r?.checkOut24 ?? "—" },
+      { text: workedSplit.hoursLabel, bold: true },
+      { text: workedSplit.minutesLabel, bold: true },
+      { text: diffSplit.hoursLabel, color: diffColor, bold: diffSplit.hoursValue !== 0 },
+      { text: diffSplit.minutesLabel, color: diffColor, bold: diffSplit.minutesValue !== 0 },
+      { text: formatExactDecimal(r?.dayEarned ?? 0), bold: true },
+      { text: formatExactDecimal(r?.advanceAmount ?? 0) },
+      { text: formatExactDecimal(r?.deductionAmount ?? 0) },
+      {
+        text: balText,
+        bg: balPositive ? "#ECFDF5" : "#FEF2F2",
+        color: balPositive ? "#047857" : "#B91C1C",
+        bold: true,
+      },
+      { text: "" },
+    ];
+
+    let rx = startX + tableWidth;
+    values.forEach((cell, cIdx) => {
+      const cw = colWidths[cIdx]!;
+      rx -= cw;
+      drawCell(rx, y, cw, dataRowH, cell.text, {
+        bg: cell.bg ?? rowBg,
+        color: cell.color ?? "#0F172A",
+        font: `${cell.bold ? "bold" : "600"} 12px Tahoma, Arial, sans-serif`,
+      });
     });
     y += dataRowH;
-  } else {
-    rows.forEach((r, idx) => {
-      const rowBg = idx % 2 === 1 ? "#F1F5F9" : "#FFFFFF";
-      const dayNetVal = roundToTwoDecimals(r.dayNet ?? r.runningBalance);
-      const balPositive = dayNetVal >= 0;
-      const balText = balPositive
-        ? `ليه ${formatExactDecimal(dayNetVal)}`
-        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
-      const diffColor =
-        r.diffMinutes > 0 ? "#047857" : r.diffMinutes < 0 ? "#B91C1C" : "#0F172A";
-
-      const workedSplit = splitMinutesToHoursAndMinutes(r.workedMinutes);
-      const diffSplit = splitMinutesToHoursAndMinutes(r.diffMinutes);
-      const values: Array<{ text: string; bg?: string; color?: string; bold?: boolean }> = [
-        { text: formatWeekdayArabic(r.date) || "—", bold: true },
-        { text: r.date, bold: true },
-        {
-          text: r.dateConfirmed ? "مؤكد" : "غير مؤكد",
-          color: r.dateConfirmed ? "#047857" : "#B45309",
-          bold: true,
-        },
-        { text: r.shiftLabel, bold: true },
-        { text: r.checkIn24 ?? "—" },
-        { text: r.checkOut24 ?? "—" },
-        { text: workedSplit.hoursLabel, bold: true },
-        { text: workedSplit.minutesLabel, bold: true },
-        { text: diffSplit.hoursLabel, color: diffColor, bold: diffSplit.hoursValue !== 0 },
-        { text: diffSplit.minutesLabel, color: diffColor, bold: diffSplit.minutesValue !== 0 },
-        { text: formatExactDecimal(r.dayEarned), bold: true },
-        { text: formatExactDecimal(r.advanceAmount) },
-        { text: formatExactDecimal(r.deductionAmount) },
-        {
-          text: balText,
-          bg: balPositive ? "#ECFDF5" : "#FEF2F2",
-          color: balPositive ? "#047857" : "#B91C1C",
-          bold: true,
-        },
-        { text: r.dateConfirmed && !r.checkIn24 && !r.checkOut24 && (r.advanceAmount > 0 || r.deductionAmount > 0) ? "مالية" : "" },
-      ];
-
-      let rx = startX + tableWidth;
-      values.forEach((cell, cIdx) => {
-        const cw = colWidths[cIdx]!;
-        rx -= cw;
-        drawCell(rx, y, cw, dataRowH, cell.text, {
-          bg: cell.bg ?? rowBg,
-          color: cell.color ?? "#0F172A",
-          font: `${cell.bold ? "bold" : "600"} 12.5px Tahoma, Arial, sans-serif`,
-        });
-      });
-      y += dataRowH;
-    });
   }
 
   const totalSpanRightW = colWidths.slice(0, 6).reduce((a, b) => a + b, 0);
@@ -1700,7 +1678,7 @@ async function exportMonthlyScheduleAsPng(params: {
   drawCell(txCursor, y, totalSpanRightW, totalRowH, "الإجمالي الشهري", {
     bg: "#DBEAFE",
     color: "#0F172A",
-    font: "bold 14px Tahoma, Arial, sans-serif",
+    font: "bold 13.5px Tahoma, Arial, sans-serif",
     borderColor: "#1E3A5F",
   });
 
@@ -1720,7 +1698,7 @@ async function exportMonthlyScheduleAsPng(params: {
     drawCell(txCursor, y, cw, totalRowH, tc.text, {
       bg: "#DBEAFE",
       color: "#0F172A",
-      font: "bold 13px Tahoma, Arial, sans-serif",
+      font: "bold 12.5px Tahoma, Arial, sans-serif",
       borderColor: "#1E3A5F",
     });
   });
@@ -1729,7 +1707,7 @@ async function exportMonthlyScheduleAsPng(params: {
   drawCell(txCursor, y, totalSpanLeftW, totalRowH, netLabel, {
     bg: finalBalance >= 0 ? "#ECFDF5" : "#FEF2F2",
     color: finalBalance >= 0 ? "#047857" : "#B91C1C",
-    font: "bold 13.5px Tahoma, Arial, sans-serif",
+    font: "bold 13px Tahoma, Arial, sans-serif",
     borderColor: "#1E3A5F",
   });
 
@@ -1769,14 +1747,14 @@ async function exportMonthlyScheduleAsPng(params: {
     drawCell(sxCursor, y, eachBoxW, settleRowH, item.label, {
       bg: "#E2E8F0",
       color: "#1E3A5F",
-      font: "bold 13px Tahoma, Arial, sans-serif",
+      font: "bold 12.5px Tahoma, Arial, sans-serif",
       borderColor: "#94A3B8",
     });
     sxCursor -= eachBoxW;
     drawCell(sxCursor, y, eachBoxW, settleRowH, item.value, {
       bg: item.bg,
       color: item.color,
-      font: "bold 14px Tahoma, Arial, sans-serif",
+      font: "bold 13.5px Tahoma, Arial, sans-serif",
       borderColor: "#94A3B8",
     });
   });
@@ -1786,7 +1764,7 @@ async function exportMonthlyScheduleAsPng(params: {
   ctx.font = "600 11.5px Tahoma, Arial, sans-serif";
   ctx.textAlign = "right";
   ctx.fillText(
-    `تم استخراج كشف الشهر الكامل (${monthKey}) للموظف: ${employeeName} — جميع الخانات والأرصدة مضمّنة بدون نقصان`,
+    `تم استخراج كشف الشهر الكامل (${monthKey}) للموظف: ${employeeName} — جميع أيام الشهر مضمّنة`,
     startX + tableWidth,
     y + 12,
   );
@@ -1798,6 +1776,169 @@ async function exportMonthlyScheduleAsPng(params: {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+function exportMonthlyScheduleAsPdf(params: {
+  employeeName: string;
+  roleName?: string;
+  monthKey: string;
+  daysInMonth: number;
+  avatarDataUrl?: string | null;
+  rows: ExportScheduleRow[];
+  totalWorkedMinutes: number;
+  totalDiffMinutes: number;
+  totalEarned: number;
+  totalAdvances: number;
+  totalDeductions: number;
+  finalBalance: number;
+  previousMonthBalance: number;
+  actualEmployeeSalary: number;
+  paidSalary: number;
+  remainingOrCarryNextMonth: number;
+}): void {
+  const {
+    employeeName,
+    roleName,
+    monthKey,
+    daysInMonth,
+    avatarDataUrl,
+    rows,
+    totalWorkedMinutes,
+    totalDiffMinutes,
+    totalEarned,
+    totalAdvances,
+    totalDeductions,
+    finalBalance,
+    previousMonthBalance,
+    actualEmployeeSalary,
+    paidSalary,
+    remainingOrCarryNextMonth,
+  } = params;
+
+  const rowByDate = new Map<string, ExportScheduleRow>();
+  for (const r of rows) rowByDate.set(r.date, r);
+
+  const bodyHtml = Array.from({ length: daysInMonth }, (_, i) => {
+    const dayNum = i + 1;
+    const dateStr = `${monthKey}-${String(dayNum).padStart(2, "0")}`;
+    const r = rowByDate.get(dateStr);
+    const workedSplit = splitMinutesToHoursAndMinutes(r?.workedMinutes ?? 0);
+    const diffSplit = splitMinutesToHoursAndMinutes(r?.diffMinutes ?? 0);
+    const dayNetVal = r ? roundToTwoDecimals(r.dayNet ?? r.runningBalance) : 0;
+    const netText =
+      dayNetVal >= 0
+        ? `ليه ${formatExactDecimal(dayNetVal)}`
+        : `عليه ${formatExactDecimal(Math.abs(dayNetVal))}`;
+
+    return `<tr>
+      <td>${formatWeekdayArabic(dateStr) || "—"}</td>
+      <td>${dateStr}</td>
+      <td>${r ? (r.dateConfirmed ? "مؤكد" : "غير مؤكد") : "—"}</td>
+      <td>${r?.shiftLabel ?? "—"}</td>
+      <td>${r?.checkIn24 ?? "—"}</td>
+      <td>${r?.checkOut24 ?? "—"}</td>
+      <td>${workedSplit.hoursLabel}</td>
+      <td>${workedSplit.minutesLabel}</td>
+      <td>${diffSplit.hoursLabel}</td>
+      <td>${diffSplit.minutesLabel}</td>
+      <td>${formatExactDecimal(r?.dayEarned ?? 0)}</td>
+      <td>${formatExactDecimal(r?.advanceAmount ?? 0)}</td>
+      <td>${formatExactDecimal(r?.deductionAmount ?? 0)}</td>
+      <td>${netText}</td>
+    </tr>`;
+  }).join("");
+
+  const totalWorkedSplit = splitMinutesToHoursAndMinutes(totalWorkedMinutes);
+  const totalDiffSplit = splitMinutesToHoursAndMinutes(totalDiffMinutes);
+  const netLabel =
+    finalBalance >= 0
+      ? `صافي ليه: ${formatExactDecimal(finalBalance)}`
+      : `صافي عليه: ${formatExactDecimal(Math.abs(finalBalance))}`;
+
+  const avatarHtml = avatarDataUrl
+    ? `<img src="${escapeHtmlText(avatarDataUrl)}" alt="${escapeHtmlText(employeeName)}" style="width:68px;height:68px;object-fit:cover;border-radius:10px;border:2px solid #1e3a5f;" />`
+    : `<div style="width:68px;height:68px;border-radius:10px;background:#1e3a5f;color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:bold;">${escapeHtmlText(employeeName.slice(0, 1) || "؟")}</div>`;
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>كشف الحضور — ${employeeName} (${monthKey})</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; }
+    .header-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; border-bottom: 2px solid #1e3a5f; padding-bottom: 8px; }
+    h1 { font-size: 17px; margin: 0 0 6px; color: #1e3a5f; }
+    .summary { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+    th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: center; }
+    thead th { background: #0f4c81; color: #ffffff; font-weight: bold; }
+    tfoot td { background: #dbeafe; font-weight: bold; border-top: 2px solid #1e3a5f; }
+  </style>
+</head>
+<body>
+  <div class="header-box">
+    <div>
+      <h1>كشف الحضور والانصراف واليومية الشهرية — ${escapeHtmlText(employeeName)}${roleName ? ` (${escapeHtmlText(roleName)})` : ""} — ${escapeHtmlText(monthKey)}</h1>
+      <div class="summary">
+        <span><strong>رصيد سابق:</strong> ${formatExactDecimal(previousMonthBalance)}</span>
+        <span><strong>الراتب الفعلي:</strong> ${formatExactDecimal(actualEmployeeSalary)}</span>
+        <span><strong>ما تم قبضه:</strong> ${formatExactDecimal(paidSalary)}</span>
+        <span><strong>المتبقي / مرحّل:</strong> ${formatExactDecimal(remainingOrCarryNextMonth)}</span>
+      </div>
+    </div>
+    <div>${avatarHtml}</div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th rowspan="2">اليوم</th>
+        <th rowspan="2">التاريخ</th>
+        <th rowspan="2">تأكيد التاريخ</th>
+        <th rowspan="2">الوردية</th>
+        <th rowspan="2">الحضور</th>
+        <th rowspan="2">الانصراف</th>
+        <th colspan="2">ساعات العمل الفعلي</th>
+        <th colspan="2">فرق ساعات العمل</th>
+        <th rowspan="2">مستحق اليوم</th>
+        <th rowspan="2">السلف</th>
+        <th rowspan="2">الخصم</th>
+        <th rowspan="2">صافي اليوم</th>
+      </tr>
+      <tr>
+        <th>س</th>
+        <th>د</th>
+        <th>س</th>
+        <th>د</th>
+      </tr>
+    </thead>
+    <tbody>${bodyHtml}</tbody>
+    <tfoot>
+      <tr>
+        <td colspan="6">الإجمالي الشهري</td>
+        <td>${totalWorkedSplit.hoursLabel}</td>
+        <td>${totalWorkedSplit.minutesLabel}</td>
+        <td>${totalDiffSplit.hoursLabel}</td>
+        <td>${totalDiffSplit.minutesLabel}</td>
+        <td>${formatExactDecimal(totalEarned)}</td>
+        <td>${formatExactDecimal(totalAdvances)}</td>
+        <td>${formatExactDecimal(totalDeductions)}</td>
+        <td>${netLabel}</td>
+      </tr>
+    </tfoot>
+  </table>
+  <script>window.onload = function() { setTimeout(function() { window.print(); }, 180); };</script>
+</body>
+</html>`;
+
+  const win = window.open("", "_blank", "width=1200,height=800");
+  if (!win) {
+    toast.error("يرجى السماح بالنوافذ المنبثقة لتصدير PDF");
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
 }
 
 function parseMajorMoneyInput(raw: string): number | null {
@@ -1903,11 +2044,14 @@ function AttendanceSheetCard({
   }, [paidMap, prevMonthId, prevMonthSummary, prevOverrideMap]);
 
   const previousMonthBalance = useMemo(() => {
+    if (prevMonthKey && prevMonthSummary && prevMonthSummary.rows.length > 0) {
+      return computedPrevMonthBalance;
+    }
     if (monthKeyId in prevOverrideMap) {
       return prevOverrideMap[monthKeyId]!;
     }
     return computedPrevMonthBalance;
-  }, [computedPrevMonthBalance, monthKeyId, prevOverrideMap]);
+  }, [computedPrevMonthBalance, monthKeyId, prevMonthKey, prevMonthSummary, prevOverrideMap]);
 
   const [prevBalanceInput, setPrevBalanceInput] = useState<string>(() =>
     previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0",
@@ -2351,6 +2495,30 @@ function AttendanceSheetCard({
     toast.success("تم تصدير الجدول الكامل متضمناً صورة الموظف");
   };
 
+  const handleExportSchedulePdf = () => {
+    setExportMenuOpen(false);
+    const avatarMap = readUserAvatarsMap();
+    const avatarDataUrl = avatarMap[employee.userId] ?? null;
+    exportMonthlyScheduleAsPdf({
+      employeeName: employee.displayName,
+      roleName: employee.roleName,
+      monthKey: selectedMonth,
+      daysInMonth: rates.daysInMonth,
+      avatarDataUrl,
+      rows: buildExportRows(),
+      totalWorkedMinutes: summary.totalWorkedMinutes,
+      totalDiffMinutes: summary.totalWorkedMinutes - summary.totalExpectedMinutes,
+      totalEarned: summary.totalEarned,
+      totalAdvances: summary.totalAdvances,
+      totalDeductions: summary.totalDeductions,
+      finalBalance: summary.finalBalance,
+      previousMonthBalance,
+      actualEmployeeSalary,
+      paidSalary: paidSalaryValue,
+      remainingOrCarryNextMonth,
+    });
+  };
+
   void repaidAmountForMonth;
 
   return (
@@ -2428,6 +2596,19 @@ function AttendanceSheetCard({
                     <div>تصدير جدول متكامل بصورة الموظف (HTML / Sheet)</div>
                     <div className="text-[11px] font-normal text-ink-2">
                       نفس تفاصيل الجدول بالكامل مع تضمين صورة الموظف
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSchedulePdf}
+                  className="flex w-full items-center gap-2.5 rounded px-3 py-2.5 text-start text-xs font-bold hover:bg-surface-2"
+                >
+                  <FileText aria-hidden className="size-4 shrink-0 text-rose-600" />
+                  <div>
+                    <div>تصدير ملف PDF</div>
+                    <div className="text-[11px] font-normal text-ink-2">
+                      طباعة أو حفظ كشف الشهر الكامل بصيغة PDF
                     </div>
                   </div>
                 </button>
