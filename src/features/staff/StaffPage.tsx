@@ -530,6 +530,18 @@ function EmployeeFile({
     };
   }, [employee.userId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
   if (!isManager) {
     return (
       <div className="flex flex-col gap-4">
@@ -681,18 +693,6 @@ function EmployeeFile({
     notifyAttendanceChanged();
     toast.success(`تم خصم ${formatExactDecimal(actualDeducted)} من السلف المسجلة`);
   };
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setOpen(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -2077,28 +2077,6 @@ function AttendanceSheetCard({
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
 
-  useEffect(() => {
-    const nextMeridiems = getShiftDefaultMeridiems(shift);
-    setCheckInMeridiem(nextMeridiems.checkIn);
-    setCheckOutMeridiem(nextMeridiems.checkOut);
-  }, [shift]);
-
-  useEffect(() => {
-    setUpToDate(`${selectedMonth}-15`);
-    setRangeFrom(`${selectedMonth}-01`);
-    setRangeTo(`${selectedMonth}-15`);
-  }, [selectedMonth]);
-
-  const periodFilter: ExportPeriodFilter = useMemo(
-    () => ({
-      mode: periodMode,
-      upToDate,
-      rangeFrom,
-      rangeTo,
-    }),
-    [periodMode, upToDate, rangeFrom, rangeTo],
-  );
-
   const [prevOverrideMap, setPrevOverrideMap] = useState<Record<string, number>>(() =>
     readSignedMoneyMap(PREV_BALANCE_OVERRIDE_KEY),
   );
@@ -2145,6 +2123,18 @@ function AttendanceSheetCard({
   const [isEditingPaidSalary, setIsEditingPaidSalary] = useState<boolean>(false);
 
   useEffect(() => {
+    const nextMeridiems = getShiftDefaultMeridiems(shift);
+    setCheckInMeridiem(nextMeridiems.checkIn);
+    setCheckOutMeridiem(nextMeridiems.checkOut);
+  }, [shift]);
+
+  useEffect(() => {
+    setUpToDate(`${selectedMonth}-15`);
+    setRangeFrom(`${selectedMonth}-01`);
+    setRangeTo(`${selectedMonth}-15`);
+  }, [selectedMonth]);
+
+  useEffect(() => {
     setPrevBalanceInput(previousMonthBalance ? formatExactDecimal(previousMonthBalance) : "0");
     if (prevMonthKey && prevMonthSummary && prevMonthSummary.rows.length > 0) {
       const nextVal = roundToTwoDecimals(computedPrevMonthBalance);
@@ -2166,6 +2156,16 @@ function AttendanceSheetCard({
       setPaidSalaryInput(paidMap[monthKeyId] ? formatExactDecimal(paidMap[monthKeyId]!) : "");
     }
   }, [isEditingPaidSalary, monthKeyId, paidMap]);
+
+  const periodFilter: ExportPeriodFilter = useMemo(
+    () => ({
+      mode: periodMode,
+      upToDate,
+      rangeFrom,
+      rangeTo,
+    }),
+    [periodMode, upToDate, rangeFrom, rangeTo],
+  );
 
   const dateCheck = useMemo(
     () => inspectAttendanceDate(activeDate, dateConfirmed),
