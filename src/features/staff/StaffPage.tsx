@@ -44,7 +44,7 @@ import {
   todayDateString,
   upsertAttendanceRecord,
 } from "@/lib/attendance";
-import { type DateRange, rangeOf } from "@/lib/dates";
+import { type DateRange, rangeOf, today } from "@/lib/dates";
 import { formatAmountInput, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
 import { useSession } from "@/lib/ipc/auth";
 import { useSetProfile, useShifts, useStaff } from "@/lib/ipc/staff";
@@ -3585,8 +3585,8 @@ function Shifts({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const lang = useLang();
   const errorText = useErrorText();
-  const [range, setRange] = useState<DateRange>(() => rangeOf("this_month"));
-  const shifts = useShifts({ userId, ...range });
+  const [range, setRange] = useState<DateRange>(() => rangeOf("this_month", today()));
+  const shifts = useShifts(range.from, range.to, userId);
 
   return (
     <Card>
@@ -3643,9 +3643,9 @@ function Shifts({ userId }: { userId: string }) {
 
                 return (
                   <tr key={key} className="h-11 border-t border-line even:bg-surface-2">
-                    <td className="px-3">{formatDate(s.openedAt, lang)}</td>
+                    <td className="px-3">{formatDate(s.openedAt, lang, { withTime: true })}</td>
                     <td className="px-3">
-                      {s.closedAt ? formatDate(s.closedAt, lang) : t("staff:shifts.open")}
+                      {s.closedAt ? formatDate(s.closedAt, lang, { withTime: true }) : t("staff:shifts.open")}
                     </td>
                     <td className="px-3 text-end tabular-nums">
                       <Amount value={opening} />
