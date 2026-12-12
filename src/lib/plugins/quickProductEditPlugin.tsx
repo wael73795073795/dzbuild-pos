@@ -251,20 +251,8 @@ function buildProductUpdateInput(
   costPrice: number,
 ): ProductInput {
   const raw = product as unknown as Record<string, unknown>;
-  const barcodes: ProductInput["barcodes"] = Array.isArray(raw.barcodes)
-    ? (raw.barcodes as Array<{ code?: unknown; barcode?: unknown; label?: unknown; packQty?: unknown; primary?: unknown }>).map(
-        (b, idx) => {
-          const rawCode = typeof b.code === "string" ? b.code : typeof b.barcode === "string" ? b.barcode : "";
-          const labelVal: string | null = typeof b.label === "string" && b.label.trim() ? b.label.trim() : (rawCode || null);
-          return {
-            code: rawCode,
-            barcode: rawCode,
-            label: labelVal,
-            packQty: typeof b.packQty === "number" && b.packQty > 0 ? b.packQty : 1_000,
-            primary: typeof b.primary === "boolean" ? b.primary : idx === 0,
-          };
-        },
-      )
+  const existingBarcodes = Array.isArray(raw.barcodes)
+    ? (raw.barcodes as Array<Record<string, unknown>>)
     : typeof raw.barcode === "string" && raw.barcode.trim()
       ? [
           {
@@ -277,7 +265,27 @@ function buildProductUpdateInput(
         ]
       : [];
 
+  const barcodes = existingBarcodes.map((b, idx) => {
+    const rawCode =
+      typeof b.code === "string"
+        ? b.code
+        : typeof b.barcode === "string"
+          ? b.barcode
+          : "";
+    const labelStr: string =
+      typeof b.label === "string" && b.label.trim() ? b.label.trim() : rawCode;
+    return {
+      ...b,
+      code: rawCode,
+      barcode: rawCode,
+      label: labelStr,
+      packQty: typeof b.packQty === "number" && b.packQty > 0 ? b.packQty : 1_000,
+      primary: typeof b.primary === "boolean" ? b.primary : idx === 0,
+    };
+  }) as unknown as ProductInput["barcodes"];
+
   return {
+    ...(raw as unknown as Partial<ProductInput>),
     kind: (raw.kind as ProductInput["kind"]) ?? "standard",
     sku: typeof raw.sku === "string" ? raw.sku : null,
     nameFr: typeof raw.nameFr === "string" ? raw.nameFr : "",
@@ -285,7 +293,7 @@ function buildProductUpdateInput(
     nameEn: typeof raw.nameEn === "string" ? raw.nameEn : "",
     categoryId: typeof raw.categoryId === "string" ? raw.categoryId : null,
     brandId: typeof raw.brandId === "string" ? raw.brandId : null,
-    unitCode: typeof raw.unitCode === "string" && raw.unitCode ? raw.unitCode : "PCS" as string,
+    unitCode: typeof raw.unitCode === "string" && raw.unitCode ? raw.unitCode : "PCS",
     taxRateId: typeof raw.taxRateId === "string" ? raw.taxRateId : null,
     costPrice,
     sellPrice,
@@ -301,7 +309,7 @@ function buildProductUpdateInput(
     imagePath: typeof raw.imagePath === "string" ? raw.imagePath : null,
     barcodes,
     prices: Array.isArray(raw.prices) ? (raw.prices as ProductInput["prices"]) : [],
-  };
+  } as ProductInput;
 }
 
 function extractPrimaryBarcode(product: Product): string {
