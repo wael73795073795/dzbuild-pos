@@ -7,8 +7,6 @@ import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
   ATTENDANCE_UPDATED_EVENT,
@@ -220,8 +218,7 @@ function colLetter(index0: number): string {
     n = Math.floor((n - 1) / 26);
   }
   return s;
-}
-
+                                  }
 async function exportReportAsExcel(params: {
   title: string;
   fromDate: string;
@@ -439,7 +436,7 @@ async function exportReportAsExcel(params: {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
-                                               }
+}
 async function exportReportAsPng(params: {
   title: string;
   fromDate: string;
@@ -833,21 +830,21 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const staff = useStaff();
   const todayStr = todayDateString();
   const monthPrefix = todayStr.slice(0, 7) || currentMonthKey();
-  const [fromDate, setFromDate] = useState<string>(() => {
+  const [fromDate] = useState<string>(() => {
     const fRec = filters as unknown as Record<string, unknown>;
     const rawFrom = fRec.from ?? fRec.startDate ?? fRec.date ?? `${monthPrefix}-01`;
     return typeof rawFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(rawFrom))
       ? toWesternDigits(rawFrom)
       : `${monthPrefix}-01`;
   });
-  const [toDate, setToDate] = useState<string>(() => {
+  const [toDate] = useState<string>(() => {
     const fRec = filters as unknown as Record<string, unknown>;
     const rawTo = fRec.to ?? fRec.endDate ?? fRec.date ?? todayStr;
     return typeof rawTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(rawTo))
       ? toWesternDigits(rawTo)
       : todayStr;
   });
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("ALL");
+  const [selectedEmployeeId] = useState<string>("ALL");
   useEffect(() => {
     const handleSync = () => setSheetTick((prev) => prev + 1);
     const handleStorage = (e: StorageEvent) => {
@@ -1205,4 +1202,4 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       </Card>
     </div>
   );
-}
+            }
