@@ -39,7 +39,6 @@ import {
 } from "@/lib/ipc/users";
 import { localizedName } from "@/lib/names";
 import { pinErrors } from "@/lib/pin";
-import { QuickProductEditPermissionsCard } from "@/lib/plugins/quickProductEditPlugin";
 import { useErrorText, useFieldError } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { DuplicateRoleDialog, RoleDialog } from "./RoleDialog";
