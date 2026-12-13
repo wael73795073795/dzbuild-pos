@@ -4,6 +4,7 @@ import type { Permission, Session } from "@/lib/ipc/types";
 export type PluginSlotId =
   | "pos.menu.cards"
   | "pos.entry.top"
+  | "pos.topbar"
   | "settings.sections"
   | "login.banner"
   | "login.logo";
@@ -76,9 +77,7 @@ export interface ExternalPluginManifest {
   requiredPermission?: Permission;
   slots?: PluginSlotId[];
   defaultSettings?: Record<string, unknown>;
-  /** Optional relative path inside plugin folder or filename, e.g. "logo.png" */
   logoFile?: string;
-  /** Optional relative HTML/JS/CSS or snippet code */
   bannerText?: string;
   bannerSubtext?: string;
   customTitle?: string;
