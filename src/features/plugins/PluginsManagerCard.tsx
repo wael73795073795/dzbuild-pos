@@ -431,9 +431,9 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
       else if (kind === "success") toast.success(message);
       else toast.info(message);
     },
-    onPluginsUpdated: (nextPlugins, result) => {
+    onPluginsUpdated: (nextPlugins: RegisteredPlugin[], result?: PluginRefreshResult) => {
       setPlugins(nextPlugins);
-      setRefreshInfo(result);
+      if (result) setRefreshInfo(result);
       setCustomizeMode(getPluginCustomizeMode());
       window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
     },
@@ -669,4 +669,4 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
       </div>
     </div>
   );
-}
+                    }
