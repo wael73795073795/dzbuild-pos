@@ -15,31 +15,19 @@ import type {
 
 export const PLUGINS_INTERNAL_DIR = "src/lib/plugins";
 export const PLUGINS_FOLDER_NAME = "plugins";
-
 export const RUNTIME_STATE_KEY = "dzbuild_plugins_runtime_state_v1";
 export const INTERNAL_REGISTRY_KEY = "dzbuild_plugins_registry_v1";
 export const CUSTOMIZE_MODE_KEY = "dzbuild_plugins_customize_mode_v1";
 export const PLUGINS_CHANGED_EVENT = "dzbuild:plugins-changed";
 export const CUSTOMIZE_MODE_EVENT = "dzbuild:plugin-customize-mode";
 
-// الإضافات الداخلية اللي شغالة دلوقتي + الإضافة الجديدة
-// ملاحظة: الاتنين القدام موجودين زي ما هما، محذفتش منهم حاجة
 const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
 }> = [
-  {
-    fileName: "loginLogoPlugin.tsx",
-    definition: loginLogoPlugin,
-  },
-  {
-    fileName: "posMenuIconsPlugin.tsx",
-    definition: posMenuIconsPlugin,
-  },
-  {
-    fileName: "quickProductEditPlugin.tsx",
-    definition: quickProductEditPlugin,
-  },
+  { fileName: "loginLogoPlugin.tsx", definition: loginLogoPlugin },
+  { fileName: "posMenuIconsPlugin.tsx", definition: posMenuIconsPlugin },
+  { fileName: "quickProductEditPlugin.tsx", definition: quickProductEditPlugin },
 ];
 
 type InternalPluginModuleEntry = {
@@ -166,20 +154,13 @@ function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): void {
 function collectDefinitions(): Array<{ fileName: string; definition: PluginDefinition }> {
   const found: Array<{ fileName: string; definition: PluginDefinition }> = [];
   const seen = new Set<string>();
-
-  // 1. الإضافات المدمجة - دي اللي بتضمن إن الإضافات الشغالة تفضل شغالة
   for (const item of BUILTIN_INTERNAL_PLUGINS) {
     seen.add(item.definition.id);
     found.push({
       fileName: item.fileName,
-      definition: {
-        ...item.definition,
-        slots: normalizeSlots(item.definition.slots),
-      },
+      definition: { ...item.definition, slots: normalizeSlots(item.definition.slots) },
     });
   }
-
-  // 2. أي إضافة تانية موجودة في الفولدر
   for (const entry of discoverInternalPluginModules()) {
     const candidates: unknown[] = [];
     for (const val of Object.values(entry.exports)) {
@@ -217,8 +198,6 @@ function collectDefinitions(): Array<{ fileName: string; definition: PluginDefin
       }
     }
   }
-
-  // 3. إضافات من window لو موجودة
   try {
     const extra = typeof window !== "undefined" ? window.__DZBUILD_INTERNAL_PLUGINS__ : undefined;
     if (Array.isArray(extra)) {
@@ -239,7 +218,6 @@ function collectDefinitions(): Array<{ fileName: string; definition: PluginDefin
   } catch {
     // تجاهل
   }
-
   return found;
 }
 
@@ -318,9 +296,7 @@ function setCustomizeModeInternal(state: PluginCustomizeModeState): PluginCustom
 export function startPluginCustomizeMode(pluginId: string): PluginCustomizeModeState {
   const plugins = getAllRegisteredPlugins();
   const target = plugins.find((p) => p.definition.id === pluginId);
-  if (!target) {
-    return getPluginCustomizeMode();
-  }
+  if (!target) return getPluginCustomizeMode();
   return setCustomizeModeInternal({
     active: true,
     pluginId: target.definition.id,
@@ -332,9 +308,7 @@ export function startPluginCustomizeMode(pluginId: string): PluginCustomizeModeS
 
 export function stopPluginCustomizeMode(pluginId?: string): PluginCustomizeModeState {
   const current = getPluginCustomizeMode();
-  if (pluginId && current.pluginId && current.pluginId !== pluginId) {
-    return current;
-  }
+  if (pluginId && current.pluginId && current.pluginId !== pluginId) return current;
   return setCustomizeModeInternal({
     active: false,
     pluginId: null,
@@ -400,6 +374,50 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): Registered
   return getAllRegisteredPlugins();
 }
 
+export function deletePluginById(pluginId: string): RegisteredPlugin[] {
+  const map = readRuntimeStateMap();
+  delete map[pluginId];
+  writeRuntimeStateMap(map);
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(`${INTERNAL_REGISTRY_KEY}:${pluginId}`);
+    }
+  } catch {
+    // تجاهل
+  }
+  emitPluginsChanged();
+  return getAllRegisteredPlugins();
+}
+
+export function refreshPluginsRegistry(
+  onUpdated?: (nextPlugins: RegisteredPlugin[], retry: () => PluginRefreshResult) => void,
+): PluginRefreshResult {
+  const plugins = getAllRegisteredPlugins();
+  const result: PluginRefreshResult = {
+    totalDiscovered: plugins.length,
+    enabledCount: plugins.filter((p) => p.state.enabled).length,
+    folderPath: PLUGINS_INTERNAL_DIR,
+    usingFallback: false,
+    scannedAt: Date.now(),
+    message: "تم تحديث الإضافات",
+  };
+  emitPluginsChanged();
+  if (typeof onUpdated === "function") {
+    try {
+      onUpdated(plugins, () => refreshPluginsRegistry());
+    } catch {
+      // تجاهل
+    }
+  }
+  return result;
+}
+
+export function refreshPlugins(
+  onUpdated?: (nextPlugins: RegisteredPlugin[], retry: () => PluginRefreshResult) => void,
+): PluginRefreshResult {
+  return refreshPluginsRegistry(onUpdated);
+}
+
 export function createPluginHostContext(args: {
   session: PluginHostContextValue["session"];
   lang: string;
@@ -417,17 +435,11 @@ export function createPluginHostContext(args: {
     usingFallbackFolder: false,
     customizeMode,
     notify: args.notify ?? (() => undefined),
-    refreshPlugins: () => {
+    refreshPlugins: (onUpdated?: any) => {
+      const res = refreshPluginsRegistry(onUpdated);
       const plugins = getAllRegisteredPlugins();
       args.onPluginsUpdated?.(plugins);
-      return {
-        totalDiscovered: plugins.length,
-        enabledCount: plugins.filter((p) => p.state.enabled).length,
-        folderPath: PLUGINS_INTERNAL_DIR,
-        usingFallback: false,
-        scannedAt: Date.now(),
-        message: "تم تحديث الإضافات",
-      };
+      return res;
     },
     importExternalAddon: async () => {
       const plugins = getAllRegisteredPlugins();
@@ -455,22 +467,9 @@ export function createPluginHostContext(args: {
   };
 }
 
-export function refreshPlugins(): PluginRefreshResult {
-  const plugins = getAllRegisteredPlugins();
-  emitPluginsChanged();
-  return {
-    totalDiscovered: plugins.length,
-    enabledCount: plugins.filter((p) => p.state.enabled).length,
-    folderPath: PLUGINS_INTERNAL_DIR,
-    usingFallback: false,
-    scannedAt: Date.now(),
-    message: "تم تحديث الإضافات",
-  };
-}
-
 export async function importExternalAddon(
   _files: ImportedAddonFile[],
   _folderName?: string,
 ): Promise<PluginRefreshResult> {
   return refreshPlugins();
-                  }
+          }
