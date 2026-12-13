@@ -374,6 +374,26 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): Registered
   return getAllRegisteredPlugins();
 }
 
+// --- هذا هو اللي كان ناقص وسبب أول خطأ ---
+export function setPluginError(pluginId: string, error: string | Error | null): RegisteredPlugin[] {
+  const map = readRuntimeStateMap();
+  const current = map[pluginId] ?? {
+    enabled: false,
+    settings: {},
+    lastError: null,
+    updatedAt: Date.now(),
+  };
+  const message = error == null ? null : error instanceof Error ? error.message : String(error);
+  map[pluginId] = { ...current, lastError: message, updatedAt: Date.now() };
+  writeRuntimeStateMap(map);
+  emitPluginsChanged();
+  return getAllRegisteredPlugins();
+}
+
+export function clearPluginError(pluginId: string): RegisteredPlugin[] {
+  return setPluginError(pluginId, null);
+}
+
 export function deletePluginById(pluginId: string): RegisteredPlugin[] {
   const map = readRuntimeStateMap();
   delete map[pluginId];
@@ -389,9 +409,13 @@ export function deletePluginById(pluginId: string): RegisteredPlugin[] {
   return getAllRegisteredPlugins();
 }
 
-export function refreshPluginsRegistry(
-  onUpdated?: (nextPlugins: RegisteredPlugin[], retry: () => PluginRefreshResult) => void,
-): PluginRefreshResult {
+// --- هنا التعديل المهم: التاني باراميتر بقى result مش retry ---
+export type RefreshPluginsCallback = (
+  nextPlugins: RegisteredPlugin[],
+  result: PluginRefreshResult,
+) => void;
+
+export function refreshPluginsRegistry(onUpdated?: RefreshPluginsCallback): PluginRefreshResult {
   const plugins = getAllRegisteredPlugins();
   const result: PluginRefreshResult = {
     totalDiscovered: plugins.length,
@@ -404,7 +428,7 @@ export function refreshPluginsRegistry(
   emitPluginsChanged();
   if (typeof onUpdated === "function") {
     try {
-      onUpdated(plugins, () => refreshPluginsRegistry());
+      onUpdated(plugins, result);
     } catch {
       // تجاهل
     }
@@ -412,9 +436,7 @@ export function refreshPluginsRegistry(
   return result;
 }
 
-export function refreshPlugins(
-  onUpdated?: (nextPlugins: RegisteredPlugin[], retry: () => PluginRefreshResult) => void,
-): PluginRefreshResult {
+export function refreshPlugins(onUpdated?: RefreshPluginsCallback): PluginRefreshResult {
   return refreshPluginsRegistry(onUpdated);
 }
 
@@ -435,7 +457,7 @@ export function createPluginHostContext(args: {
     usingFallbackFolder: false,
     customizeMode,
     notify: args.notify ?? (() => undefined),
-    refreshPlugins: (onUpdated?: any) => {
+    refreshPlugins: (onUpdated?: RefreshPluginsCallback) => {
       const res = refreshPluginsRegistry(onUpdated);
       const plugins = getAllRegisteredPlugins();
       args.onPluginsUpdated?.(plugins);
@@ -472,4 +494,4 @@ export async function importExternalAddon(
   _folderName?: string,
 ): Promise<PluginRefreshResult> {
   return refreshPlugins();
-          }
+  }
