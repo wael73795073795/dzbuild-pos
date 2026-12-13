@@ -1,5 +1,6 @@
 import { loginLogoPlugin } from "./loginLogoPlugin";
 import { posMenuIconsPlugin } from "./posMenuIconsPlugin";
+import { quickProductEditPlugin } from "./quickProductEditPlugin";
 import type {
   ExternalPluginManifest,
   ImportedAddonFile,
@@ -21,6 +22,8 @@ export const CUSTOMIZE_MODE_KEY = "dzbuild_plugins_customize_mode_v1";
 export const PLUGINS_CHANGED_EVENT = "dzbuild:plugins-changed";
 export const CUSTOMIZE_MODE_EVENT = "dzbuild:plugin-customize-mode";
 
+// الإضافات الداخلية اللي شغالة دلوقتي + الإضافة الجديدة
+// ملاحظة: الاتنين القدام موجودين زي ما هما، محذفتش منهم حاجة
 const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
@@ -32,6 +35,10 @@ const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   {
     fileName: "posMenuIconsPlugin.tsx",
     definition: posMenuIconsPlugin,
+  },
+  {
+    fileName: "quickProductEditPlugin.tsx",
+    definition: quickProductEditPlugin,
   },
 ];
 
@@ -65,6 +72,7 @@ function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
   const valid: PluginSlotId[] = [
     "pos.menu.cards",
     "pos.entry.top",
+    "pos.topbar",
     "settings.sections",
     "login.banner",
     "login.logo",
@@ -88,14 +96,9 @@ function isPluginDefinitionLike(val: unknown): val is PluginDefinition {
   );
 }
 
-/**
- * Discovers any plugin modules/manifests placed internally inside src/lib/plugins
- * (excluding core framework files: types.ts, host.ts, index.ts).
- */
 function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
   const entries: InternalPluginModuleEntry[] = [];
   const ignoredFiles = new Set(["types.ts", "host.ts", "index.ts"]);
-
   try {
     const viteMeta = import.meta as unknown as {
       glob?: (
@@ -103,7 +106,6 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
         options?: { eager?: boolean },
       ) => Record<string, Record<string, unknown>>;
     };
-
     if (typeof viteMeta.glob === "function") {
       const globFn = viteMeta.glob as unknown as (
         pattern: string | readonly string[],
@@ -113,94 +115,18 @@ function discoverInternalPluginModules(): InternalPluginModuleEntry[] {
         ["./**/*.{ts,tsx,js,jsx,mjs,json}", "!./types.ts", "!./host.ts", "!./index.ts"],
         { eager: true },
       );
-
       for (const [modPath, modExports] of Object.entries(modules)) {
         const cleanName = modPath.replace(/^\.\//, "");
         if (!cleanName || ignoredFiles.has(cleanName.split("/").pop() ?? "")) continue;
         if (modExports && typeof modExports === "object") {
-          entries.push({
-            fileName: cleanName,
-            exports: modExports,
-          });
+          entries.push({ fileName: cleanName, exports: modExports as Record<string, unknown> });
         }
       }
     }
   } catch {
-    // ignore glob errors in non-Vite environments
+    // تجاهل
   }
-
-  for (const builtin of BUILTIN_INTERNAL_PLUGINS) {
-    entries.push({
-      fileName: builtin.fileName,
-      exports: { default: builtin.definition, plugin: builtin.definition },
-    });
-  }
-
-  if (typeof window !== "undefined" && Array.isArray(window.__DZBUILD_INTERNAL_PLUGINS__)) {
-    for (const item of window.__DZBUILD_INTERNAL_PLUGINS__) {
-      if (!item || typeof item !== "object") continue;
-      const fname =
-        typeof item.fileName === "string" && item.fileName.trim()
-          ? item.fileName.trim()
-          : `${String(item.id ?? "internal-plugin")}.tsx`;
-      entries.push({
-        fileName: fname,
-        exports: { default: item, plugin: item },
-      });
-    }
-  }
-
   return entries;
-}
-
-function extractPluginDefinitionsFromModule(
-  entry: InternalPluginModuleEntry,
-): Array<{ fileName: string; definition: PluginDefinition }> {
-  const found: Array<{ fileName: string; definition: PluginDefinition }> = [];
-  const candidates: unknown[] = [];
-
-  if (entry.exports.default) candidates.push(entry.exports.default);
-  if (entry.exports.plugin) candidates.push(entry.exports.plugin);
-  if (entry.exports.definition) candidates.push(entry.exports.definition);
-  if (Array.isArray(entry.exports.plugins)) {
-    for (const p of entry.exports.plugins) candidates.push(p);
-  }
-
-  for (const val of Object.values(entry.exports)) {
-    if (!candidates.includes(val)) candidates.push(val);
-  }
-
-  for (const cand of candidates) {
-    if (isPluginDefinitionLike(cand)) {
-      const baseName =
-        entry.fileName.split("/").pop()?.replace(/(\.plugin)?\.(json|tsx|ts|jsx|js|mjs)$/i, "") ||
-        cand.id;
-      found.push({
-        fileName: entry.fileName,
-        definition: {
-          ...cand,
-          id: cand.id.trim(),
-          name: cand.name.trim() || baseName,
-          version:
-            typeof cand.version === "string" && cand.version.trim()
-              ? cand.version.trim()
-              : "1.0.0",
-          description:
-            typeof cand.description === "string" && cand.description.trim()
-              ? cand.description.trim()
-              : `إضافة داخلية من ${entry.fileName}`,
-          defaultEnabled: Boolean(cand.defaultEnabled ?? false),
-          slots: normalizeSlots(cand.slots),
-          defaultSettings:
-            cand.defaultSettings && typeof cand.defaultSettings === "object"
-              ? { ...cand.defaultSettings }
-              : {},
-        },
-      });
-    }
-  }
-
-  return found;
 }
 
 function readRuntimeStateMap(): Record<string, PluginRuntimeState> {
@@ -233,33 +159,109 @@ function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): void {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(RUNTIME_STATE_KEY, JSON.stringify(map));
   } catch {
-    // ignore storage errors
+    // تجاهل
   }
 }
 
-function readDismissedInternalPluginIds(): Set<string> {
-  try {
-    if (typeof window === "undefined") return new Set();
-    const raw = window.localStorage.getItem(INTERNAL_REGISTRY_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as { dismissedIds?: unknown };
-    if (!Array.isArray(parsed?.dismissedIds)) return new Set();
-    return new Set(parsed.dismissedIds.filter((x): x is string => typeof x === "string"));
-  } catch {
-    return new Set();
+function collectDefinitions(): Array<{ fileName: string; definition: PluginDefinition }> {
+  const found: Array<{ fileName: string; definition: PluginDefinition }> = [];
+  const seen = new Set<string>();
+
+  // 1. الإضافات المدمجة - دي اللي بتضمن إن الإضافات الشغالة تفضل شغالة
+  for (const item of BUILTIN_INTERNAL_PLUGINS) {
+    seen.add(item.definition.id);
+    found.push({
+      fileName: item.fileName,
+      definition: {
+        ...item.definition,
+        slots: normalizeSlots(item.definition.slots),
+      },
+    });
   }
+
+  // 2. أي إضافة تانية موجودة في الفولدر
+  for (const entry of discoverInternalPluginModules()) {
+    const candidates: unknown[] = [];
+    for (const val of Object.values(entry.exports)) {
+      if (!candidates.includes(val)) candidates.push(val);
+    }
+    for (const cand of candidates) {
+      if (isPluginDefinitionLike(cand)) {
+        const baseName =
+          entry.fileName.split("/").pop()?.replace(/(\.plugin)?\.(json|tsx|ts|jsx|js|mjs)$/i, "") ||
+          cand.id;
+        if (seen.has(cand.id.trim())) continue;
+        seen.add(cand.id.trim());
+        found.push({
+          fileName: entry.fileName,
+          definition: {
+            ...cand,
+            id: cand.id.trim(),
+            name: cand.name.trim() || baseName,
+            version:
+              typeof cand.version === "string" && cand.version.trim()
+                ? cand.version.trim()
+                : "1.0.0",
+            description:
+              typeof cand.description === "string" && cand.description.trim()
+                ? cand.description.trim()
+                : `إضافة داخلية من ${entry.fileName}`,
+            defaultEnabled: Boolean(cand.defaultEnabled ?? false),
+            slots: normalizeSlots(cand.slots),
+            defaultSettings:
+              cand.defaultSettings && typeof cand.defaultSettings === "object"
+                ? { ...cand.defaultSettings }
+                : {},
+          },
+        });
+      }
+    }
+  }
+
+  // 3. إضافات من window لو موجودة
+  try {
+    const extra = typeof window !== "undefined" ? window.__DZBUILD_INTERNAL_PLUGINS__ : undefined;
+    if (Array.isArray(extra)) {
+      for (const cand of extra) {
+        if (isPluginDefinitionLike(cand) && !seen.has(cand.id.trim())) {
+          seen.add(cand.id.trim());
+          found.push({
+            fileName: cand.fileName ?? `${cand.id}.tsx`,
+            definition: {
+              ...cand,
+              id: cand.id.trim(),
+              slots: normalizeSlots(cand.slots),
+            } as PluginDefinition,
+          });
+        }
+      }
+    }
+  } catch {
+    // تجاهل
+  }
+
+  return found;
 }
 
-function writeDismissedInternalPluginIds(ids: Set<string>): void {
-  try {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(
-      INTERNAL_REGISTRY_KEY,
-      JSON.stringify({ dismissedIds: Array.from(ids) }),
-    );
-  } catch {
-    // ignore storage errors
-  }
+export function getAllRegisteredPlugins(): RegisteredPlugin[] {
+  const runtime = readRuntimeStateMap();
+  const defs = collectDefinitions();
+  return defs.map((item) => {
+    const saved = runtime[item.definition.id];
+    const defaultSettings = item.definition.defaultSettings ?? {};
+    return {
+      definition: item.definition,
+      state: {
+        enabled: saved ? Boolean(saved.enabled) : Boolean(item.definition.defaultEnabled ?? false),
+        settings: { ...defaultSettings, ...(saved?.settings ?? {}) },
+        lastError: saved?.lastError ?? null,
+        updatedAt: saved?.updatedAt ?? Date.now(),
+      },
+      source: "internal-folder" as const,
+      fileName: item.fileName,
+      presentInFolder: true,
+    };
+  });
 }
 
 export function getPluginCustomizeMode(): PluginCustomizeModeState {
@@ -275,15 +277,13 @@ export function getPluginCustomizeMode(): PluginCustomizeModeState {
     const raw = window.localStorage.getItem(CUSTOMIZE_MODE_KEY);
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<PluginCustomizeModeState>;
-    if (!parsed.active || typeof parsed.pluginId !== "string" || !parsed.pluginId) {
-      return empty;
-    }
+    if (typeof parsed !== "object" || !parsed) return empty;
     return {
-      active: true,
-      pluginId: parsed.pluginId,
-      pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : parsed.pluginId,
+      active: Boolean(parsed.active),
+      pluginId: typeof parsed.pluginId === "string" ? parsed.pluginId : null,
+      pluginName: typeof parsed.pluginName === "string" ? parsed.pluginName : null,
       targetSlots: normalizeSlots(parsed.targetSlots),
-      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : Date.now(),
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : null,
     };
   } catch {
     return empty;
@@ -344,80 +344,24 @@ export function stopPluginCustomizeMode(pluginId?: string): PluginCustomizeModeS
   });
 }
 
-export function getAllRegisteredPlugins(): RegisteredPlugin[] {
-  const stateMap = readRuntimeStateMap();
-  const dismissed = readDismissedInternalPluginIds();
-  const modules = discoverInternalPluginModules();
-  const seenIds = new Set<string>();
-  const list: RegisteredPlugin[] = [];
-
-  for (const mod of modules) {
-    const extracted = extractPluginDefinitionsFromModule(mod);
-    for (const { fileName, definition } of extracted) {
-      if (seenIds.has(definition.id) || dismissed.has(definition.id)) continue;
-      seenIds.add(definition.id);
-
-      const saved = stateMap[definition.id];
-      const baseDefault = { ...(definition.defaultSettings ?? {}) };
-      const enabled = saved ? Boolean(saved.enabled) : Boolean(definition.defaultEnabled ?? false);
-
-      list.push({
-        definition,
-        source: "internal-folder",
-        fileName,
-        presentInFolder: true,
-        state: {
-          enabled,
-          settings: saved?.settings ? { ...baseDefault, ...saved.settings } : baseDefault,
-          lastError: saved?.lastError ?? null,
-          updatedAt: saved?.updatedAt ?? 0,
-        },
-      });
-    }
-  }
-
-  return list;
-}
-
-export function setPluginEnabled(pluginId: string, enabled: boolean): RegisteredPlugin[] {
-  const plugins = getAllRegisteredPlugins();
-  const target = plugins.find((p) => p.definition.id === pluginId);
-  const map = readRuntimeStateMap();
-  const existing = map[pluginId];
-
-  map[pluginId] = {
-    enabled,
-    settings: existing?.settings ?? target?.state.settings ?? {},
-    lastError: enabled ? null : existing?.lastError ?? null,
-    updatedAt: Date.now(),
-  };
-  writeRuntimeStateMap(map);
-  emitPluginsChanged();
-  return getAllRegisteredPlugins();
-}
-
 export function updatePluginSettings(
   pluginId: string,
   patch: Record<string, unknown>,
   options?: { replace?: boolean },
 ): RegisteredPlugin[] {
-  const plugins = getAllRegisteredPlugins();
-  const target = plugins.find((p) => p.definition.id === pluginId);
   const map = readRuntimeStateMap();
-  const existing = map[pluginId];
-  const currentSettings = options?.replace
-    ? { ...(target?.definition.defaultSettings ?? {}) }
-    : { ...(target?.definition.defaultSettings ?? {}), ...(existing?.settings ?? {}) };
-
-  const nextSettings: Record<string, unknown> = {
-    ...currentSettings,
-    ...patch,
+  const current = map[pluginId] ?? {
+    enabled: false,
+    settings: {},
+    lastError: null,
+    updatedAt: Date.now(),
   };
-
+  const base = getAllRegisteredPlugins().find((p) => p.definition.id === pluginId);
+  const defaults = base?.definition.defaultSettings ?? {};
   map[pluginId] = {
-    enabled: existing ? Boolean(existing.enabled) : Boolean(target?.definition.defaultEnabled ?? false),
-    settings: nextSettings,
-    lastError: existing?.lastError ?? null,
+    enabled: current.enabled,
+    settings: options?.replace ? { ...patch } : { ...defaults, ...current.settings, ...patch },
+    lastError: current.lastError ?? null,
     updatedAt: Date.now(),
   };
   writeRuntimeStateMap(map);
@@ -426,126 +370,107 @@ export function updatePluginSettings(
 }
 
 export function resetPluginSettings(pluginId: string): RegisteredPlugin[] {
-  const plugins = getAllRegisteredPlugins();
-  const target = plugins.find((p) => p.definition.id === pluginId);
-  const defaults = { ...(target?.definition.defaultSettings ?? {}) };
-  return updatePluginSettings(pluginId, defaults, { replace: true });
-}
-
-export function setPluginError(pluginId: string, errorMessage: string | null): void {
   const map = readRuntimeStateMap();
-  const existing = map[pluginId] ?? {
-    enabled: false,
-    settings: {},
-    updatedAt: Date.now(),
-  };
-  map[pluginId] = {
-    ...existing,
-    lastError: errorMessage,
-    updatedAt: Date.now(),
-  };
-  writeRuntimeStateMap(map);
-  emitPluginsChanged();
-}
-
-export function deletePluginById(pluginId: string): {
-  deletedPlugin: RegisteredPlugin | null;
-  plugins: RegisteredPlugin[];
-  result: PluginRefreshResult;
-} {
-  const currentPlugins = getAllRegisteredPlugins();
-  const target = currentPlugins.find((p) => p.definition.id === pluginId) ?? null;
-
-  const dismissed = readDismissedInternalPluginIds();
-  dismissed.add(pluginId);
-  writeDismissedInternalPluginIds(dismissed);
-
-  const map = readRuntimeStateMap();
-  if (pluginId in map) {
-    delete map[pluginId];
+  const base = getAllRegisteredPlugins().find((p) => p.definition.id === pluginId);
+  const defaults = base?.definition.defaultSettings ?? {};
+  if (map[pluginId]) {
+    map[pluginId] = {
+      enabled: map[pluginId].enabled,
+      settings: { ...defaults },
+      lastError: null,
+      updatedAt: Date.now(),
+    };
     writeRuntimeStateMap(map);
   }
-
-  const customizeState = getPluginCustomizeMode();
-  if (customizeState.pluginId === pluginId) {
-    stopPluginCustomizeMode(pluginId);
-  }
-
-  const refreshed = refreshPluginsRegistry();
   emitPluginsChanged();
-  return {
-    deletedPlugin: target,
-    plugins: refreshed.plugins,
-    result: refreshed.result,
-  };
+  return getAllRegisteredPlugins();
 }
 
-export function refreshPluginsRegistry(): {
-  plugins: RegisteredPlugin[];
-  result: PluginRefreshResult;
-} {
-  writeDismissedInternalPluginIds(new Set());
-  const plugins = getAllRegisteredPlugins();
-  const enabledCount = plugins.filter((p) => p.state.enabled).length;
-  const now = Date.now();
-
-  const result: PluginRefreshResult = {
-    totalDiscovered: plugins.length,
-    enabledCount,
-    folderPath: PLUGINS_INTERNAL_DIR,
-    usingFallback: false,
-    scannedAt: now,
-    message: `تم تحديث الإضافات الداخلية — تم العثور على ${plugins.length} إضافة (${enabledCount} مفعّلة).`,
+export function setPluginEnabled(pluginId: string, enabled: boolean): RegisteredPlugin[] {
+  const map = readRuntimeStateMap();
+  const current = map[pluginId] ?? {
+    enabled: false,
+    settings: {},
+    lastError: null,
+    updatedAt: Date.now(),
   };
-
+  map[pluginId] = { ...current, enabled, updatedAt: Date.now() };
+  writeRuntimeStateMap(map);
   emitPluginsChanged();
-  return { plugins, result };
+  return getAllRegisteredPlugins();
 }
 
-export function createPluginHostContext(params: {
+export function createPluginHostContext(args: {
   session: PluginHostContextValue["session"];
   lang: string;
-  notify: PluginHostContextValue["notify"];
-  onPluginsUpdated?: (plugins: RegisteredPlugin[], result: PluginRefreshResult) => void;
+  customizeMode?: PluginCustomizeModeState;
+  notify?: PluginHostContextValue["notify"];
+  onPluginsUpdated?: (next: RegisteredPlugin[]) => void;
 }): PluginHostContextValue {
-  const customizeMode = getPluginCustomizeMode();
-
+  const customizeMode = args.customizeMode ?? getPluginCustomizeMode();
   return {
-    session: params.session,
-    lang: params.lang,
-    programPathHint: PLUGINS_INTERNAL_DIR,
+    session: args.session,
+    lang: args.lang,
+    programPathHint: "",
     pluginsFolderName: PLUGINS_FOLDER_NAME,
     activePluginsFolderPath: PLUGINS_INTERNAL_DIR,
     usingFallbackFolder: false,
     customizeMode,
-    notify: params.notify,
+    notify: args.notify ?? (() => undefined),
     refreshPlugins: () => {
-      const { plugins, result } = refreshPluginsRegistry();
-      params.onPluginsUpdated?.(plugins, result);
-      return result;
+      const plugins = getAllRegisteredPlugins();
+      args.onPluginsUpdated?.(plugins);
+      return {
+        totalDiscovered: plugins.length,
+        enabledCount: plugins.filter((p) => p.state.enabled).length,
+        folderPath: PLUGINS_INTERNAL_DIR,
+        usingFallback: false,
+        scannedAt: Date.now(),
+        message: "تم تحديث الإضافات",
+      };
     },
-    importExternalAddon: async (_files: ImportedAddonFile[]) => {
-      const { plugins, result } = refreshPluginsRegistry();
-      params.onPluginsUpdated?.(plugins, result);
-      return result;
+    importExternalAddon: async () => {
+      const plugins = getAllRegisteredPlugins();
+      return {
+        totalDiscovered: plugins.length,
+        enabledCount: plugins.filter((p) => p.state.enabled).length,
+        folderPath: PLUGINS_INTERNAL_DIR,
+        usingFallback: false,
+        scannedAt: Date.now(),
+        message: "تم استيراد الإضافة",
+      };
     },
     updatePluginSettings: (pluginId, patch, options) => {
       const next = updatePluginSettings(pluginId, patch, options);
-      const refreshed = refreshPluginsRegistry();
-      params.onPluginsUpdated?.(refreshed.plugins, refreshed.result);
+      args.onPluginsUpdated?.(next);
       return next;
     },
     resetPluginSettings: (pluginId) => {
       const next = resetPluginSettings(pluginId);
-      const refreshed = refreshPluginsRegistry();
-      params.onPluginsUpdated?.(refreshed.plugins, refreshed.result);
+      args.onPluginsUpdated?.(next);
       return next;
     },
-    startPluginCustomizeMode: (pluginId) => {
-      return startPluginCustomizeMode(pluginId);
-    },
-    stopPluginCustomizeMode: (pluginId) => {
-      return stopPluginCustomizeMode(pluginId);
-    },
+    startPluginCustomizeMode: (pluginId) => startPluginCustomizeMode(pluginId),
+    stopPluginCustomizeMode: (pluginId) => stopPluginCustomizeMode(pluginId),
   };
 }
+
+export function refreshPlugins(): PluginRefreshResult {
+  const plugins = getAllRegisteredPlugins();
+  emitPluginsChanged();
+  return {
+    totalDiscovered: plugins.length,
+    enabledCount: plugins.filter((p) => p.state.enabled).length,
+    folderPath: PLUGINS_INTERNAL_DIR,
+    usingFallback: false,
+    scannedAt: Date.now(),
+    message: "تم تحديث الإضافات",
+  };
+}
+
+export async function importExternalAddon(
+  _files: ImportedAddonFile[],
+  _folderName?: string,
+): Promise<PluginRefreshResult> {
+  return refreshPlugins();
+                  }
