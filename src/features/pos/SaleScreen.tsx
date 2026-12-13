@@ -74,6 +74,7 @@ import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { cn } from "@/lib/utils";
 import { CashierAttendanceDropdown } from "./CashierAttendanceDropdown";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { CartPanel } from "./CartPanel";
 import { toCart, useCart } from "./cart-store";
 import { CustomerStrip } from "./CustomerPicker";
@@ -2638,6 +2639,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
           </div>
 
           <CashierAttendanceDropdown />
+          <PluginSlot slot="pos.topbar" />
 
           {isFreeMode ? (
             <button
