@@ -374,7 +374,6 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): Registered
   return getAllRegisteredPlugins();
 }
 
-// --- هذا هو اللي كان ناقص وسبب أول خطأ ---
 export function setPluginError(pluginId: string, error: string | Error | null): RegisteredPlugin[] {
   const map = readRuntimeStateMap();
   const current = map[pluginId] ?? {
@@ -394,7 +393,13 @@ export function clearPluginError(pluginId: string): RegisteredPlugin[] {
   return setPluginError(pluginId, null);
 }
 
-export function deletePluginById(pluginId: string): RegisteredPlugin[] {
+export function deletePluginById(pluginId: string): {
+  deletedPlugin: RegisteredPlugin | null;
+  plugins: RegisteredPlugin[];
+  result: PluginRefreshResult;
+} {
+  const before = getAllRegisteredPlugins();
+  const deletedPlugin = before.find((p) => p.definition.id === pluginId) ?? null;
   const map = readRuntimeStateMap();
   delete map[pluginId];
   writeRuntimeStateMap(map);
@@ -406,16 +411,27 @@ export function deletePluginById(pluginId: string): RegisteredPlugin[] {
     // تجاهل
   }
   emitPluginsChanged();
-  return getAllRegisteredPlugins();
+  const plugins = getAllRegisteredPlugins();
+  const result: PluginRefreshResult = {
+    totalDiscovered: plugins.length,
+    enabledCount: plugins.filter((p) => p.state.enabled).length,
+    folderPath: PLUGINS_INTERNAL_DIR,
+    usingFallback: false,
+    scannedAt: Date.now(),
+    message: deletedPlugin ? `تم حذف إضافة «${deletedPlugin.definition.name}»` : "تم حذف الإضافة",
+  };
+  return { deletedPlugin, plugins, result };
 }
 
-// --- هنا التعديل المهم: التاني باراميتر بقى result مش retry ---
 export type RefreshPluginsCallback = (
   nextPlugins: RegisteredPlugin[],
   result: PluginRefreshResult,
 ) => void;
 
-export function refreshPluginsRegistry(onUpdated?: RefreshPluginsCallback): PluginRefreshResult {
+export function refreshPluginsRegistry(onUpdated?: RefreshPluginsCallback): {
+  plugins: RegisteredPlugin[];
+  result: PluginRefreshResult;
+} {
   const plugins = getAllRegisteredPlugins();
   const result: PluginRefreshResult = {
     totalDiscovered: plugins.length,
@@ -433,10 +449,13 @@ export function refreshPluginsRegistry(onUpdated?: RefreshPluginsCallback): Plug
       // تجاهل
     }
   }
-  return result;
+  return { plugins, result };
 }
 
-export function refreshPlugins(onUpdated?: RefreshPluginsCallback): PluginRefreshResult {
+export function refreshPlugins(onUpdated?: RefreshPluginsCallback): {
+  plugins: RegisteredPlugin[];
+  result: PluginRefreshResult;
+} {
   return refreshPluginsRegistry(onUpdated);
 }
 
@@ -445,7 +464,7 @@ export function createPluginHostContext(args: {
   lang: string;
   customizeMode?: PluginCustomizeModeState;
   notify?: PluginHostContextValue["notify"];
-  onPluginsUpdated?: (next: RegisteredPlugin[]) => void;
+  onPluginsUpdated?: (next: RegisteredPlugin[], result?: PluginRefreshResult) => void;
 }): PluginHostContextValue {
   const customizeMode = args.customizeMode ?? getPluginCustomizeMode();
   return {
@@ -458,10 +477,9 @@ export function createPluginHostContext(args: {
     customizeMode,
     notify: args.notify ?? (() => undefined),
     refreshPlugins: (onUpdated?: RefreshPluginsCallback) => {
-      const res = refreshPluginsRegistry(onUpdated);
-      const plugins = getAllRegisteredPlugins();
-      args.onPluginsUpdated?.(plugins);
-      return res;
+      const { plugins, result } = refreshPluginsRegistry(onUpdated);
+      args.onPluginsUpdated?.(plugins, result);
+      return result;
     },
     importExternalAddon: async () => {
       const plugins = getAllRegisteredPlugins();
@@ -493,5 +511,6 @@ export async function importExternalAddon(
   _files: ImportedAddonFile[],
   _folderName?: string,
 ): Promise<PluginRefreshResult> {
-  return refreshPlugins();
-  }
+  const { result } = refreshPlugins();
+  return result;
+          }
