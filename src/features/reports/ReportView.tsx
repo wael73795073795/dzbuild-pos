@@ -7,6 +7,8 @@ import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
   ATTENDANCE_UPDATED_EVENT,
@@ -66,8 +68,10 @@ function enumerateDatesInclusive(fromDate: string, toDate: string): string[] {
   const start = new Date(fy!, (fm ?? 1) - 1, fd ?? 1);
   const end = new Date(ty!, (tm ?? 1) - 1, td ?? 1);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
+
   const s = start.getTime() <= end.getTime() ? start : end;
   const e = start.getTime() <= end.getTime() ? end : start;
+
   const out: string[] = [];
   const cur = new Date(s.getFullYear(), s.getMonth(), s.getDate());
   const limit = 366;
@@ -103,6 +107,7 @@ function readRepaidMapForRange(fromDate: string, toDate: string): Map<string, nu
       map.set(k, roundToTwoDecimals((map.get(k) ?? 0) + amt));
     }
   } catch {
+    // ignore storage errors
   }
   return map;
 }
@@ -134,10 +139,12 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
+
   for (const entry of entries) {
     const nameBytes = encoder.encode(entry.name);
     const data = entry.data;
     const sum = crc32(data);
+
     const localHeader = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(localHeader.buffer);
     lv.setUint32(0, 0x04034b50, true);
@@ -153,6 +160,7 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
     lv.setUint16(28, 0, true);
     localHeader.set(nameBytes, 30);
     localParts.push(localHeader, data);
+
     const centralHeader = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(centralHeader.buffer);
     cv.setUint32(0, 0x02014b50, true);
@@ -174,8 +182,10 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
     cv.setUint32(42, offset, true);
     centralHeader.set(nameBytes, 46);
     centralParts.push(centralHeader);
+
     offset += localHeader.length + data.length;
   }
+
   const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
   const eocd = new Uint8Array(22);
   const ev = new DataView(eocd.buffer);
@@ -187,6 +197,7 @@ function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uin
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
   ev.setUint16(20, 0, true);
+
   const out = new Uint8Array(offset + centralSize + eocd.length);
   let pos = 0;
   for (const part of localParts) {
@@ -218,7 +229,8 @@ function colLetter(index0: number): string {
     n = Math.floor((n - 1) / 26);
   }
   return s;
-                                  }
+}
+
 async function exportReportAsExcel(params: {
   title: string;
   fromDate: string;
@@ -234,18 +246,22 @@ async function exportReportAsExcel(params: {
   };
 }): Promise<void> {
   const { title, fromDate, toDate, employeeFilterLabel, rows, totals } = params;
-  const colWidths = [16, 16, 20, 18, 18, 18, 13, 13, 13, 13, 16, 14, 14, 18, 24];
+  const colWidths = [13, 14, 18, 16, 16, 16, 11, 11, 11, 11, 14, 12, 12, 16, 22];
+
   type CellSpec = { col: number; row: number; val: string | number; type: "s" | "n"; style: number };
   const cells: CellSpec[] = [];
   const merges: string[] = [];
+
   const addCell = (col: number, row: number, val: string | number, type: "s" | "n", style: number) => {
     cells.push({ col, row, val, type, style });
   };
   const addMerge = (c1: number, r1: number, c2: number, r2: number) => {
     merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
   };
+
   addCell(0, 1, `${title} (${fromDate} إلى ${toDate})`, "s", 1);
   addMerge(0, 1, 14, 1);
+
   addCell(0, 2, "الفترة", "s", 2);
   addMerge(0, 2, 1, 2);
   addCell(2, 2, `${fromDate} → ${toDate}`, "s", 3);
@@ -254,7 +270,9 @@ async function exportReportAsExcel(params: {
   addMerge(7, 2, 9, 2);
   addCell(10, 2, employeeFilterLabel, "s", 3);
   addMerge(10, 2, 14, 2);
+
   addMerge(0, 3, 14, 3);
+
   const singleHeaders: Array<{ col: number; label: string }> = [
     { col: 0, label: "اليوم" },
     { col: 1, label: "التاريخ" },
@@ -273,21 +291,31 @@ async function exportReportAsExcel(params: {
     addCell(sh.col, 5, "", "s", 4);
     addMerge(sh.col, 4, sh.col, 5);
   }
+
   addCell(6, 4, "ساعات العمل الفعلي", "s", 4);
   addCell(7, 4, "", "s", 4);
   addMerge(6, 4, 7, 4);
   addCell(6, 5, "س", "s", 4);
   addCell(7, 5, "د", "s", 4);
+
   addCell(8, 4, "فرق ساعات العمل", "s", 4);
   addCell(9, 4, "", "s", 4);
   addMerge(8, 4, 9, 4);
   addCell(8, 5, "س", "s", 4);
   addCell(9, 5, "د", "s", 4);
+
   let rIdx = 6;
   rows.forEach((row, idx) => {
     const baseStyle = idx % 2 === 1 ? 5 : 0;
-    const netText = row.dayNet >= 0 ? `ليه ${formatExactDecimal(row.dayNet)}` : `عليه ${formatExactDecimal(Math.abs(row.dayNet))}`;
-    const noteCombined = row.repaidAmount > 0 ? `${row.note ? `${row.note} — ` : ""}سداد: ${formatExactDecimal(row.repaidAmount)}` : row.note;
+    const netText =
+      row.dayNet >= 0
+        ? `ليه ${formatExactDecimal(row.dayNet)}`
+        : `عليه ${formatExactDecimal(Math.abs(row.dayNet))}`;
+    const noteCombined =
+      row.repaidAmount > 0
+        ? `${row.note ? `${row.note} — ` : ""}سداد: ${formatExactDecimal(row.repaidAmount)}`
+        : row.note;
+
     addCell(0, rIdx, row.weekday, "s", baseStyle);
     addCell(1, rIdx, row.date, "s", baseStyle);
     addCell(2, rIdx, row.employeeName, "s", baseStyle);
@@ -305,7 +333,12 @@ async function exportReportAsExcel(params: {
     addCell(14, rIdx, noteCombined, "s", baseStyle);
     rIdx++;
   });
-  const totNetText = totals.net >= 0 ? `صافي ليه: ${formatExactDecimal(totals.net)}` : `صافي عليه: ${formatExactDecimal(Math.abs(totals.net))}`;
+
+  const totNetText =
+    totals.net >= 0
+      ? `صافي ليه: ${formatExactDecimal(totals.net)}`
+      : `صافي عليه: ${formatExactDecimal(Math.abs(totals.net))}`;
+
   addCell(0, rIdx, "الإجمالي الكلي للفترة", "s", 7);
   addMerge(0, rIdx, 9, rIdx);
   addCell(10, rIdx, roundToTwoDecimals(totals.earned), "n", 7);
@@ -313,6 +346,7 @@ async function exportReportAsExcel(params: {
   addCell(12, rIdx, roundToTwoDecimals(totals.deduction), "n", 7);
   addCell(13, rIdx, totNetText, "s", totals.net >= 0 ? 8 : 9);
   addCell(14, rIdx, totals.repaid > 0 ? `إجمالي السداد: ${formatExactDecimal(totals.repaid)}` : "", "s", 7);
+
   const cellMap = new Map<string, CellSpec>();
   for (const c of cells) cellMap.set(`${c.col}:${c.row}`, c);
   for (const mRef of merges) {
@@ -331,6 +365,7 @@ async function exportReportAsExcel(params: {
       }
     }
   }
+
   const rowsXml: string[] = [];
   for (let rr = 1; rr <= rIdx; rr++) {
     const rCells: CellSpec[] = [];
@@ -340,28 +375,28 @@ async function exportReportAsExcel(params: {
       else if (rr === 3) rCells.push({ col: cc, row: rr, val: "", type: "s", style: 0 });
     }
     rCells.sort((a, b) => a.col - b.col);
-    const ht = rr === 1 ? ' ht="38" customHeight="1"' : rr === 3 ? ' ht="12" customHeight="1"' : ' ht="32" customHeight="1"';
-    const cXml = rCells.map((c) => {
-      const ref = `${colLetter(c.col)}${c.row}`;
-      if (c.type === "n" && typeof c.val === "number") {
-        return `<c r="${ref}" s="${c.style}"><v>${c.val}</v></c>`;
-      }
-      return `<c r="${ref}" t="inlineStr" s="${c.style}"><is><t>${xmlEscape(c.val)}</t></is></c>`;
-    }).join("");
+    const ht = rr === 1 ? ' ht="34" customHeight="1"' : rr === 3 ? ' ht="12" customHeight="1"' : ' ht="24" customHeight="1"';
+    const cXml = rCells
+      .map((c) => {
+        const ref = `${colLetter(c.col)}${c.row}`;
+        if (c.type === "n" && typeof c.val === "number") {
+          return `<c r="${ref}" s="${c.style}"><v>${c.val}</v></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${c.style}"><is><t>${xmlEscape(c.val)}</t></is></c>`;
+      })
+      .join("");
     rowsXml.push(`<row r="${rr}"${ht}>${cXml}</row>`);
   }
+
   const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetViews><sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/></sheetViews>
-  <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
-  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0" />
-  <printOptions horizontalCentered="1" />
-  <pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
-  <sheetFormatPr defaultRowHeight="32"/>
+  <sheetFormatPr defaultRowHeight="24"/>
   <cols>${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>
   <sheetData>${rowsXml.join("")}</sheetData>
   ${merges.length ? `<mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join("")}</mergeCells>` : ""}
 </worksheet>`;
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -370,28 +405,32 @@ async function exportReportAsExcel(params: {
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`;
+
   const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`;
+
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets><sheet name="تقرير الحضور واليومية" sheetId="1" r:id="rId1"/></sheets>
 </workbook>`;
+
   const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
+
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>
   <fonts count="5">
-    <font><b/><sz val="13"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="16"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="13"/><color rgb="FF1E3A5F"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="13"/><color rgb="FF0F172A"/><name val="Tahoma"/><family val="2"/></font>
-    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
+    <font><sz val="10"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Tahoma"/><family val="2"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/><family val="2"/></font>
   </fonts>
   <fills count="6">
     <fill><patternFill patternType="none"/></fill>
@@ -402,8 +441,18 @@ async function exportReportAsExcel(params: {
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
   </fills>
   <borders count="2">
-    <border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom></border>
-    <border><left style="thin"><color rgb="FF94A3B8"/></left><right style="thin"><color rgb="FF94A3B8"/></right><top style="medium"><color rgb="FF1E3A5F"/></top><bottom style="medium"><color rgb="FF1E3A5F"/></bottom></border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+    </border>
+    <border>
+      <left style="thin"><color rgb="FF94A3B8"/></left>
+      <right style="thin"><color rgb="FF94A3B8"/></right>
+      <top style="medium"><color rgb="FF1E3A5F"/></top>
+      <bottom style="medium"><color rgb="FF1E3A5F"/></bottom>
+    </border>
   </borders>
   <cellXfs count="10">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
@@ -418,6 +467,7 @@ async function exportReportAsExcel(params: {
     <xf numFmtId="164" fontId="3" fillId="0" borderId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>`;
+
   const enc = new TextEncoder();
   const zipBytes = buildStoredZip([
     { name: "[Content_Types].xml", data: enc.encode(contentTypesXml) },
@@ -427,7 +477,10 @@ async function exportReportAsExcel(params: {
     { name: "xl/styles.xml", data: enc.encode(stylesXml) },
     { name: "xl/worksheets/sheet1.xml", data: enc.encode(worksheetXml) },
   ]);
-  const blob = new Blob([zipBytes as unknown as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+
+  const blob = new Blob([zipBytes as unknown as BlobPart], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -437,6 +490,7 @@ async function exportReportAsExcel(params: {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
 async function exportReportAsPng(params: {
   title: string;
   fromDate: string;
@@ -457,6 +511,7 @@ async function exportReportAsPng(params: {
   const padX = 24;
   const padY = 24;
   const width = tableWidth + padX * 2;
+
   const titleH = 50;
   const metaH = 38;
   const gapH = 12;
@@ -464,6 +519,7 @@ async function exportReportAsPng(params: {
   const headSubH = 24;
   const rowH = 34;
   const totH = 40;
+
   const height =
     padY * 2 +
     titleH +
@@ -473,15 +529,18 @@ async function exportReportAsPng(params: {
     headSubH +
     Math.max(rows.length, 1) * rowH +
     totH;
+
   const scale = 2;
   const canvas = document.createElement("canvas");
   canvas.width = width * scale;
   canvas.height = height * scale;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+
   ctx.scale(scale, scale);
   ctx.fillStyle = "#F8FAFC";
   ctx.fillRect(0, 0, width, height);
+
   const drawBox = (
     x: number,
     y: number,
@@ -495,6 +554,7 @@ async function exportReportAsPng(params: {
     ctx.strokeStyle = opts?.border ?? "#CBD5E1";
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
     ctx.fillStyle = opts?.color ?? "#0F172A";
     ctx.font = opts?.font ?? "600 12px Tahoma, Arial, sans-serif";
     ctx.textAlign = "center";
@@ -509,6 +569,7 @@ async function exportReportAsPng(params: {
     }
     ctx.fillText(disp, x + w / 2, y + h / 2 + 0.5);
   };
+
   let y = padY;
   drawBox(padX, y, tableWidth, titleH, `${title} (${fromDate} إلى ${toDate})`, {
     bg: "#1E3A5F",
@@ -517,6 +578,7 @@ async function exportReportAsPng(params: {
     border: "#1E3A5F",
   });
   y += titleH;
+
   const halfW = tableWidth / 2;
   drawBox(padX, y, halfW, metaH, `الموظف / الكاشير: ${employeeFilterLabel}`, {
     bg: "#E2E8F0",
@@ -529,6 +591,7 @@ async function exportReportAsPng(params: {
     font: "bold 12.5px Tahoma, Arial, sans-serif",
   });
   y += metaH + gapH;
+
   let rx = padX + tableWidth;
   const drawSingleHead = (colIdx: number, label: string) => {
     const w = colWidths[colIdx]!;
@@ -560,6 +623,7 @@ async function exportReportAsPng(params: {
       font: "bold 11.5px Tahoma, Arial, sans-serif",
     });
   };
+
   drawSingleHead(0, "اليوم");
   drawSingleHead(1, "التاريخ");
   drawSingleHead(2, "الموظف");
@@ -574,6 +638,7 @@ async function exportReportAsPng(params: {
   drawSingleHead(13, "صافي اليوم");
   drawSingleHead(14, "ملاحظات");
   y += headTopH + headSubH;
+
   if (rows.length === 0) {
     drawBox(padX, y, tableWidth, rowH, "لا توجد سجلات مطابقة للفلاتر المحددة", {
       bg: "#FFFFFF",
@@ -618,10 +683,12 @@ async function exportReportAsPng(params: {
       y += rowH;
     });
   }
+
   const totNetStr =
     totals.net >= 0
       ? `صافي ليه: ${formatExactDecimal(totals.net)}`
       : `صافي عليه: ${formatExactDecimal(Math.abs(totals.net))}`;
+
   let tx = padX + tableWidth;
   const span10W = colWidths.slice(0, 10).reduce((a, b) => a + b, 0);
   tx -= span10W;
@@ -647,6 +714,7 @@ async function exportReportAsPng(params: {
       border: "#1E3A5F",
     });
   }
+
   const pngUrl = canvas.toDataURL("image/png");
   const link = document.createElement("a");
   link.href = pngUrl;
@@ -675,6 +743,7 @@ function exportReportAsPdf(params: {
     totals.net >= 0
       ? `صافي ليه: ${formatExactDecimal(totals.net)}`
       : `صافي عليه: ${formatExactDecimal(Math.abs(totals.net))}`;
+
   const bodyRowsHtml = rows
     .map((row) => {
       const netStr =
@@ -700,6 +769,7 @@ function exportReportAsPdf(params: {
       </tr>`;
     })
     .join("");
+
   const html = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -760,29 +830,18 @@ function exportReportAsPdf(params: {
       </tr>
     </tfoot>
   </table>
+  <script>window.onload = function() { setTimeout(function() { window.print(); }, 180); };</script>
 </body>
 </html>`;
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const iframe = document.createElement("iframe");
-  iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.top = "0";
-  iframe.style.width = "0";
-  iframe.style.height = "0";
-  iframe.style.border = "0";
-  document.body.appendChild(iframe);
-  iframe.onload = () => {
-    setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      setTimeout(() => {
-        if (iframe.parentNode) document.body.removeChild(iframe);
-        URL.revokeObjectURL(url);
-      }, 1000);
-    }, 300);
-  };
-  iframe.src = url;
+
+  const win = window.open("", "_blank", "width=1200,height=800");
+  if (!win) {
+    toast.error("يرجى السماح بالنوافذ المنبثقة لتصدير PDF");
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
 }
 
 export function ReportView() {
@@ -828,23 +887,28 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
   const [sheetTick, setSheetTick] = useState<number>(0);
   const staff = useStaff();
+
   const todayStr = todayDateString();
   const monthPrefix = todayStr.slice(0, 7) || currentMonthKey();
-  const [fromDate] = useState<string>(() => {
+
+  const [fromDate, setFromDate] = useState<string>(() => {
     const fRec = filters as unknown as Record<string, unknown>;
     const rawFrom = fRec.from ?? fRec.startDate ?? fRec.date ?? `${monthPrefix}-01`;
     return typeof rawFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(rawFrom))
       ? toWesternDigits(rawFrom)
       : `${monthPrefix}-01`;
   });
-  const [toDate] = useState<string>(() => {
+
+  const [toDate, setToDate] = useState<string>(() => {
     const fRec = filters as unknown as Record<string, unknown>;
     const rawTo = fRec.to ?? fRec.endDate ?? fRec.date ?? todayStr;
     return typeof rawTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(rawTo))
       ? toWesternDigits(rawTo)
       : todayStr;
   });
-  const [selectedEmployeeId] = useState<string>("ALL");
+
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("ALL");
+
   useEffect(() => {
     const handleSync = () => setSheetTick((prev) => prev + 1);
     const handleStorage = (e: StorageEvent) => {
@@ -859,9 +923,11 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       window.removeEventListener("storage", handleStorage);
     };
   }, []);
+
   const request = requestOf(info, filters);
   const report = useReport(request ? { ...request, lang } : null);
   const missing = missingFilter(info, filters);
+
   const employees = useMemo(() => {
     const list = staff.data ?? [];
     if (list.length > 0) return list;
@@ -874,23 +940,27 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     }
     return Array.from(seen.values());
   }, [staff.data]);
+
   const targetEmployees = useMemo(() => {
     if (selectedEmployeeId === "ALL") return employees;
     return employees.filter((e) => e.userId === selectedEmployeeId);
   }, [employees, selectedEmployeeId]);
+
   const employeeFilterLabel = useMemo(() => {
     if (selectedEmployeeId === "ALL") return "كل الموظفين / الكاشير";
     return employees.find((e) => e.userId === selectedEmployeeId)?.displayName ?? selectedEmployeeId;
   }, [employees, selectedEmployeeId]);
-  const isAdvancesReport = info.title.includes("سلف") || info.kind.toLowerCase().includes("advance");
+
   const unifiedRows = useMemo<UnifiedReportRow[]>(() => {
     void sheetTick;
     const dates = enumerateDatesInclusive(fromDate, toDate);
     if (dates.length === 0 || targetEmployees.length === 0) return [];
+
     const allRecords = readAllAttendanceRecords();
     const minD = dates[0]!;
     const maxD = dates[dates.length - 1]!;
     const repaidMap = readRepaidMapForRange(minD, maxD);
+
     const monthSummaryCache = new Map<string, ReturnType<typeof buildMonthlyAttendanceSheet>>();
     const getSummary = (uid: string, monthKey: string, monthlySalary: number | null | undefined) => {
       const ck = `${uid}::${monthKey}`;
@@ -908,14 +978,18 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       }
       return monthSummaryCache.get(ck)!;
     };
+
     const result: UnifiedReportRow[] = [];
+
     for (const dateStr of dates) {
       const mKey = dateStr.slice(0, 7);
       const weekday = formatWeekdayArabic(dateStr) || "—";
+
       for (const emp of targetEmployees) {
         const mSheet = getSummary(emp.userId, mKey, emp.monthlySalary);
         const dayComputed = mSheet.rows.find((r) => r.record.date === dateStr);
         const repaidAmount = repaidMap.get(`${emp.userId}::${dateStr}`) ?? 0;
+
         if (dayComputed) {
           const workedSplit = splitMinutesToHoursAndMinutes(dayComputed.workedMinutes);
           const diffSplit = splitMinutesToHoursAndMinutes(dayComputed.diffMinutes);
@@ -972,11 +1046,10 @@ function ReportScreen({ info }: { info: ReportInfo }) {
         }
       }
     }
-    if (isAdvancesReport) {
-      return result.filter((r) => r.advanceAmount > 0 || r.repaidAmount > 0);
-    }
+
     return result;
-  }, [fromDate, toDate, targetEmployees, sheetTick, isAdvancesReport]);
+  }, [fromDate, toDate, targetEmployees, sheetTick]);
+
   const totals = useMemo(() => {
     return {
       earned: roundToTwoDecimals(unifiedRows.reduce((s, r) => s + r.dayEarned, 0)),
@@ -986,6 +1059,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       net: roundToTwoDecimals(unifiedRows.reduce((s, r) => s + r.dayNet, 0)),
     };
   }, [unifiedRows]);
+
   const handleExportExcel = async () => {
     try {
       await exportReportAsExcel({
@@ -1001,6 +1075,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       toast.error("تعذر تصدير ملف Excel");
     }
   };
+
   const handleExportPng = async () => {
     try {
       await exportReportAsPng({
@@ -1016,6 +1091,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       toast.error("تعذر حفظ التقرير كصورة PNG");
     }
   };
+
   const handleExportPdf = () => {
     exportReportAsPdf({
       title: info.title,
@@ -1026,15 +1102,19 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       totals,
     });
   };
+
   const view: View | undefined = report.data;
+
   return (
     <div className="flex flex-col gap-4">
       <BackLink />
+
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="text-3xl font-bold">{info.title}</h1>
           {view ? <p className="text-ink-2">{view.subtitle}</p> : null}
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" onClick={() => void handleExportExcel()}>
             <FileSpreadsheet aria-hidden className="size-4 text-emerald-600" />
@@ -1051,7 +1131,47 @@ function ReportScreen({ info }: { info: ReportInfo }) {
           <Download aria-hidden className="sr-only" />
         </div>
       </div>
+
       <ReportFilters info={info} value={filters} onChange={setFilters} />
+
+      <Card className="p-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <label className="flex flex-col gap-1 text-sm font-semibold">
+            <span>من تاريخ</span>
+            <Input
+              type="date"
+              dir="ltr"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value || `${monthPrefix}-01`)}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm font-semibold">
+            <span>إلى تاريخ</span>
+            <Input
+              type="date"
+              dir="ltr"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value || todayStr)}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm font-semibold">
+            <span>الموظف / الكاشير</span>
+            <NativeSelect
+              aria-label="فلتر الموظف أو الكاشير"
+              value={selectedEmployeeId}
+              onChange={(e) => setSelectedEmployeeId(e.target.value)}
+            >
+              <option value="ALL">كل الموظفين / الكاشير</option>
+              {employees.map((emp) => (
+                <option key={emp.userId} value={emp.userId}>
+                  {emp.displayName}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+        </div>
+      </Card>
+
       {missing ? (
         <p className="rounded-card border border-dashed border-line p-6 text-ink-2">
           {t(`reports:required.${missing}`)}
@@ -1063,6 +1183,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       ) : request && report.isPending && !view ? (
         <Splash inline />
       ) : null}
+
       <Card className="overflow-hidden p-0">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-xs tabular-nums">
@@ -1202,4 +1323,4 @@ function ReportScreen({ info }: { info: ReportInfo }) {
       </Card>
     </div>
   );
-            }
+}
