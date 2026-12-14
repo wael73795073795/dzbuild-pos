@@ -6,21 +6,48 @@ import {
   createPluginHostContext,
   CUSTOMIZE_MODE_EVENT,
   getAllRegisteredPlugins,
-  getPluginCustomizeMode,
+  
   PLUGINS_CHANGED_EVENT,
   resetPluginSettings,
-  stopPluginCustomizeMode,
+  
   updatePluginSettings,
 } from "@/lib/plugins/host";
 import type {
   LogoFitMode,
-  PluginCustomizeModeState,
+  
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
 } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
+
+function hasPluginPermission(
+  session: ReturnType<typeof useSession>["data"] | null,
+  requiredPermission: unknown,
+): boolean {
+  if (!requiredPermission || typeof requiredPermission !== "string") return true;
+  if (session?.isOwner) return true;
+  if (Array.isArray(session?.permissions) && session.permissions.includes(requiredPermission as any)) {
+    return true;
+  }
+  try {
+    const roleId = (session as unknown as Record<string, unknown> | null)?.roleId;
+    if (typeof roleId === "string" && roleId.length > 0) {
+      const raw = globalThis.localStorage?.getItem("dzbuild_plugin_role_permissions_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const list = parsed[roleId];
+        if (Array.isArray(list) && list.includes(requiredPermission)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return false;
+}
 
 function InternalDynamicSlotRenderer({
   plugin,
@@ -74,78 +101,25 @@ function InternalDynamicSlotRenderer({
     <div
       data-plugin-id={plugin.definition.id}
       data-plugin-slot={slot}
-      className="my-2 flex flex-wrap items-center justify-between gap-3 rounded-control border border-brand/35 bg-surface px-4 py-2.5 shadow-sm"
+      className="inline-flex flex-wrap items-center gap-2 rounded bg-surface px-2 py-0.5"
     >
-      <div className="flex flex-wrap items-center gap-3">
-        {logoDataUrl ? (
-          <img
-            src={logoDataUrl}
-            alt={headline}
-            style={{
-              width: fitMode === "custom" ? `${computedW}px` : undefined,
-              height: fitMode === "custom" ? `${computedH}px` : undefined,
-              maxWidth: fitMode !== "custom" ? `${computedW}px` : undefined,
-              maxHeight: fitMode !== "custom" ? `${computedH}px` : undefined,
-              objectFit:
-                fitMode === "cover" ? "cover" : fitMode === "contain" ? "contain" : "scale-down",
-            }}
-            className="shrink-0 rounded"
-          />
-        ) : null}
-        <div className="flex flex-col">
-          <span className="text-sm font-bold text-ink">{headline}</span>
-          {bannerSubtext ? <span className="text-xs text-ink-2">{bannerSubtext}</span> : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function CustomizeModeBanner({
-  slot,
-  customizeMode,
-  onReset,
-  onDone,
-}: {
-  slot: PluginSlotId;
-  customizeMode: PluginCustomizeModeState;
-  onReset: () => void;
-  onDone: () => void;
-}) {
-  if (!customizeMode.active || !customizeMode.pluginId) return null;
-  if (!customizeMode.targetSlots.includes(slot)) return null;
-
-  return (
-    <div
-      data-plugin-customize-banner="true"
-      data-customize-plugin-id={customizeMode.pluginId}
-      data-customize-slot={slot}
-      className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-brand/50 bg-brand/10 px-3 py-2 text-xs"
-    >
-      <div className="flex items-center gap-2 font-bold text-ink">
-        <SlidersHorizontal aria-hidden className="size-4 text-brand" />
-        <span>
-          وضع تخصيص الإضافة نشط: «{customizeMode.pluginName}» (المكان: <bdi dir="ltr">{slot}</bdi>)
-        </span>
-      </div>
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onReset}
-          className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 font-bold text-ink hover:bg-surface-2"
-        >
-          <RotateCcw aria-hidden className="size-3.5" />
-          <span>رجوع للوضع الافتراضي</span>
-        </button>
-        <button
-          type="button"
-          onClick={onDone}
-          className="inline-flex items-center gap-1 rounded bg-brand px-2.5 py-1 font-bold text-white hover:opacity-90"
-        >
-          <X aria-hidden className="size-3.5" />
-          <span>إنهاء التخصيص</span>
-        </button>
-      </div>
+      {logoDataUrl ? (
+        <img
+          src={logoDataUrl}
+          alt={headline}
+          style={{
+            width: fitMode === "custom" ? `${computedW}px` : undefined,
+            height: fitMode === "custom" ? `${computedH}px` : undefined,
+            maxWidth: fitMode !== "custom" ? `${computedW}px` : undefined,
+            maxHeight: fitMode !== "custom" ? `${computedH}px` : undefined,
+            objectFit:
+              fitMode === "cover" ? "cover" : fitMode === "contain" ? "contain" : "scale-down",
+          }}
+          className="shrink-0 rounded"
+        />
+      ) : null}
+      <span className="text-xs font-bold text-ink">{headline}</span>
+      {bannerSubtext ? <span className="text-[11px] text-ink-2">{bannerSubtext}</span> : null}
     </div>
   );
 }
@@ -154,13 +128,8 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
   const session = useSession().data ?? null;
   const lang = useLang();
   const [plugins, setPlugins] = useState<RegisteredPlugin[]>(() => getAllRegisteredPlugins());
-  const [customizeMode, setCustomizeMode] = useState<PluginCustomizeModeState>(() =>
-    getPluginCustomizeMode(),
-  );
-
   const reload = useCallback(() => {
     setPlugins(getAllRegisteredPlugins());
-    setCustomizeMode(getPluginCustomizeMode());
   }, []);
 
   useEffect(() => {
@@ -168,7 +137,8 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       if (
         e.key === "dzbuild_plugins_runtime_state_v1" ||
         e.key === "dzbuild_plugins_registry_v1" ||
-        e.key === "dzbuild_plugins_customize_mode_v1"
+        e.key === "dzbuild_plugins_customize_mode_v1" ||
+        e.key === "dzbuild_plugin_role_permissions_v1"
       ) {
         reload();
       }
@@ -194,42 +164,21 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     },
     onPluginsUpdated: (nextPlugins) => {
       setPlugins(nextPlugins);
-      setCustomizeMode(getPluginCustomizeMode());
     },
   });
 
   const matching = plugins.filter((p) => {
     if (!p.state.enabled) return false;
     if (!p.definition.slots.includes(slot)) return false;
-    if (p.definition.requiredPermission) {
-      return Boolean(session?.permissions.includes(p.definition.requiredPermission));
-    }
-    return true;
+    return hasPluginPermission(session, p.definition.requiredPermission);
   });
 
-  const showCustomizeHere = customizeMode.active && customizeMode.targetSlots.includes(slot);
-
-  if (matching.length === 0 && !showCustomizeHere) {
+  if (matching.length === 0) {
     return null;
   }
 
   return (
-    <>
-      <CustomizeModeBanner
-        slot={slot}
-        customizeMode={customizeMode}
-        onReset={() => {
-          if (!customizeMode.pluginId) return;
-          resetPluginSettings(customizeMode.pluginId);
-          reload();
-          toast.success("تمت إعادة إعدادات الإضافة إلى الوضع الافتراضي");
-        }}
-        onDone={() => {
-          stopPluginCustomizeMode(customizeMode.pluginId ?? undefined);
-          reload();
-          toast.info("تم إنهاء وضع التخصيص");
-        }}
-      />
+    <div className="inline-flex flex-wrap items-center gap-1.5">
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
         const Renderer =
@@ -238,38 +187,8 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
             <InternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
           ));
 
-        const isCustomizingThis =
-          customizeMode.active && customizeMode.pluginId === plugin.definition.id;
-        const effectivePlugin: RegisteredPlugin = isCustomizingThis
-          ? {
-              ...plugin,
-              state: {
-                ...plugin.state,
-                settings: {
-                  ...plugin.state.settings,
-                  customizeMode: true,
-                },
-              },
-            }
-          : plugin;
-
-        const effectiveHost = {
-          ...host,
-          updatePluginSettings: (
-            pid: string,
-            patch: Record<string, unknown>,
-            opts?: { replace?: boolean },
-          ) => {
-            const res = updatePluginSettings(pid, patch, opts);
-            reload();
-            return res;
-          },
-          resetPluginSettings: (pid: string) => {
-            const res = resetPluginSettings(pid);
-            reload();
-            return res;
-          },
-        };
+        const effectivePlugin: RegisteredPlugin = plugin;
+        const effectiveHost = host;
 
         return (
           <PluginErrorBoundary
@@ -281,6 +200,6 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
           </PluginErrorBoundary>
         );
       })}
-    </>
+    </div>
   );
 }
