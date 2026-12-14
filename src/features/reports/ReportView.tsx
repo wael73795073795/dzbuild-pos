@@ -1,45 +1,35 @@
+import { ArrowLeft, FileX } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ChevronDown,
-  Download,
-  FileSpreadsheet,
-  FileText,
-  Image as ImageIcon,
-  Printer,
-  X,
-} from "lucide-react";
-import { toast } from "sonner";
-import { Amount } from "@/components/amount";
+import { Link, useParams, useSearchParams } from "react-router";
+import { type BarRow, BarChart } from "@/components/bar-chart";
+import { formatCell } from "@/components/data-table/cells";
+import { ExportMenu } from "@/components/data-table/export-menu";
+import { ReportTable } from "@/components/data-table/report-table";
+import { EmptyState } from "@/components/empty-state";
+import { Splash } from "@/components/splash";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
   ATTENDANCE_UPDATED_EVENT,
   buildMonthlyAttendanceSheet,
   currentMonthKey,
-  exportAdvancesOnlyReport,
-  type ExportPeriodFilter,
-  type ExportPeriodMode,
-  filterMonthDatesByPeriod,
   formatExactDecimal,
-  formatWeekdayArabic,
-  getPeriodLabelArabic,
-  isRecordLeave,
   readAllAttendanceRecords,
   roundToTwoDecimals,
-  stripShiftTagFromNote,
   todayDateString,
+  toWesternDigits,
 } from "@/lib/attendance";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { formatNumber } from "@/lib/format";
+import type { Lang } from "@/lib/i18n";
+import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import { useStaff } from "@/lib/ipc/staff";
-import type { StaffProfile } from "@/lib/ipc/types";
+import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
-import { ReportFilters } from "./report-filters";
-import type { ReportInfo } from "./types";
+import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
 
+/** Ranked names drawn at most (the table keeps every row). */
+const CHART_ROWS = 20;
 const STAFF_REPAY_LEDGER_KEY = "dzbuild_staff_repay_ledger_v1";
 
 interface RepayLedgerEntry {
@@ -51,7 +41,20 @@ interface RepayLedgerEntry {
   createdAt: number;
 }
 
+interface SheetAdvanceSummaryRow {
+  userId: string;
+  employeeName: string;
+  date: string;
+  monthKey: string;
+  dayAdvance: number;
+  dayRepaid: number;
+  monthAdvanceTotal: number;
+  monthRepaidTotal: number;
+  updatedAt: number;
+}
+
 function readRepayLedger(): RepayLedgerEntry[] {
+  if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(STAFF_REPAY_LEDGER_KEY);
     if (!raw) return [];
@@ -60,9 +63,9 @@ function readRepayLedger(): RepayLedgerEntry[] {
     return parsed
       .filter((item): item is RepayLedgerEntry => Boolean(item && typeof item === "object"))
       .map((item) => ({
-        id: String(item.id ?? `${item.userId}_${item.date}_${item.createdAt ?? Date.now()}`),
+        id: String(item.id ?? `${item.userId ?? ""}_${item.date ?? ""}_${item.createdAt ?? Date.now()}`),
         userId: String(item.userId ?? ""),
-        date: String(item.date ?? ""),
+        date: toWesternDigits(String(item.date ?? "")),
         amount: roundToTwoDecimals(Number(item.amount) || 0),
         note: typeof item.note === "string" ? item.note : undefined,
         createdAt: Number(item.createdAt) || 0,
@@ -73,34 +76,219 @@ function readRepayLedger(): RepayLedgerEntry[] {
   }
 }
 
+function readSheetAdvancesSummary(selectedDate?: string): {
+  rows: SheetAdvanceSummaryRow[];
+  totalForDate: number;
+  totalRepaidForDate: number;
+  totalForMonth: number;
+  totalRepaidForMonth: number;
+  activeDay: string;
+  activeMonth: string;
+} {
+  const targetDay =
+    selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(toWesternDigits(selectedDate))
+      ? toWesternDigits(selectedDate)
+      : todayDateString();
+  const targetMonth = targetDay.slice(0, 7) || currentMonthKey();
+
+  const allRecords = readAllAttendanceRecords();
+  const repayEntries = readRepayLedger();
+
+  const monthAdvByUser = new Map<string, number>();
+  const monthRepByUser = new Map<string, number>();
+  const dayAdvByUser = new Map<string, number>();
+  const dayRepByUser = new Map<string, number>();
+  const updatedByUser = new Map<string, number>();
+
+  for (const rec of allRecords) {
+    const recDate = toWesternDigits(rec.date || "");
+    const advVal = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+    if (recDate.startsWith(targetMonth)) {
+      monthAdvByUser.set(rec.userId, roundToTwoDecimals((monthAdvByUser.get(rec.userId) ?? 0) + advVal));
+    }
+    if (recDate === targetDay) {
+      dayAdvByUser.set(rec.userId, roundToTwoDecimals((dayAdvByUser.get(rec.userId) ?? 0) + advVal));
+      updatedByUser.set(rec.userId, Math.max(updatedByUser.get(rec.userId) ?? 0, Number(rec.updatedAt) || 0));
+    }
+  }
+
+  for (const rep of repayEntries) {
+    const repDate = toWesternDigits(rep.date || "");
+    const repVal = roundToTwoDecimals(Number(rep.amount) || 0);
+    if (repDate.startsWith(targetMonth)) {
+      monthRepByUser.set(rep.userId, roundToTwoDecimals((monthRepByUser.get(rep.userId) ?? 0) + repVal));
+    }
+    if (repDate === targetDay) {
+      dayRepByUser.set(rep.userId, roundToTwoDecimals((dayRepByUser.get(rep.userId) ?? 0) + repVal));
+      updatedByUser.set(rep.userId, Math.max(updatedByUser.get(rep.userId) ?? 0, Number(rep.createdAt) || 0));
+    }
+  }
+
+  const candidateUserIds = Array.from(
+    new Set([
+      ...allRecords.filter((r) => toWesternDigits(r.date || "") === targetDay).map((r) => r.userId),
+      ...repayEntries.filter((e) => toWesternDigits(e.date || "") === targetDay).map((e) => e.userId),
+    ]),
+  );
+
+  const rows: SheetAdvanceSummaryRow[] = candidateUserIds.map((userId) => ({
+    userId,
+    employeeName: userId,
+    date: targetDay,
+    monthKey: targetMonth,
+    dayAdvance: roundToTwoDecimals(dayAdvByUser.get(userId) ?? 0),
+    dayRepaid: roundToTwoDecimals(dayRepByUser.get(userId) ?? 0),
+    monthAdvanceTotal: roundToTwoDecimals(monthAdvByUser.get(userId) ?? 0),
+    monthRepaidTotal: roundToTwoDecimals(monthRepByUser.get(userId) ?? 0),
+    updatedAt: updatedByUser.get(userId) ?? 0,
+  }));
+
+  const totalForDate = roundToTwoDecimals(rows.reduce((acc, r) => acc + r.dayAdvance, 0));
+  const totalRepaidForDate = roundToTwoDecimals(rows.reduce((acc, r) => acc + r.dayRepaid, 0));
+  const totalForMonth = roundToTwoDecimals(
+    Array.from(monthAdvByUser.values()).reduce((acc, v) => acc + v, 0),
+  );
+  const totalRepaidForMonth = roundToTwoDecimals(
+    Array.from(monthRepByUser.values()).reduce((acc, v) => acc + v, 0),
+  );
+
+  return {
+    rows,
+    totalForDate,
+    totalRepaidForDate,
+    totalForMonth,
+    totalRepaidForMonth,
+    activeDay: targetDay,
+    activeMonth: targetMonth,
+  };
+}
+
 function isAdvanceReportKind(kind: string | undefined): boolean {
   if (!kind) return false;
-  const normalized = kind.trim().toLowerCase();
+  const k = kind.toLowerCase();
   return (
-    normalized.includes("advance") ||
-    normalized.includes("advances") ||
-    normalized.includes("loan") ||
-    normalized.includes("loans") ||
-    normalized.includes("debt") ||
-    normalized.includes("سلف") ||
-    normalized.includes("سلفيات")
+    k.includes("advance") ||
+    k.includes("advances") ||
+    k.includes("loan") ||
+    k.includes("staff_advance") ||
+    k.includes("سلف") ||
+    k.includes("سلفيات")
   );
 }
 
-interface AdvanceReportRow {
-  key: string;
-  dayName: string;
-  date: string;
-  employeeId: string;
-  employeeName: string;
-  advanceAmount: number;
-  repaidAmount: number;
-  isLeave: boolean;
-  noteText: string;
+function syncViewWithSheetAdvances(
+  view: View,
+  selectedDate: string | undefined,
+  employeeNames: Map<string, string>,
+): View {
+  const sheetSummary = readSheetAdvancesSummary(selectedDate);
+  const dayAdvByUser = new Map<string, number>();
+  const monthAdvByUser = new Map<string, number>();
+  const dayRepByUser = new Map<string, number>();
+  const monthRepByUser = new Map<string, number>();
+
+  for (const r of sheetSummary.rows) {
+    dayAdvByUser.set(r.userId, r.dayAdvance);
+    dayRepByUser.set(r.userId, r.dayRepaid);
+  }
+
+  const allRecs = readAllAttendanceRecords();
+  for (const rec of allRecs) {
+    const recDate = toWesternDigits(rec.date || "");
+    if (recDate.startsWith(sheetSummary.activeMonth)) {
+      monthAdvByUser.set(
+        rec.userId,
+        roundToTwoDecimals((monthAdvByUser.get(rec.userId) ?? 0) + (Number(rec.advanceAmount) || 0)),
+      );
+    }
+  }
+
+  const repayEntries = readRepayLedger();
+  for (const rep of repayEntries) {
+    const repDate = toWesternDigits(rep.date || "");
+    if (repDate.startsWith(sheetSummary.activeMonth)) {
+      monthRepByUser.set(
+        rep.userId,
+        roundToTwoDecimals((monthRepByUser.get(rep.userId) ?? 0) + (Number(rep.amount) || 0)),
+      );
+    }
+  }
+
+  const columns = view.report.table.columns;
+  const rows = view.report.table.rows.map((row) => {
+    const nextRow = [...row];
+    const rowStr = row.map((c) => String(c ?? "")).join(" ");
+
+    let matchedUserId: string | null = null;
+    for (const [uid, name] of employeeNames.entries()) {
+      if (uid && (rowStr.includes(uid) || (name && rowStr.includes(name)))) {
+        matchedUserId = uid;
+        break;
+      }
+    }
+
+    columns.forEach((col, idx) => {
+      const keyLower = col.key.toLowerCase();
+      const labelLower = String(view.labels?.[idx] ?? "").toLowerCase();
+      const isRepayCol =
+        keyLower.includes("repay") ||
+        keyLower.includes("paid") ||
+        keyLower.includes("settle") ||
+        labelLower.includes("تسديد") ||
+        labelLower.includes("سداد");
+
+      if (isRepayCol) {
+        if (matchedUserId) {
+          const val =
+            keyLower.includes("month") || keyLower.includes("total")
+              ? (monthRepByUser.get(matchedUserId) ?? 0)
+              : (dayRepByUser.get(matchedUserId) ?? 0);
+          nextRow[idx] = val;
+        }
+        return;
+      }
+
+      if (
+        keyLower.includes("advance") ||
+        keyLower.includes("loan") ||
+        keyLower.includes("salaf")
+      ) {
+        if (matchedUserId) {
+          const val =
+            keyLower.includes("month") || keyLower.includes("total")
+              ? (monthAdvByUser.get(matchedUserId) ?? 0)
+              : (dayAdvByUser.get(matchedUserId) ?? 0);
+          nextRow[idx] = val;
+        }
+      }
+    });
+
+    return nextRow;
+  });
+
+  return {
+    ...view,
+    report: {
+      ...view.report,
+      table: {
+        ...view.report.table,
+        rows,
+      },
+    },
+  };
+}
+
+function escapeXml(value: string): string {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 function escapeHtml(value: string): string {
-  return value
+  return String(value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -108,340 +296,309 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function triggerFileDownload(filename: string, content: string, mimeType: string): void {
+function triggerDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function buildAdvancesHtmlDocument(params: {
+/**
+ * تصدير إكسل حقيقي بصيغة SpreadsheetML (.xls) بنفس روح تصميم جدول كشف الموظف في Staff Page:
+ * بانر علوي أزرق داكن، ترويسة أعمدة واضحة، حدود رفيعة متصلة، صفوف متناوبة، وصف إجمالي واضح.
+ */
+function exportStyledExcelWorkbook(params: {
   title: string;
-  periodLabel: string;
-  rows: AdvanceReportRow[];
-  totalAdvance: number;
-  totalRepaid: number;
-}): string {
-  const { title, periodLabel, rows, totalAdvance, totalRepaid } = params;
-  const netRemaining = roundToTwoDecimals(totalAdvance - totalRepaid);
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): void {
+  const { title, subtitle, headers, rows, summaryRow } = params;
+  const colCount = Math.max(headers.length, 1);
+  const safeSheetName = (title || "Report").replace(/[\/?*[\]:]/g, " ").trim().slice(0, 28) || "تقرير";
 
-  const bodyRows =
+  const headerCellsXml = headers
+    .map((h) => {
+      return `<Cell ss:StyleID="HeaderCell"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`;
+    })
+    .join("");
+
+  const bodyRowsXml =
     rows.length === 0
-      ? `<tr><td colspan="5" style="padding:14px;color:#475569;font-weight:bold;">لا توجد حركات سلف أو تسديد في هذه الفترة</td></tr>`
+      ? `<Row ss:Height="26"><Cell ss:MergeAcross="${Math.max(colCount - 1, 0)}" ss:StyleID="EmptyCell"><Data ss:Type="String">لا توجد بيانات مطابقة في الجدول</Data></Cell></Row>`
+      : rows
+          .map((row, rIdx) => {
+            const styleId = rIdx % 2 === 1 ? "ZebraCell" : "DataCell";
+            const cellsXml = Array.from({ length: colCount }, (_, cIdx) => {
+              const rawVal = String(row[cIdx] ?? "");
+              const numericCandidate = toWesternDigits(rawVal).replace(/,/g, "").trim();
+              const isPureNumber =
+                numericCandidate !== "" &&
+                /^-?\d+(\.\d+)?$/.test(numericCandidate) &&
+                !rawVal.includes("-") &&
+                !rawVal.includes(":");
+              if (isPureNumber) {
+                return `<Cell ss:StyleID="${styleId}Num"><Data ss:Type="Number">${Number(numericCandidate)}</Data></Cell>`;
+              }
+              return `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(rawVal)}</Data></Cell>`;
+            }).join("");
+            return `<Row ss:Height="24">${cellsXml}</Row>`;
+          })
+          .join("");
+
+  const summaryRowXml =
+    summaryRow && summaryRow.length > 0
+      ? (() => {
+          const cellsXml = Array.from({ length: colCount }, (_, cIdx) => {
+            const rawVal = String(summaryRow[cIdx] ?? "");
+            const numericCandidate = toWesternDigits(rawVal).replace(/,/g, "").trim();
+            const isPureNumber =
+              numericCandidate !== "" &&
+              /^-?\d+(\.\d+)?$/.test(numericCandidate) &&
+              !rawVal.includes("-") &&
+              !rawVal.includes(":");
+            if (isPureNumber) {
+              return `<Cell ss:StyleID="SummaryNum"><Data ss:Type="Number">${Number(numericCandidate)}</Data></Cell>`;
+            }
+            return `<Cell ss:StyleID="SummaryCell"><Data ss:Type="String">${escapeXml(rawVal)}</Data></Cell>`;
+          }).join("");
+          return `<Row ss:Height="26">${cellsXml}</Row>`;
+        })()
+      : "";
+
+  const colsXml = Array.from({ length: colCount }, () => `<Column ss:AutoFitWidth="0" ss:Width="135"/>`).join("");
+
+  const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:o="urn:schemas-microsoft-com:office:office"
+  xmlns:x="urn:schemas-microsoft-com:office:excel"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:html="http://www.w3.org/TR/REC-html40">
+  <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
+    <Title>${escapeXml(title)}</Title>
+  </DocumentProperties>
+  <ExcelWorkbook xmlns="urn:schemas-microsoft-com:office:excel">
+    <WindowHeight>9000</WindowHeight>
+    <WindowWidth>14000</WindowWidth>
+    <ProtectStructure>False</ProtectStructure>
+    <ProtectWindows>False</ProtectWindows>
+  </ExcelWorkbook>
+  <Styles>
+    <Style ss:ID="Default" ss:Name="Normal">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Color="#0F172A"/>
+    </Style>
+    <Style ss:ID="BannerTitle">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#172A45"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#172A45"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#172A45"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#172A45"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="13" ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#1E3A5F" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="BannerSub">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#1E3A5F"/>
+      <Interior ss:Color="#E2E8F0" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="HeaderCell">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B355B"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#93C5FD"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#93C5FD"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B355B"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#0F4C81" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="DataCell">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
+      <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="DataCellNum">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
+      <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+      <NumberFormat ss:Format="#,##0.00"/>
+    </Style>
+    <Style ss:ID="ZebraCell">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
+      <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="ZebraCellNum">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#0F172A"/>
+      <Interior ss:Color="#F1F5F9" ss:Pattern="Solid"/>
+      <NumberFormat ss:Format="#,##0.00"/>
+    </Style>
+    <Style ss:ID="SummaryCell">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="2" ss:Color="#1E3A5F"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10.5" ss:Bold="1" ss:Color="#0F172A"/>
+      <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="SummaryNum">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Double" ss:Weight="2" ss:Color="#1E3A5F"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#1E3A5F"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10.5" ss:Bold="1" ss:Color="#047857"/>
+      <Interior ss:Color="#DCFCE7" ss:Pattern="Solid"/>
+      <NumberFormat ss:Format="#,##0.00"/>
+    </Style>
+    <Style ss:ID="EmptyCell">
+      <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+      <Borders>
+        <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+        <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      </Borders>
+      <Font ss:FontName="Tahoma" x:Family="Swiss" ss:Size="10" ss:Bold="1" ss:Color="#64748B"/>
+      <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+    </Style>
+  </Styles>
+  <Worksheet ss:Name="${escapeXml(safeSheetName)}" ss:RightToLeft="1">
+    <Table ss:ExpandedColumnCount="${colCount}" ss:FullColumns="1" ss:FullRows="1">
+      ${colsXml}
+      <Row ss:Height="30">
+        <Cell ss:MergeAcross="${Math.max(colCount - 1, 0)}" ss:StyleID="BannerTitle"><Data ss:Type="String">${escapeXml(title)}</Data></Cell>
+      </Row>
+      ${
+        subtitle
+          ? `<Row ss:Height="22"><Cell ss:MergeAcross="${Math.max(colCount - 1, 0)}" ss:StyleID="BannerSub"><Data ss:Type="String">${escapeXml(subtitle)}</Data></Cell></Row>`
+          : ""
+      }
+      <Row ss:Height="26">${headerCellsXml}</Row>
+      ${bodyRowsXml}
+      ${summaryRowXml}
+    </Table>
+  </Worksheet>
+</Workbook>`;
+
+  triggerDownload(
+    `report-${todayDateString()}.xls`,
+    "\uFEFF" + xmlContent,
+    "application/vnd.ms-excel;charset=utf-8",
+  );
+}
+
+function buildPrintableReportHtml(params: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): string {
+  const { title, subtitle, headers, rows, summaryRow } = params;
+  const theadHtml = headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
+  const tbodyHtml =
+    rows.length === 0
+      ? `<tr><td colspan="${Math.max(headers.length, 1)}">لا توجد بيانات مطابقة</td></tr>`
       : rows
           .map(
-            (r) => `
-        <tr>
-          <td>${escapeHtml(r.dayName || "—")}</td>
-          <td dir="ltr">${escapeHtml(r.date)}</td>
-          <td style="font-weight:bold;">${escapeHtml(r.employeeName)}</td>
-          <td dir="ltr" style="font-weight:bold;color:#b45309;background:#fffbeb;">${escapeHtml(formatExactDecimal(r.advanceAmount))}</td>
-          <td dir="ltr" style="font-weight:bold;color:#047857;background:#ecfdf5;">${escapeHtml(formatExactDecimal(r.repaidAmount))}</td>
-        </tr>`,
+            (r) =>
+              `<tr>${r
+                .map((cell) => `<td>${escapeHtml(cell)}</td>`)
+                .join("")}</tr>`,
           )
           .join("");
+
+  const tfootHtml =
+    summaryRow && summaryRow.length > 0
+      ? `<tfoot><tr>${summaryRow.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr></tfoot>`
+      : "";
 
   return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(title)} — ${escapeHtml(periodLabel)}</title>
+  <title>${escapeHtml(title)}</title>
   <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    body { font-family: Tahoma, Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 16px; }
-    .banner { background: #1e3a5f; color: #ffffff; padding: 12px 16px; border-radius: 6px; margin-bottom: 12px; }
-    .banner h1 { margin: 0 0 4px; font-size: 18px; }
-    .banner p { margin: 0; font-size: 12.5px; opacity: 0.92; }
-    table { width: 100%; border-collapse: collapse; background: #ffffff; }
-    th, td { border: 1px solid #94a3b8; padding: 8px 10px; text-align: center; font-size: 13px; }
-    thead th { background: #0f4c81; color: #ffffff; font-weight: bold; }
-    tfoot td { background: #dbeafe; font-weight: bold; border-top: 2px solid #1e3a5f; }
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: Tahoma, Arial, sans-serif; background: #ffffff; color: #0f172a; margin: 14px; }
+    .header { background: #1e3a5f; color: #ffffff; padding: 12px 16px; border-radius: 6px; margin-bottom: 12px; }
+    .header h1 { margin: 0 0 4px; font-size: 18px; }
+    .header p { margin: 0; font-size: 12.5px; opacity: 0.92; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #94a3b8; padding: 7px 9px; text-align: center; font-size: 12.5px; font-weight: bold; }
+    thead th { background: #0f4c81; color: #ffffff; }
+    tbody tr:nth-child(even) { background: #f1f5f9; }
+    tfoot td { background: #dcfce7; color: #047857; border-top: 2px solid #1e3a5f; }
   </style>
 </head>
 <body>
-  <div class="banner">
+  <div class="header">
     <h1>${escapeHtml(title)}</h1>
-    <p>الفترة: ${escapeHtml(periodLabel)} — عدد الحركات: ${rows.length}</p>
+    ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}
   </div>
   <table>
-    <thead>
-      <tr>
-        <th>اليوم</th>
-        <th>التاريخ</th>
-        <th>اسم الموظف</th>
-        <th>السلفة</th>
-        <th>تسديد السلفة</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${bodyRows}
-    </tbody>
-    <tfoot>
-      <tr>
-        <td colspan="3">الإجمالي</td>
-        <td dir="ltr" style="color:#b45309;">${escapeHtml(formatExactDecimal(totalAdvance))}</td>
-        <td dir="ltr" style="color:#047857;">${escapeHtml(formatExactDecimal(totalRepaid))}</td>
-      </tr>
-      <tr>
-        <td colspan="3">صافي السلف المتبقية</td>
-        <td colspan="2" dir="ltr" style="color:#1e3a5f;">${escapeHtml(formatExactDecimal(netRemaining))}</td>
-      </tr>
-    </tfoot>
+    <thead><tr>${theadHtml}</tr></thead>
+    <tbody>${tbodyHtml}</tbody>
+    ${tfootHtml}
   </table>
 </body>
 </html>`;
 }
 
-async function exportAdvancesAsPngImage(params: {
-  title: string;
-  periodLabel: string;
-  rows: AdvanceReportRow[];
-  totalAdvance: number;
-  totalRepaid: number;
-}): Promise<void> {
-  const { title, periodLabel, rows, totalAdvance, totalRepaid } = params;
-  const colWidths = [130, 150, 260, 160, 170];
-  const tableWidth = colWidths.reduce((sum, w) => sum + w, 0);
-  const padX = 28;
-  const padY = 28;
-  const width = tableWidth + padX * 2;
-
-  const titleH = 54;
-  const subH = 36;
-  const gapH = 14;
-  const headH = 42;
-  const rowH = 38;
-  const footH = 44;
-  const displayRows = Math.max(rows.length, 1);
-  const height = padY * 2 + titleH + subH + gapH + headH + displayRows * rowH + footH * 2;
-
-  const scale = 2;
-  const canvas = document.createElement("canvas");
-  canvas.width = width * scale;
-  canvas.height = height * scale;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  ctx.scale(scale, scale);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillRect(0, 0, width, height);
-
-  const drawBox = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    text: string,
-    opts?: { bg?: string; color?: string; font?: string; border?: string },
-  ) => {
-    ctx.fillStyle = opts?.bg ?? "#ffffff";
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = opts?.border ?? "#cbd5e1";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-
-    ctx.fillStyle = opts?.color ?? "#0f172a";
-    ctx.font = opts?.font ?? "600 13px Tahoma, Arial, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    let label = text;
-    const maxW = Math.max(12, w - 12);
-    if (ctx.measureText(label).width > maxW) {
-      while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) {
-        label = label.slice(0, -1);
-      }
-      label = `${label}…`;
-    }
-    ctx.fillText(label, x + w / 2, y + h / 2 + 0.5);
-  };
-
-  const startX = padX;
-  let y = padY;
-
-  drawBox(startX, y, tableWidth, titleH, title, {
-    bg: "#1e3a5f",
-    color: "#ffffff",
-    font: "bold 19px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-  y += titleH;
-
-  drawBox(startX, y, tableWidth, subH, `الفترة: ${periodLabel}  |  عدد السجلات: ${rows.length}`, {
-    bg: "#e2e8f0",
-    color: "#1e3a5f",
-    font: "bold 13px Tahoma, Arial, sans-serif",
-    border: "#94a3b8",
-  });
-  y += subH + gapH;
-
-  const headers = ["اليوم", "التاريخ", "اسم الموظف", "السلفة", "تسديد السلفة"];
-  let rx = startX + tableWidth;
-  headers.forEach((hText, idx) => {
-    const cw = colWidths[idx]!;
-    rx -= cw;
-    drawBox(rx, y, cw, headH, hText, {
-      bg: "#0f4c81",
-      color: "#ffffff",
-      font: "bold 13.5px Tahoma, Arial, sans-serif",
-      border: "#cbd5e1",
-    });
-  });
-  y += headH;
-
-  if (rows.length === 0) {
-    drawBox(startX, y, tableWidth, rowH, "لا توجد حركات سلف أو تسديد في هذه الفترة", {
-      bg: "#ffffff",
-      color: "#64748b",
-      font: "bold 13px Tahoma, Arial, sans-serif",
-    });
-    y += rowH;
-  } else {
-    rows.forEach((r, idx) => {
-      const zebra = idx % 2 === 1 ? "#f1f5f9" : "#ffffff";
-      const cells = [
-        { text: r.dayName || "—", bg: zebra, color: "#0f172a", bold: true },
-        { text: r.date, bg: zebra, color: "#0f172a", bold: true },
-        { text: r.employeeName, bg: zebra, color: "#0f172a", bold: true },
-        { text: formatExactDecimal(r.advanceAmount), bg: "#fffbeb", color: "#b45309", bold: true },
-        { text: formatExactDecimal(r.repaidAmount), bg: "#ecfdf5", color: "#047857", bold: true },
-      ];
-      let cx = startX + tableWidth;
-      cells.forEach((c, cIdx) => {
-        const cw = colWidths[cIdx]!;
-        cx -= cw;
-        drawBox(cx, y, cw, rowH, c.text, {
-          bg: c.bg,
-          color: c.color,
-          font: `${c.bold ? "bold" : "600"} 13px Tahoma, Arial, sans-serif`,
-        });
-      });
-      y += rowH;
-    });
-  }
-
-  const firstThreeW = colWidths[0]! + colWidths[1]! + colWidths[2]!;
-  let tx = startX + tableWidth;
-  tx -= firstThreeW;
-  drawBox(tx, y, firstThreeW, footH, "الإجمالي", {
-    bg: "#dbeafe",
-    color: "#0f172a",
-    font: "bold 14px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-  tx -= colWidths[3]!;
-  drawBox(tx, y, colWidths[3]!, footH, formatExactDecimal(totalAdvance), {
-    bg: "#fffbeb",
-    color: "#b45309",
-    font: "bold 14px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-  tx -= colWidths[4]!;
-  drawBox(tx, y, colWidths[4]!, footH, formatExactDecimal(totalRepaid), {
-    bg: "#ecfdf5",
-    color: "#047857",
-    font: "bold 14px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-  y += footH;
-
-  const netRemaining = roundToTwoDecimals(totalAdvance - totalRepaid);
-  const lastTwoW = colWidths[3]! + colWidths[4]!;
-  drawBox(startX + firstThreeW, y, firstThreeW, footH, "صافي السلف المتبقية", {
-    bg: "#e2e8f0",
-    color: "#1e3a5f",
-    font: "bold 13.5px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-  drawBox(startX, y, lastTwoW, footH, formatExactDecimal(netRemaining), {
-    bg: netRemaining >= 0 ? "#ecfdf5" : "#fef2f2",
-    color: netRemaining >= 0 ? "#047857" : "#b91c1c",
-    font: "bold 14.5px Tahoma, Arial, sans-serif",
-    border: "#1e3a5f",
-  });
-
-  const dataUrl = canvas.toDataURL("image/png");
-  const link = document.createElement("a");
-  link.href = dataUrl;
-  link.download = `advances-report-${todayDateString()}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
-function exportAdvancesAsExcelCsv(params: {
-  title: string;
-  periodLabel: string;
-  rows: AdvanceReportRow[];
-  totalAdvance: number;
-  totalRepaid: number;
-}): void {
-  const { title, periodLabel, rows, totalAdvance, totalRepaid } = params;
-  const csvCell = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
-  const lines: string[] = [
-    csvCell(title),
-    csvCell(`الفترة: ${periodLabel}`),
-    "",
-    ["اليوم", "التاريخ", "اسم الموظف", "السلفة", "تسديد السلفة"].map(csvCell).join(","),
-  ];
-
-  for (const r of rows) {
-    lines.push(
-      [
-        r.dayName || "—",
-        r.date,
-        r.employeeName,
-        formatExactDecimal(r.advanceAmount),
-        formatExactDecimal(r.repaidAmount),
-      ]
-        .map(csvCell)
-        .join(","),
-    );
-  }
-
-  lines.push(
-    [
-      "الإجمالي",
-      "",
-      "",
-      formatExactDecimal(totalAdvance),
-      formatExactDecimal(totalRepaid),
-    ]
-      .map(csvCell)
-      .join(","),
-  );
-  lines.push(
-    [
-      "صافي السلف المتبقية",
-      "",
-      "",
-      formatExactDecimal(roundToTwoDecimals(totalAdvance - totalRepaid)),
-      "",
-    ]
-      .map(csvCell)
-      .join(","),
-  );
-
-  triggerFileDownload(
-    `advances-report-${todayDateString()}.csv`,
-    "\uFEFF" + lines.join("\r\n"),
-    "text/csv;charset=utf-8",
-  );
-}
-
-function printAdvancesAsPdf(params: {
-  title: string;
-  periodLabel: string;
-  rows: AdvanceReportRow[];
-  totalAdvance: number;
-  totalRepaid: number;
-}): void {
-  const html = buildAdvancesHtmlDocument(params);
+function printWithoutPopup(html: string): void {
   try {
     const iframe = document.createElement("iframe");
     iframe.style.position = "fixed";
@@ -472,813 +629,546 @@ function printAdvancesAsPdf(params: {
     }
     if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
   } catch {
-    // Fallback below if frame printing is blocked
+    // Fallback below if iframe printing is blocked
   }
-
-  triggerFileDownload(
-    `advances-report-${todayDateString()}.html`,
-    html,
-    "text/html;charset=utf-8",
-  );
-  toast.success("تم تجهيز ملف التقرير للطباعة / الحفظ كـ PDF");
+  triggerDownload(`report-${todayDateString()}.html`, html, "text/html;charset=utf-8");
 }
 
-function AdvancesReportView({ info }: { info: ReportInfo }) {
-  const staff = useStaff();
-  const [records, setRecords] = useState(() => readAllAttendanceRecords());
-  const [repayLedger, setRepayLedger] = useState<RepayLedgerEntry[]>(() => readRepayLedger());
+function exportTableSnapshotAsPng(params: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): void {
+  const { title, subtitle, headers, rows, summaryRow } = params;
+  const colCount = Math.max(headers.length, 1);
+  const colWidth = 175;
+  const tableWidth = colCount * colWidth;
+  const padX = 24;
+  const padY = 24;
+  const width = tableWidth + padX * 2;
 
-  // الافتراضي: اليوم الفعلي الحالي فقط (حتى لو لم تُسجل حركة بعد، يظل النطاق اليوم الفعلي فقط)
-  const [periodMode, setPeriodMode] = useState<ExportPeriodMode>("up_to_date");
-  const [upToDate, setUpToDate] = useState<string>(() => todayDateString());
-  const [rangeFrom, setRangeFrom] = useState<string>(() => todayDateString());
-  const [rangeTo, setRangeTo] = useState<string>(() => todayDateString());
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("ALL");
+  const titleH = 48;
+  const subH = subtitle ? 32 : 0;
+  const gapH = 12;
+  const headH = 38;
+  const rowH = 34;
+  const footH = summaryRow && summaryRow.length > 0 ? 38 : 0;
+  const displayRows = Math.max(rows.length, 1);
+  const height = padY * 2 + titleH + subH + gapH + headH + displayRows * rowH + footH;
 
-  const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
-  const [exportScope, setExportScope] = useState<"actual_days" | "full_month" | "custom_range">(
-    "actual_days",
+  const scale = 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillRect(0, 0, width, height);
+
+  const drawCell = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    text: string,
+    opts?: { bg?: string; color?: string; font?: string; border?: string },
+  ) => {
+    ctx.fillStyle = opts?.bg ?? "#ffffff";
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = opts?.border ?? "#cbd5e1";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    ctx.fillStyle = opts?.color ?? "#0f172a";
+    ctx.font = opts?.font ?? "600 12.5px Tahoma, Arial, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    let label = text;
+    const maxW = Math.max(12, w - 10);
+    if (ctx.measureText(label).width > maxW) {
+      while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) {
+        label = label.slice(0, -1);
+      }
+      label = `${label}…`;
+    }
+    ctx.fillText(label, x + w / 2, y + h / 2 + 0.5);
+  };
+
+  const startX = padX;
+  let y = padY;
+
+  drawCell(startX, y, tableWidth, titleH, title, {
+    bg: "#1e3a5f",
+    color: "#ffffff",
+    font: "bold 17px Tahoma, Arial, sans-serif",
+    border: "#1e3a5f",
+  });
+  y += titleH;
+
+  if (subtitle) {
+    drawCell(startX, y, tableWidth, subH, subtitle, {
+      bg: "#e2e8f0",
+      color: "#1e3a5f",
+      font: "bold 12px Tahoma, Arial, sans-serif",
+      border: "#94a3b8",
+    });
+    y += subH;
+  }
+  y += gapH;
+
+  let hx = startX + tableWidth;
+  headers.forEach((hText) => {
+    hx -= colWidth;
+    drawCell(hx, y, colWidth, headH, hText, {
+      bg: "#0f4c81",
+      color: "#ffffff",
+      font: "bold 12.5px Tahoma, Arial, sans-serif",
+    });
+  });
+  y += headH;
+
+  if (rows.length === 0) {
+    drawCell(startX, y, tableWidth, rowH, "لا توجد بيانات مطابقة", {
+      bg: "#ffffff",
+      color: "#64748b",
+      font: "bold 12.5px Tahoma, Arial, sans-serif",
+    });
+  } else {
+    rows.forEach((r, idx) => {
+      const zebra = idx % 2 === 1 ? "#f1f5f9" : "#ffffff";
+      let rx = startX + tableWidth;
+      for (let c = 0; c < colCount; c++) {
+        rx -= colWidth;
+        drawCell(rx, y, colWidth, rowH, r[c] ?? "", {
+          bg: zebra,
+          color: "#0f172a",
+          font: "bold 12px Tahoma, Arial, sans-serif",
+        });
+      }
+      y += rowH;
+    });
+  }
+
+  if (summaryRow && summaryRow.length > 0) {
+    let fx = startX + tableWidth;
+    for (let c = 0; c < colCount; c++) {
+      fx -= colWidth;
+      drawCell(fx, y, colWidth, footH, summaryRow[c] ?? "", {
+        bg: "#dcfce7",
+        color: "#047857",
+        font: "bold 12.5px Tahoma, Arial, sans-serif",
+        border: "#1e3a5f",
+      });
+    }
+  }
+
+  const dataUrl = canvas.toDataURL("image/png");
+  const link = document.createElement("a");
+  link.href = dataUrl;
+  link.download = `report-${todayDateString()}.png`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+/**
+ * `/reports/:kind` (RPT-001…054): the kind's filters, then its chart when the backend draws one,
+ * the table with its totals, a notice when the rows were cut at the limit, and the exports of
+ * exactly what is shown. A kind the role may not run shows why.
+ */
+export function ReportView() {
+  const { t } = useTranslation();
+  const lang = useLang();
+  const { kind } = useParams();
+  const catalog = useReportCatalog(lang);
+  const info = catalog.data?.find((r) => r.kind === kind);
+  if (catalog.isPending) return <Splash inline />;
+  if (!info?.allowed) {
+    return (
+      <div className="flex flex-col gap-4">
+        <BackLink />
+        <EmptyState
+          icon={FileX}
+          title={t("reports:unavailable.title")}
+          body={t("reports:unavailable.body")}
+        />
+      </div>
+    );
+  }
+  return <ReportScreen key={info.kind} info={info} />;
+}
+
+function BackLink() {
+  const { t } = useTranslation();
+  return (
+    <Link
+      to="/reports"
+      className="inline-flex min-h-11 items-center gap-2 self-start font-semibold text-ink-2 hover:text-ink"
+    >
+      <ArrowLeft aria-hidden className="size-5 rtl:-scale-x-100" />
+      {t("reports:back")}
+    </Link>
   );
-  const [customFrom, setCustomFrom] = useState<string>(() => todayDateString());
-  const [customTo, setCustomTo] = useState<string>(() => todayDateString());
+}
+
+function ReportScreen({ info }: { info: ReportInfo }) {
+  const { t } = useTranslation();
+  const lang = useLang();
+  const errorText = useErrorText();
+  const [params] = useSearchParams();
+  const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
+  const [sheetTick, setSheetTick] = useState<number>(0);
+  const staff = useStaff();
 
   useEffect(() => {
-    const syncData = () => {
-      setRecords(readAllAttendanceRecords());
-      setRepayLedger(readRepayLedger());
+    const handleSync = () => {
+      setSheetTick((prev) => prev + 1);
     };
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key === STAFF_REPAY_LEDGER_KEY || e.key.includes("attendance")) {
-        syncData();
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes("dzbuild_staff_")) {
+        handleSync();
       }
     };
-    window.addEventListener(ATTENDANCE_DATA_CHANGED_EVENT, syncData);
-    window.addEventListener(ATTENDANCE_UPDATED_EVENT, syncData);
-    window.addEventListener("storage", onStorage);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, handleSync);
+    window.addEventListener(ATTENDANCE_DATA_CHANGED_EVENT, handleSync);
+    window.addEventListener("storage", handleStorage);
     return () => {
-      window.removeEventListener(ATTENDANCE_DATA_CHANGED_EVENT, syncData);
-      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, syncData);
-      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, handleSync);
+      window.removeEventListener(ATTENDANCE_DATA_CHANGED_EVENT, handleSync);
+      window.removeEventListener("storage", handleStorage);
     };
   }, []);
 
-  const targetMonth = useMemo(() => {
-    if (periodMode === "up_to_date" && /^\d{4}-\d{2}-\d{2}$/.test(upToDate)) {
-      return upToDate.slice(0, 7);
-    }
-    if (periodMode === "date_range" && /^\d{4}-\d{2}-\d{2}$/.test(rangeFrom)) {
-      return rangeFrom.slice(0, 7);
-    }
-    return currentMonthKey();
-  }, [periodMode, rangeFrom, upToDate]);
+  const request = requestOf(info, filters);
+  const report = useReport(request ? { ...request, lang } : null);
+  const missing = missingFilter(info, filters);
 
-  const activeFilter: ExportPeriodFilter = useMemo(() => {
-    if (periodMode === "up_to_date") {
-      return {
-        mode: "date_range",
-        rangeFrom: upToDate || todayDateString(),
-        rangeTo: upToDate || todayDateString(),
-      };
-    }
-    return {
-      mode: periodMode,
-      upToDate,
-      rangeFrom,
-      rangeTo,
-    };
-  }, [periodMode, rangeFrom, rangeTo, upToDate]);
+  const selectedDateFilter = useMemo(() => {
+    const fRecord = filters as unknown as Record<string, unknown>;
+    const candidate =
+      fRecord.date ?? fRecord.from ?? fRecord.startDate ?? fRecord.day ?? todayDateString();
+    return typeof candidate === "string" && candidate.trim() ? candidate : todayDateString();
+  }, [filters]);
 
-  const employeesMap = useMemo(() => {
-    const map = new Map<string, StaffProfile>();
-    for (const member of staff.data ?? []) {
-      map.set(member.userId, member);
+  const employeeNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const emp of staff.data ?? []) {
+      map.set(emp.userId, emp.displayName);
     }
     return map;
   }, [staff.data]);
 
-  const employeeOptions = useMemo(() => {
-    const ids = new Set<string>();
-    for (const member of staff.data ?? []) ids.add(member.userId);
-    for (const r of records) ids.add(r.userId);
-    for (const entry of repayLedger) ids.add(entry.userId);
-
-    return Array.from(ids)
-      .map((id) => ({
-        userId: id,
-        name: employeesMap.get(id)?.displayName || id,
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name, "ar"));
-  }, [employeesMap, records, repayLedger, staff.data]);
-
-  const periodLabelText = useMemo(() => {
-    if (
-      periodMode === "up_to_date" &&
-      upToDate === todayDateString() &&
-      (!rangeFrom || rangeFrom === todayDateString())
-    ) {
-      return `اليوم الفعلي فقط (${todayDateString()})`;
-    }
-    return getPeriodLabelArabic(targetMonth, activeFilter);
-  }, [activeFilter, periodMode, rangeFrom, targetMonth, upToDate]);
-
-  const reportRows = useMemo<AdvanceReportRow[]>(() => {
-    const [yearStr, monthStr] = targetMonth.split("-");
-    const yearNum = Number(yearStr);
-    const monthNum = Number(monthStr);
-    const daysInMonth =
-      Number.isFinite(yearNum) && Number.isFinite(monthNum) && monthNum >= 1 && monthNum <= 12
-        ? new Date(yearNum, monthNum, 0).getDate()
-        : 30;
-
-    const candidateUserIds =
-      selectedEmployeeId !== "ALL"
-        ? [selectedEmployeeId]
-        : Array.from(
-            new Set([
-              ...(staff.data ?? []).map((m) => m.userId),
-              ...records.map((r) => r.userId),
-              ...repayLedger.map((e) => e.userId),
-            ]),
-          );
-
-    const monthDates = filterMonthDatesByPeriod(
-      targetMonth,
-      daysInMonth,
-      records.filter((r) => r.date.startsWith(targetMonth)).map((r) => r.date),
-      activeFilter,
-    );
-    const allowedDatesSet = new Set(monthDates);
-
-    const rows: AdvanceReportRow[] = [];
-
-    for (const uid of candidateUserIds) {
-      const member = employeesMap.get(uid);
-      const empName = member?.displayName || uid;
-      const sheet = buildMonthlyAttendanceSheet({
-        userId: uid,
-        monthKey: targetMonth,
-        monthlySalary: member?.monthlySalary ?? null,
+  const sheetAdvanceInfo = useMemo(() => {
+    void sheetTick;
+    const base = readSheetAdvancesSummary(selectedDateFilter);
+    const enrichedRows = base.rows.map((r) => {
+      const emp = (staff.data ?? []).find((p) => p.userId === r.userId);
+      const monthSheet = buildMonthlyAttendanceSheet({
+        userId: r.userId,
+        monthKey: base.activeMonth,
+        monthlySalary: emp?.monthlySalary ?? null,
         expectedDailyHours: 8,
-        records,
       });
-
-      const repayByDate = new Map<string, number>();
-      for (const entry of repayLedger) {
-        if (entry.userId === uid && allowedDatesSet.has(entry.date)) {
-          repayByDate.set(
-            entry.date,
-            roundToTwoDecimals((repayByDate.get(entry.date) ?? 0) + entry.amount),
-          );
-        }
-      }
-
-      const advanceByDate = new Map<string, { adv: number; leave: boolean; note: string }>();
-      for (const sRow of sheet.rows) {
-        if (allowedDatesSet.has(sRow.record.date)) {
-          advanceByDate.set(sRow.record.date, {
-            adv: roundToTwoDecimals(sRow.record.advanceAmount ?? 0),
-            leave: Boolean(sRow.isLeave || isRecordLeave(sRow.record)),
-            note: stripShiftTagFromNote(sRow.record.note),
-          });
-        }
-      }
-
-      const allDatesForEmp = Array.from(
-        new Set([...advanceByDate.keys(), ...repayByDate.keys()]),
-      ).sort();
-
-      for (const d of allDatesForEmp) {
-        const advInfo = advanceByDate.get(d);
-        const advVal = roundToTwoDecimals(advInfo?.adv ?? 0);
-        const repVal = roundToTwoDecimals(repayByDate.get(d) ?? 0);
-
-        // عرض السجلات التي بها حركة سلفة أو تسديد فقط
-        if (advVal <= 0 && repVal <= 0) continue;
-
-        rows.push({
-          key: `${uid}__${d}`,
-          dayName: formatWeekdayArabic(d) || "—",
-          date: d,
-          employeeId: uid,
-          employeeName: empName,
-          advanceAmount: advVal,
-          repaidAmount: repVal,
-          isLeave: Boolean(advInfo?.leave),
-          noteText: advInfo?.note ?? "",
-        });
-      }
-    }
-
-    rows.sort((a, b) => {
-      const byDate = a.date.localeCompare(b.date);
-      if (byDate !== 0) return byDate;
-      return a.employeeName.localeCompare(b.employeeName, "ar");
+      return {
+        ...r,
+        employeeName: emp?.displayName ?? r.userId,
+        monthAdvanceTotal: monthSheet.totalAdvances,
+      };
     });
-
-    return rows;
-  }, [
-    activeFilter,
-    employeesMap,
-    records,
-    repayLedger,
-    selectedEmployeeId,
-    staff.data,
-    targetMonth,
-  ]);
-
-  const totalAdvance = useMemo(
-    () => roundToTwoDecimals(reportRows.reduce((sum, r) => sum + r.advanceAmount, 0)),
-    [reportRows],
-  );
-
-  const totalRepaid = useMemo(
-    () => roundToTwoDecimals(reportRows.reduce((sum, r) => sum + r.repaidAmount, 0)),
-    [reportRows],
-  );
-
-  const buildRowsForExportScope = (
-    scope: "actual_days" | "full_month" | "custom_range",
-    fromStr: string,
-    toStr: string,
-  ): { rows: AdvanceReportRow[]; label: string; advSum: number; repSum: number } => {
-    let scoped = reportRows;
-    let label = periodLabelText;
-
-    if (scope === "full_month") {
-      const [yStr, mStr] = targetMonth.split("-");
-      const yNum = Number(yStr);
-      const mNum = Number(mStr);
-      const daysCount =
-        Number.isFinite(yNum) && Number.isFinite(mNum) && mNum >= 1 && mNum <= 12
-          ? new Date(yNum, mNum, 0).getDate()
-          : 30;
-      const fullFilter: ExportPeriodFilter = { mode: "full_month" };
-      const allMonthDates = new Set(
-        filterMonthDatesByPeriod(
-          targetMonth,
-          daysCount,
-          records.filter((r) => r.date.startsWith(targetMonth)).map((r) => r.date),
-          fullFilter,
-        ),
-      );
-
-      const candidateUserIds =
-        selectedEmployeeId !== "ALL"
-          ? [selectedEmployeeId]
-          : Array.from(
-              new Set([
-                ...(staff.data ?? []).map((m) => m.userId),
-                ...records.map((r) => r.userId),
-                ...repayLedger.map((e) => e.userId),
-              ]),
-            );
-
-      const fullRows: AdvanceReportRow[] = [];
-      for (const uid of candidateUserIds) {
-        const member = employeesMap.get(uid);
-        const empName = member?.displayName || uid;
-        const sheet = buildMonthlyAttendanceSheet({
-          userId: uid,
-          monthKey: targetMonth,
-          monthlySalary: member?.monthlySalary ?? null,
-          expectedDailyHours: 8,
-          records,
-        });
-        const advByDate = new Map<string, number>();
-        for (const sRow of sheet.rows) {
-          advByDate.set(sRow.record.date, roundToTwoDecimals(sRow.record.advanceAmount ?? 0));
-        }
-        const repByDate = new Map<string, number>();
-        for (const entry of repayLedger) {
-          if (entry.userId === uid) {
-            repByDate.set(
-              entry.date,
-              roundToTwoDecimals((repByDate.get(entry.date) ?? 0) + entry.amount),
-            );
-          }
-        }
-        for (const d of Array.from(allMonthDates).sort()) {
-          const advVal = advByDate.get(d) ?? 0;
-          const repVal = repByDate.get(d) ?? 0;
-          if (advVal <= 0 && repVal <= 0) continue;
-          fullRows.push({
-            key: `full_${uid}_${d}`,
-            dayName: formatWeekdayArabic(d) || "—",
-            date: d,
-            employeeId: uid,
-            employeeName: empName,
-            advanceAmount: advVal,
-            repaidAmount: repVal,
-            isLeave: false,
-            noteText: "",
-          });
-        }
-      }
-      fullRows.sort((a, b) => a.date.localeCompare(b.date) || a.employeeName.localeCompare(b.employeeName, "ar"));
-      scoped = fullRows;
-      label = `الشهر بالكامل (${targetMonth})`;
-    } else if (scope === "custom_range") {
-      const startD = fromStr || todayDateString();
-      const endD = toStr || startD;
-      const minD = startD <= endD ? startD : endD;
-      const maxD = startD <= endD ? endD : startD;
-
-      const monthForRange = minD.slice(0, 7) || targetMonth;
-      const candidateUserIds =
-        selectedEmployeeId !== "ALL"
-          ? [selectedEmployeeId]
-          : Array.from(
-              new Set([
-                ...(staff.data ?? []).map((m) => m.userId),
-                ...records.map((r) => r.userId),
-                ...repayLedger.map((e) => e.userId),
-              ]),
-            );
-
-      const rangeRows: AdvanceReportRow[] = [];
-      for (const uid of candidateUserIds) {
-        const member = employeesMap.get(uid);
-        const empName = member?.displayName || uid;
-        const sheet = buildMonthlyAttendanceSheet({
-          userId: uid,
-          monthKey: monthForRange,
-          monthlySalary: member?.monthlySalary ?? null,
-          expectedDailyHours: 8,
-          records,
-        });
-        const advByDate = new Map<string, number>();
-        for (const sRow of sheet.rows) {
-          if (sRow.record.date >= minD && sRow.record.date <= maxD) {
-            advByDate.set(sRow.record.date, roundToTwoDecimals(sRow.record.advanceAmount ?? 0));
-          }
-        }
-        const repByDate = new Map<string, number>();
-        for (const entry of repayLedger) {
-          if (entry.userId === uid && entry.date >= minD && entry.date <= maxD) {
-            repByDate.set(
-              entry.date,
-              roundToTwoDecimals((repByDate.get(entry.date) ?? 0) + entry.amount),
-            );
-          }
-        }
-        for (const d of Array.from(new Set([...advByDate.keys(), ...repByDate.keys()])).sort()) {
-          const advVal = advByDate.get(d) ?? 0;
-          const repVal = repByDate.get(d) ?? 0;
-          if (advVal <= 0 && repVal <= 0) continue;
-          rangeRows.push({
-            key: `rng_${uid}_${d}`,
-            dayName: formatWeekdayArabic(d) || "—",
-            date: d,
-            employeeId: uid,
-            employeeName: empName,
-            advanceAmount: advVal,
-            repaidAmount: repVal,
-            isLeave: false,
-            noteText: "",
-          });
-        }
-      }
-      rangeRows.sort((a, b) => a.date.localeCompare(b.date) || a.employeeName.localeCompare(b.employeeName, "ar"));
-      scoped = rangeRows;
-      label = `من ${minD} إلى ${maxD}`;
-    }
-
+    const totalForMonth = roundToTwoDecimals(
+      enrichedRows.reduce((sum, item) => sum + item.monthAdvanceTotal, 0),
+    );
+    const totalRepaidForMonth = roundToTwoDecimals(
+      enrichedRows.reduce((sum, item) => sum + item.monthRepaidTotal, 0),
+    );
     return {
-      rows: scoped,
-      label,
-      advSum: roundToTwoDecimals(scoped.reduce((s, r) => s + r.advanceAmount, 0)),
-      repSum: roundToTwoDecimals(scoped.reduce((s, r) => s + r.repaidAmount, 0)),
+      ...base,
+      rows: enrichedRows,
+      totalForMonth,
+      totalRepaidForMonth,
     };
-  };
+  }, [selectedDateFilter, sheetTick, staff.data]);
 
-  const runExportFormat = async (fmt: "image" | "excel" | "pdf" | "html") => {
-    const built = buildRowsForExportScope(exportScope, customFrom, customTo);
-    const payload = {
-      title: info.title || "تقرير السلف",
-      periodLabel: built.label,
-      rows: built.rows,
-      totalAdvance: built.advSum,
-      totalRepaid: built.repSum,
-    };
+  const view = useMemo(() => {
+    void sheetTick;
+    if (!request || !report.data) return undefined;
+    if (!isAdvanceReportKind(info.kind)) return report.data;
+    return syncViewWithSheetAdvances(report.data, selectedDateFilter, employeeNameMap);
+  }, [employeeNameMap, info.kind, report.data, request, selectedDateFilter, sheetTick]);
 
-    if (fmt === "image") {
-      await exportAdvancesAsPngImage(payload);
-      toast.success(`تم حفظ التقرير كصورة PNG (${built.label})`);
-    } else if (fmt === "excel") {
-      exportAdvancesAsExcelCsv(payload);
-      toast.success(`تم تصدير تقرير السلف إلى Excel (${built.label})`);
-    } else if (fmt === "pdf") {
-      printAdvancesAsPdf(payload);
-    } else {
-      triggerFileDownload(
-        `advances-report-${todayDateString()}.html`,
-        buildAdvancesHtmlDocument(payload),
-        "text/html;charset=utf-8",
-      );
-      toast.success(`تم تصدير تقرير السلف بصيغة HTML (${built.label})`);
-    }
-    setExportModalOpen(false);
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold">{info.title || "تقرير السلف"}</h2>
-            <p className="mt-0.5 text-xs text-ink-2">
-              الفترة المعروضة افتراضياً: <strong className="text-ink">{periodLabelText}</strong>
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setCustomFrom(periodMode === "date_range" ? rangeFrom : upToDate || todayDateString());
-                setCustomTo(periodMode === "date_range" ? rangeTo : upToDate || todayDateString());
-                setExportModalOpen(true);
-              }}
-            >
-              <Download aria-hidden className="size-4" />
-              <span>تصدير التقرير</span>
-            </Button>
-          </div>
-        </div>
-
-        <div className="mt-4 grid gap-3 rounded-control border border-line bg-surface-2/70 p-3 sm:grid-cols-2 lg:grid-cols-5">
-          <label className="flex flex-col gap-1 text-xs font-bold">
-            <span>الموظف</span>
-            <NativeSelect
-              aria-label="تصفية حسب الموظف"
-              value={selectedEmployeeId}
-              onChange={(e) => setSelectedEmployeeId(e.target.value)}
-              className="h-9 text-xs"
-            >
-              <option value="ALL">جميع الموظفين</option>
-              {employeeOptions.map((opt) => (
-                <option key={opt.userId} value={opt.userId}>
-                  {opt.name}
-                </option>
-              ))}
-            </NativeSelect>
-          </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold">
-            <span>نطاق العرض</span>
-            <NativeSelect
-              aria-label="نطاق عرض السلف"
-              value={periodMode}
-              onChange={(e) => setPeriodMode(e.target.value as ExportPeriodMode)}
-              className="h-9 text-xs"
-            >
-              <option value="up_to_date">اليوم الفعلي الحالي (افتراضي)</option>
-              <option value="worked_only">الأيام الفعلية المشتغلة في الشهر</option>
-              <option value="full_month">كل أيام الشهر</option>
-              <option value="date_range">من تاريخ إلى تاريخ</option>
-            </NativeSelect>
-          </label>
-
-          {periodMode === "up_to_date" ? (
-            <label className="flex flex-col gap-1 text-xs font-bold">
-              <span>تاريخ اليوم الفعلي</span>
-              <Input
-                type="date"
-                dir="ltr"
-                value={upToDate}
-                onChange={(e) => setUpToDate(e.target.value || todayDateString())}
-                className="h-9 text-xs"
-              />
-            </label>
-          ) : null}
-
-          {periodMode === "date_range" ? (
-            <>
-              <label className="flex flex-col gap-1 text-xs font-bold">
-                <span>من تاريخ</span>
-                <Input
-                  type="date"
-                  dir="ltr"
-                  value={rangeFrom}
-                  onChange={(e) => setRangeFrom(e.target.value)}
-                  className="h-9 text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-xs font-bold">
-                <span>إلى تاريخ</span>
-                <Input
-                  type="date"
-                  dir="ltr"
-                  value={rangeTo}
-                  onChange={(e) => setRangeTo(e.target.value)}
-                  className="h-9 text-xs"
-                />
-              </label>
-            </>
-          ) : null}
-
-          <div className="flex items-end">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                const nowStr = todayDateString();
-                setPeriodMode("up_to_date");
-                setUpToDate(nowStr);
-                setRangeFrom(nowStr);
-                setRangeTo(nowStr);
-                setSelectedEmployeeId("ALL");
-              }}
-              className="h-9 w-full text-xs"
-            >
-              العودة لليوم الفعلي ({todayDateString()})
-            </Button>
-          </div>
-        </div>
-
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full border-collapse">
-            <thead className="bg-surface-2 text-sm text-ink-2">
-              <tr className="h-10">
-                <th scope="col" className="border border-line px-3 text-start font-semibold">
-                  اليوم
-                </th>
-                <th scope="col" className="border border-line px-3 text-start font-semibold">
-                  التاريخ
-                </th>
-                <th scope="col" className="border border-line px-3 text-start font-semibold">
-                  اسم الموظف
-                </th>
-                <th scope="col" className="border border-line px-3 text-end font-semibold">
-                  السلفة
-                </th>
-                <th scope="col" className="border border-line px-3 text-end font-semibold">
-                  تسديد السلفة
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportRows.length === 0 ? (
-                <tr className="h-12 border-t border-line">
-                  <td colSpan={5} className="px-3 text-center text-sm text-ink-2">
-                    لا توجد حركات سلف أو تسديد في {periodLabelText}.
-                  </td>
-                </tr>
-              ) : (
-                reportRows.map((row) => (
-                  <tr
-                    key={row.key}
-                    className="h-10 border-t border-line even:bg-surface-2 hover:bg-brand-soft/30"
-                  >
-                    <td className="px-3 font-semibold whitespace-nowrap">{row.dayName}</td>
-                    <td className="px-3 tabular-nums" dir="ltr">
-                      {row.date}
-                    </td>
-                    <td className="px-3 font-bold">{row.employeeName}</td>
-                    <td className="px-3 text-end font-bold tabular-nums text-amber-600" dir="ltr">
-                      {formatExactDecimal(row.advanceAmount)}
-                    </td>
-                    <td className="px-3 text-end font-bold tabular-nums text-emerald-600" dir="ltr">
-                      {formatExactDecimal(row.repaidAmount)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-            <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
-              <tr className="h-11">
-                <td colSpan={3} className="px-3">
-                  الإجمالي ({periodLabelText})
-                </td>
-                <td className="px-3 text-end tabular-nums text-amber-600" dir="ltr">
-                  {formatExactDecimal(totalAdvance)}
-                </td>
-                <td className="px-3 text-end tabular-nums text-emerald-600" dir="ltr">
-                  {formatExactDecimal(totalRepaid)}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </Card>
-
-      {exportModalOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="خيارات تصدير تقرير السلف"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setExportModalOpen(false)}
-        >
-          <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
-              <div>
-                <h3 className="text-lg font-bold">تصدير تقرير السلف</h3>
-                <p className="mt-0.5 text-xs text-ink-2">
-                  اختر نطاق الأيام ثم اختر صيغة التصدير المناسبة
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="إغلاق"
-                onClick={() => setExportModalOpen(false)}
-              >
-                <X aria-hidden className="size-4" />
-              </Button>
-            </div>
-
-            <div className="mt-4 flex flex-col gap-3">
-              <div className="text-xs font-bold text-ink">1. اختر نطاق الأيام للتصدير:</div>
-
-              <label className="flex cursor-pointer items-center gap-2 rounded-control border border-line bg-surface-2/60 p-2.5 text-xs font-bold">
-                <input
-                  type="radio"
-                  name="adv_export_scope"
-                  checked={exportScope === "actual_days"}
-                  onChange={() => setExportScope("actual_days")}
-                />
-                <span>الأيام الفعلية المحددة حالياً ({periodLabelText})</span>
-              </label>
-
-              <label className="flex cursor-pointer items-center gap-2 rounded-control border border-line bg-surface-2/60 p-2.5 text-xs font-bold">
-                <input
-                  type="radio"
-                  name="adv_export_scope"
-                  checked={exportScope === "full_month"}
-                  onChange={() => setExportScope("full_month")}
-                />
-                <span>الشهر بالكامل ({targetMonth})</span>
-              </label>
-
-              <label className="flex cursor-pointer flex-col gap-2 rounded-control border border-line bg-surface-2/60 p-2.5 text-xs font-bold">
-                <span className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    name="adv_export_scope"
-                    checked={exportScope === "custom_range"}
-                    onChange={() => setExportScope("custom_range")}
-                  />
-                  <span>فترة زمنية محددة (من تاريخ إلى تاريخ)</span>
-                </span>
-                {exportScope === "custom_range" ? (
-                  <div className="mt-1 grid grid-cols-2 gap-2 ps-5">
-                    <label className="flex flex-col gap-1 text-[11px]">
-                      <span>من:</span>
-                      <Input
-                        type="date"
-                        dir="ltr"
-                        value={customFrom}
-                        onChange={(e) => setCustomFrom(e.target.value)}
-                        className="h-8 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-[11px]">
-                      <span>إلى:</span>
-                      <Input
-                        type="date"
-                        dir="ltr"
-                        value={customTo}
-                        onChange={(e) => setCustomTo(e.target.value)}
-                        className="h-8 text-xs"
-                      />
-                    </label>
-                  </div>
-                ) : null}
-              </label>
-            </div>
-
-            <div className="mt-5">
-              <div className="mb-2 text-xs font-bold text-ink">2. اختر صيغة التصدير:</div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void runExportFormat("image")}
-                  className="justify-start gap-2"
-                >
-                  <ImageIcon aria-hidden className="size-4 text-brand" />
-                  <span>صورة PNG</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void runExportFormat("excel")}
-                  className="justify-start gap-2"
-                >
-                  <FileSpreadsheet aria-hidden className="size-4 text-emerald-600" />
-                  <span>Excel (CSV)</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void runExportFormat("pdf")}
-                  className="justify-start gap-2"
-                >
-                  <Printer aria-hidden className="size-4 text-rose-600" />
-                  <span>PDF (طباعة / حفظ)</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void runExportFormat("html")}
-                  className="justify-start gap-2"
-                >
-                  <FileText aria-hidden className="size-4 text-amber-600" />
-                  <span>HTML</span>
-                </Button>
-              </div>
-            </div>
-          </Card>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function ReportView({
-  info,
-  onReset,
-}: {
-  info: ReportInfo;
-  onReset?: () => void;
-}) {
-  const { t } = useTranslation();
-  const lang = useLang();
-  const errorText = useErrorText();
-  const tableRef = useRef<HTMLTableElement | null>(null);
-
-  if (isAdvanceReportKind(info.kind)) {
-    return <AdvancesReportView info={info} />;
+  let body = null;
+  if (missing) {
+    body = (
+      <p className="rounded-card border border-dashed border-line p-6 text-ink-2">
+        {t(`reports:required.${missing}`)}
+      </p>
+    );
+  } else if (request && report.error) {
+    body = (
+      <p role="alert" className="text-danger">
+        {errorText(report.error)}
+      </p>
+    );
+  } else if (request && view) {
+    body = <ReportBody view={view} request={request} title={info.title} />;
+  } else if (request) {
+    body = <Splash inline />;
   }
 
   return (
     <div className="flex flex-col gap-4">
-      <ReportFilters info={info} onReset={onReset} />
+      <BackLink />
+      <div className="flex flex-col gap-1">
+        <h1 className="text-3xl font-bold">{info.title}</h1>
+        {view ? <p className="text-ink-2">{view.subtitle}</p> : null}
+      </div>
+      <ReportFilters info={info} value={filters} onChange={setFilters} />
 
-      <Card className="overflow-x-auto">
-        <table ref={tableRef} className="w-full border-collapse">
-          <thead className="bg-surface-2 text-sm text-ink-2">
-            <tr className="h-10">
-              {info.columns.map((column, index) => (
-                <th
-                  key={`${column}_${index}`}
-                  scope="col"
-                  className="border border-line px-3 text-start font-semibold"
-                >
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {info.rows.length === 0 ? (
-              <tr className="h-12 border-t border-line">
-                <td colSpan={Math.max(info.columns.length, 1)} className="px-3 text-center text-ink-2">
-                  {t("reports:empty")}
-                </td>
-              </tr>
-            ) : (
-              info.rows.map((row, rIdx) => (
-                <tr key={rIdx} className="h-10 border-t border-line even:bg-surface-2">
-                  {row.map((cell, cIdx) => {
-                    const isNumeric = typeof cell === "number";
-                    return (
-                      <td
-                        key={`${rIdx}_${cIdx}`}
-                        className={`px-3 tabular-nums ${isNumeric ? "text-end font-semibold" : ""}`}
-                      >
-                        {isNumeric ? <Amount value={cell} lang={lang} /> : String(cell ?? "")}
+      {isAdvanceReportKind(info.kind) ? (
+        <section
+          aria-label="سلف وتسديد الجدول"
+          className="rounded-card border border-line bg-surface p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+            <div>
+              <h2 className="text-base font-bold text-ink">
+                سلف وتسديد الجدول المرتبطة بالتقرير ({sheetAdvanceInfo.activeDay})
+              </h2>
+              <p className="text-xs text-ink-2">
+                تُقرأ مباشرة من سلف وتسديد جدول الموظف وتتحدث لحظياً حسب الفلاتر النشطة (الخصومات مستقلة بالجدول)
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums">
+              <span className="rounded-control bg-brand/10 px-3 py-1 text-brand">
+                سلف اليوم: <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalForDate)}</bdi>
+              </span>
+              <span className="rounded-control bg-amber-500/15 px-3 py-1 text-amber-700">
+                تسديد اليوم: <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalRepaidForDate)}</bdi>
+              </span>
+              <span className="rounded-control bg-emerald-500/15 px-3 py-1 text-emerald-700">
+                إجمالي سلف الشهر: <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalForMonth)}</bdi>
+              </span>
+              <span className="rounded-control bg-sky-500/15 px-3 py-1 text-sky-700">
+                إجمالي تسديد الشهر: <bdi dir="ltr">{formatExactDecimal(sheetAdvanceInfo.totalRepaidForMonth)}</bdi>
+              </span>
+            </div>
+          </div>
+
+          {sheetAdvanceInfo.rows.length === 0 ? (
+            <p className="mt-3 text-sm text-ink-2">
+              لا توجد سلف أو تسديد مسجل في جدول اليوم ({sheetAdvanceInfo.activeDay}) حتى الآن؛ أي حركة جديدة في نفس اليوم تظهر فوراً.
+            </p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full border-collapse text-sm">
+                <thead className="bg-surface-2 text-ink-2">
+                  <tr className="h-9">
+                    <th className="px-2 text-start font-semibold">الموظف</th>
+                    <th className="px-2 text-start font-semibold">التاريخ</th>
+                    <th className="px-2 text-end font-semibold">سلفة اليوم</th>
+                    <th className="px-2 text-end font-semibold">تسديد اليوم</th>
+                    <th className="px-2 text-end font-semibold">إجمالي سلف الشهر</th>
+                    <th className="px-2 text-end font-semibold">إجمالي تسديد الشهر</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sheetAdvanceInfo.rows.map((r) => (
+                    <tr key={`${r.userId}_${r.date}`} className="h-9 border-t border-line">
+                      <td className="px-2 font-semibold">{r.employeeName}</td>
+                      <td className="px-2 tabular-nums">
+                        <bdi dir="ltr">{r.date}</bdi>
                       </td>
-                    );
-                  })}
-                </tr>
-              ))
-            )}
-          </tbody>
-          {info.summary ? (
-            <tfoot className="border-t-2 border-line bg-surface-2 font-bold">
-              <tr className="h-11">
-                {info.columns.map((_, idx) => (
-                  <td key={idx} className="px-3">
-                    {idx === 0 ? t("reports:summary") : idx === info.columns.length - 1 ? <Amount value={info.summary ?? 0} lang={lang} /> : ""}
-                  </td>
-                ))}
-              </tr>
-            </tfoot>
-          ) : null}
-        </table>
-        {info.error ? (
-          <p role="alert" className="mt-3 text-danger">
-            {errorText(info.error)}
-          </p>
-        ) : null}
-      </Card>
+                      <td className="px-2 text-end font-bold text-brand tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.dayAdvance)}</bdi>
+                      </td>
+                      <td className="px-2 text-end font-bold text-amber-700 tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.dayRepaid)}</bdi>
+                      </td>
+                      <td className="px-2 text-end font-bold text-emerald-700 tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.monthAdvanceTotal)}</bdi>
+                      </td>
+                      <td className="px-2 text-end font-bold text-sky-700 tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(r.monthRepaidTotal)}</bdi>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {body}
     </div>
   );
+}
+
+function ReportBody({
+  view,
+  request,
+  title,
+}: {
+  view: View;
+  request: ReportRequest;
+  title: string;
+}) {
+  const { t } = useTranslation();
+  const lang = useLang();
+  const chart = chartOf(view, lang);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const extractTableSnapshot = () => {
+    const domTable = containerRef.current?.querySelector("table");
+    if (domTable) {
+      const ths = Array.from(domTable.querySelectorAll("thead th")).map((th) =>
+        (th.textContent ?? "").trim(),
+      );
+      const trs = Array.from(domTable.querySelectorAll("tbody tr")).map((tr) =>
+        Array.from(tr.querySelectorAll("td")).map((td) => (td.textContent ?? "").trim()),
+      );
+      const tfootCells = Array.from(domTable.querySelectorAll("tfoot tr:first-child td")).map((td) =>
+        (td.textContent ?? "").trim(),
+      );
+      if (ths.length > 0) {
+        return {
+          headers: ths,
+          rows: trs.filter((r) => r.length > 0),
+          summaryRow: tfootCells.length > 0 ? tfootCells : undefined,
+        };
+      }
+    }
+
+    const headers = view.report.table.columns.map((c, idx) => view.labels?.[idx] ?? c.key);
+    const rows = view.report.table.rows.map((row) =>
+      row.map((cell, cIdx) => {
+        const col = view.report.table.columns[cIdx];
+        if (!col) return String(cell ?? "");
+        return formatCell(
+          col.kind,
+          (cell as string | number | boolean | null) ?? null,
+          lang,
+          col.tag ?? null,
+          view.tagLabels,
+        );
+      }),
+    );
+    return { headers, rows, summaryRow: undefined };
+  };
+
+  const handleExportStyledExcel = () => {
+    const snap = extractTableSnapshot();
+    exportStyledExcelWorkbook({
+      title,
+      subtitle: view.subtitle,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+  };
+
+  const handleExportPng = () => {
+    const snap = extractTableSnapshot();
+    exportTableSnapshotAsPng({
+      title,
+      subtitle: view.subtitle,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+  };
+
+  const handleExportComprehensivePdf = () => {
+    const snap = extractTableSnapshot();
+    const html = buildPrintableReportHtml({
+      title,
+      subtitle: view.subtitle,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+    printWithoutPopup(html);
+  };
+
+  return (
+    <div ref={containerRef} className="flex flex-col gap-4">
+      {chart ? (
+        <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
+          <BarChart
+            title={t("reports:chart.title", { value: chart.valueLabel })}
+            kind={chart.kind}
+            rows={chart.rows}
+            formatValue={chart.formatValue}
+          />
+          {chart.cut ? (
+            <p className="text-sm text-ink-2">
+              {t("reports:chart.first", { rows: formatNumber(chart.rows.length, lang) })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {view.report.truncated ? (
+        <p role="status" className="rounded-control border border-warn bg-warn-soft p-3 text-warn">
+          {t("reports:truncated", { rows: formatNumber(view.report.table.rows.length, lang) })}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={handleExportStyledExcel}
+          className="inline-flex min-h-10 items-center gap-2 rounded-control border border-emerald-600/40 bg-emerald-600/10 px-3 py-1.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-600/20"
+        >
+          <span>تصدير Excel منسّق</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportPng}
+          className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface-2"
+        >
+          <span>تصدير صورة PNG</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleExportComprehensivePdf}
+          className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface-2"
+        >
+          <span>تصدير PDF شامل</span>
+        </button>
+        <ExportMenu target={{ kind: "report", request }} />
+      </div>
+      <ReportTable view={view} />
+    </div>
+  );
+}
+
+/** The backend's chart hint read from the table: its label and value columns (formatted like the
+ * table cells), ranked names cut to {@link CHART_ROWS}. */
+function chartOf(view: View, lang: Lang) {
+  const chart = view.report.chart;
+  if (!chart) return null;
+  const { columns, rows } = view.report.table;
+  const labelAt = columns.findIndex((c) => c.key === chart.label);
+  const valueAt = columns.findIndex((c) => c.key === chart.value);
+  const label = columns[labelAt];
+  const value = columns[valueAt];
+  if (!label || !value) return null;
+  const all: BarRow[] = rows.flatMap((row) => {
+    const cell = row[valueAt];
+    if (typeof cell !== "number") return [];
+    const name = formatCell(label.kind, row[labelAt] ?? null, lang, label.tag ?? null, view.tagLabels);
+    return [{ label: name, value: cell }];
+  });
+  const ranked = chart.kind === "h_bar";
+  return {
+    kind: ranked ? ("hbar" as const) : ("bar" as const),
+    rows: ranked ? all.slice(0, CHART_ROWS) : all,
+    cut: ranked && all.length > CHART_ROWS,
+    valueLabel: view.labels[valueAt] ?? value.key,
+    formatValue: (v: number) => formatCell(value.kind, v, lang),
+  };
 }
