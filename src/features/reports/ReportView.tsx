@@ -413,74 +413,6 @@ function syncViewWithStaffSheet(params: {
   };
 }
 
-function escapeHtml(value: string): string {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function triggerDownload(filename: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-  const { title, subtitle, headers, rows, summaryRow } = params;
-  const theadHtml = headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
-  const tbodyHtml =
-    rows.length === 0
-      ? `<tr><td colspan="${Math.max(headers.length, 1)}">لا توجد بيانات</td></tr>`
-      : rows
-          .map((r) => `<tr>${r.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`)
-          .join("");
-
-  const tfootHtml =
-    summaryRow && summaryRow.length > 0
-      ? `<tfoot><tr>${summaryRow.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr></tfoot>`
-      : "";
-
-  return `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    @page { size: A4 landscape; margin: 10mm; }
-    body { font-family: Tahoma, Arial, sans-serif; background: #ffffff; color: #0f172a; margin: 14px; }
-    .header { background: #1e3a5f; color: #ffffff; padding: 12px 16px; border-radius: 6px; margin-bottom: 12px; }
-    .header h1 { margin: 0 0 4px; font-size: 18px; }
-    .header p { margin: 0; font-size: 12.5px; opacity: 0.92; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { border: 1px solid #94a3b8; padding: 7px 9px; text-align: center; font-size: 12.5px; font-weight: bold; }
-    thead th { background: #0f4c81; color: #ffffff; }
-    tbody tr:nth-child(even) { background: #f1f5f9; }
-    tfoot td { background: #dcfce7; color: #047857; border-top: 2px solid #1e3a5f; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>${escapeHtml(title)}</h1>
-    ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}
-  </div>
-  <table>
-    <thead><tr>${theadHtml}</tr></thead>
-    <tbody>${tbodyHtml}</tbody>
-    ${tfootHtml}
-  </table>
-</body>
-</html>`;
-}
-
-
 function exportTableSnapshotAsPng(params: {
   title: string;
   subtitle?: string;
@@ -856,7 +788,6 @@ function ReportBody({
       };
     }
 
-    // "actual_days": السجل الفعلي للأيام التي تم فيها سحب سلفة أو تسديد ضمن الفلاتر الحالية
     const domTable = containerRef.current?.querySelector("table");
     if (domTable) {
       const ths = Array.from(domTable.querySelectorAll("thead th")).map((th) =>
@@ -909,18 +840,6 @@ function ReportBody({
       rows: snap.rows,
       summaryRow: snap.summaryRow,
     });
-  };
-
-    const snap = resolveScopedSnapshot();
-    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
-    const html = buildPrintableReportHtml({
-      title,
-      subtitle: fullSubtitle,
-      headers: snap.headers,
-      rows: snap.rows,
-      summaryRow: snap.summaryRow,
-    });
-    printWithoutPopup(html);
   };
 
   return (
@@ -993,11 +912,6 @@ function ReportBody({
             className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface-2"
           >
             <span>تصدير صورة PNG</span>
-          </button>
-          <button
-            type="button"
-            className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface-2"
-          >
           </button>
           <ExportMenu target={{ kind: "report", request }} />
         </div>
