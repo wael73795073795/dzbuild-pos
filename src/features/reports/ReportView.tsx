@@ -384,13 +384,11 @@ function syncViewWithStaffSheet(params: {
     ...view,
     report: {
       ...view.report,
-      total: built.rows.length,
       truncated: false,
       table: {
         ...view.report.table,
         rows: built.rows,
       },
-
     },
   };
 }
