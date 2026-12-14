@@ -15,6 +15,26 @@ import { useLang } from "@/lib/use-language";
 import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "@/lib/attendance";
 import { StaffPage } from "./StaffPage";
 
+/**
+ * Normalizes minor-unit (cent/piaster) values when an amount looks accidentally scaled by 100
+ * relative to the backend/server owed figure, while preserving normal whole or decimal amounts.
+ */
+function normalizeAdvanceAmount(rawValue: unknown, backendOwed: number): number {
+  const numeric = typeof rawValue === "number" ? rawValue : Number(rawValue);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+
+  if (
+    Number.isInteger(numeric) &&
+    numeric >= 100 &&
+    backendOwed > 0 &&
+    numeric >= backendOwed * 50
+  ) {
+    return numeric / 100;
+  }
+
+  return numeric;
+}
+
 /** `/staff/*` (EMP lite): the staff list, and `/staff/:userId` the employee's file. */
 export function StaffScreen({ session }: { session: Session }) {
   return (
@@ -133,7 +153,8 @@ function Employees() {
         </thead>
         <tbody>
           {rows.map((p) => {
-            const liveAdvance = computeLiveAdvancesForEmployee(p.userId);
+            const rawLiveAdvance = computeLiveAdvancesForEmployee(p.userId);
+            const liveAdvance = normalizeAdvanceAmount(rawLiveAdvance, p.owed);
             const owedAmount = liveAdvance > 0 ? Math.max(p.owed, liveAdvance) : p.owed;
             return (
               <tr
