@@ -430,7 +430,6 @@ function exportAdvancesAsExcelCsv(params: {
   triggerFileDownload(
     `advances-report-${todayDateString()}.csv`,
     "\uFEFF" + lines.join("\r\n"),
-")}`,
     "text/csv;charset=utf-8",
   );
 }
