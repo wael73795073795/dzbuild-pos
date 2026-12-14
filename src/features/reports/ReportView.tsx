@@ -1051,7 +1051,7 @@ function ReportBody({
         if (!col) return String(cell ?? "");
         return formatCell(
           col.kind,
-          (cell as string | number | boolean | null) ?? null,
+          typeof cell === "boolean" ? (cell ? "true" : "false") : ((cell as string | number | null) ?? null),
           lang,
           col.tag ?? null,
           view.tagLabels,
