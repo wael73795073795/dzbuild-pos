@@ -543,6 +543,7 @@ export const quickProductEditPlugin: PluginDefinition = {
   name: "تغيير منتج سريع",
   version: "1.4.0",
   author: "إضافة داخلية",
+  description: "تعديل سريع لسعر البيع والتكلفة والمنتج في شاشة البيع",
   defaultEnabled: true,
   requiredPermission: QUICK_PRODUCT_EDIT_PERMISSION as any,
   slots: ["pos.topbar"],
