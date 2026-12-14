@@ -15,16 +15,66 @@ import type { PluginDefinition, PluginSlotViewProps } from "./types";
 export const QUICK_PRODUCT_EDIT_PLUGIN_ID = "internal.pos.quick_product_edit";
 export const QUICK_PRODUCT_EDIT_PERMISSION = "pos.quick_product_edit";
 
+const WESTERN_DIGITS = "0123456789";
+
+function normalizeDigitsAndDecimal(raw: string): string {
+  return String(raw ?? "")
+    .replace(/[٠-٩]/g, (ch) => WESTERN_DIGITS[ch.charCodeAt(0) - 0x0660] ?? ch)
+    .replace(/[۰-۹]/g, (ch) => WESTERN_DIGITS[ch.charCodeAt(0) - 0x06f0] ?? ch)
+    .replace(/[٫،,]/g, ".")
+    .trim();
+}
+
+function parseDecimalPrice(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (raw === null || raw === undefined) return null;
+  const normalized = normalizeDigitsAndDecimal(String(raw)).replace(/\s+/g, "");
+  if (!normalized) return null;
+
+  const parts = normalized.split(".");
+  let candidate = normalized;
+  if (parts.length > 2) {
+    const decimalPart = parts.pop() ?? "";
+    candidate = `${parts.join("")}.${decimalPart}`;
+  }
+
+  const parsed = Number(candidate);
+  if (Number.isFinite(parsed)) {
+    return parsed;
+  }
+
+  const fallback = parseAmount(candidate);
+  return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : null;
+}
+
+function formatDecimalForInput(raw: unknown): string {
+  if (raw === null || raw === undefined || String(raw).trim() === "") return "";
+  const num = parseDecimalPrice(raw);
+  if (num !== null) {
+    return String(num);
+  }
+  return normalizeDigitsAndDecimal(String(raw));
+}
+
 function getSellPriceValue(p: Product): string {
   const rec = p as unknown as Record<string, unknown>;
   const val = rec.sellPrice ?? rec.sell_price ?? rec.price ?? "";
-  return val === null || val === undefined ? "" : String(val);
+  return formatDecimalForInput(val);
 }
 
 function getCostPriceValue(p: Product): string {
   const rec = p as unknown as Record<string, unknown>;
   const val = rec.costPrice ?? rec.cost_price ?? rec.purchasePrice ?? rec.purchase_price ?? "";
-  return val === null || val === undefined ? "" : String(val);
+  return formatDecimalForInput(val);
+}
+
+function isEditableTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return el.isContentEditable;
 }
 
 function QuickEditRenderer({ host }: PluginSlotViewProps) {
@@ -59,39 +109,55 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     selected >= 0 &&
     Boolean(lines[selected]?.line.productId);
 
+  const focusBarcodeSoon = useCallback(() => {
+    window.setTimeout(() => {
+      barcodeRef.current?.focus();
+      barcodeRef.current?.select();
+    }, 45);
+  }, []);
+
   const focusSellSoon = useCallback(() => {
     window.setTimeout(() => {
       sellRef.current?.focus();
       sellRef.current?.select();
-    }, 40);
+    }, 45);
   }, []);
 
   const applyLoadedProduct = useCallback(
-    (full: Product, linkedCartIndex: number | null) => {
+    (full: Product, linkedCartIndex: number | null, focusTarget: "barcode" | "sell" = "sell") => {
       setProduct(full);
       setCartIndex(linkedCartIndex);
       setSell(getSellPriceValue(full));
       setCost(getCostPriceValue(full));
       setConfirmOpen(false);
       setPickerOpen(false);
-      focusSellSoon();
+      if (focusTarget === "barcode") {
+        focusBarcodeSoon();
+      } else {
+        focusSellSoon();
+      }
     },
-    [focusSellSoon],
+    [focusBarcodeSoon, focusSellSoon],
   );
 
   const loadProductById = useCallback(
-    async (productId: string, linkedCartIndex: number | null) => {
+    async (
+      productId: string,
+      linkedCartIndex: number | null,
+      focusTarget: "barcode" | "sell" = "sell",
+    ) => {
       setLoading(true);
       try {
         const full = await commands.productsGet(productId);
-        applyLoadedProduct(full, linkedCartIndex);
+        applyLoadedProduct(full, linkedCartIndex, focusTarget);
       } catch (err) {
         host.notify(err instanceof Error ? err.message : "تعذر جلب بيانات المنتج", "error");
+        focusBarcodeSoon();
       } finally {
         setLoading(false);
       }
     },
-    [applyLoadedProduct, host],
+    [applyLoadedProduct, focusBarcodeSoon, host],
   );
 
   const openDialog = useCallback(() => {
@@ -105,39 +171,60 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
     const idx = selected ?? -1;
     const line = idx >= 0 ? lines[idx] : undefined;
-    if (line?.line.productId) {
-      setOpen(true);
-      void loadProductById(line.line.productId, idx);
-      return;
-    }
-
     setOpen(true);
-    window.setTimeout(() => barcodeRef.current?.focus(), 40);
-  }, [lines, loadProductById, selected]);
+    focusBarcodeSoon();
+
+    if (line?.line.productId) {
+      void loadProductById(line.line.productId, idx, "barcode");
+    }
+  }, [focusBarcodeSoon, lines, loadProductById, selected]);
+
+  // Global shortcut: Ctrl+A opens the dialog when not typing inside an editable field
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const isCtrlE =
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        e.code === "KeyE";
+      if (!isCtrlE) return;
+
+      if (open) return;
+      if (isEditableTarget(e.target)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      openDialog();
+    };
+
+    window.addEventListener("keydown", onGlobalKeyDown, true);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
+  }, [open, openDialog]);
 
   const loadByBarcode = useCallback(
     async (overrideCode?: string) => {
-      const code = (overrideCode ?? barcode).trim();
+      const code = normalizeDigitsAndDecimal(overrideCode ?? barcode).trim();
       if (!code || loading) return;
       setLoading(true);
       try {
         const hit = await findByCode.mutateAsync(code);
         if (!hit) {
           host.notify(`لم يتم العثور على منتج بالباركود: ${code}`, "error");
-          barcodeRef.current?.focus();
-          barcodeRef.current?.select();
+          focusBarcodeSoon();
           return;
         }
         const matchingCartIdx = lines.findIndex((l) => l.line.productId === hit.product.id);
         const full = await commands.productsGet(hit.product.id);
-        applyLoadedProduct(full, matchingCartIdx >= 0 ? matchingCartIdx : null);
+        applyLoadedProduct(full, matchingCartIdx >= 0 ? matchingCartIdx : null, "sell");
       } catch (err) {
         host.notify(err instanceof Error ? err.message : "حدث خطأ أثناء البحث بالباركود", "error");
+        focusBarcodeSoon();
       } finally {
         setLoading(false);
       }
     },
-    [applyLoadedProduct, barcode, findByCode, host, lines, loading],
+    [applyLoadedProduct, barcode, findByCode, focusBarcodeSoon, host, lines, loading],
   );
 
   const runProductSearch = useCallback(
@@ -171,8 +258,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
   const commitSave = useCallback(async () => {
     if (!product || saving) return;
-    const newSell = parseAmount(sell);
-    const newCost = parseAmount(cost);
+    const newSell = parseDecimalPrice(sell);
+    const newCost = parseDecimalPrice(cost);
 
     if (newSell === null || newSell < 0) {
       host.notify("أدخل سعر بيع صحيحاً", "error");
@@ -223,8 +310,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     (e?: FormEvent) => {
       if (e) e.preventDefault();
       if (!product || saving) return;
-      const newSell = parseAmount(sell);
-      const newCost = parseAmount(cost);
+      const newSell = parseDecimalPrice(sell);
+      const newCost = parseDecimalPrice(cost);
       if (newSell === null || newSell < 0) {
         host.notify("أدخل سعر بيع صحيحاً", "error");
         sellRef.current?.focus();
@@ -247,6 +334,36 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     [commitSave, confirmOpen, cost, host, product, saving, sell],
   );
 
+  // Cycle Tab exclusively between the 3 inputs: [barcodeRef, sellRef, costRef]
+  const handleCycleTab = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key !== "Tab") return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const ring: HTMLInputElement[] = [];
+      if (barcodeRef.current && !barcodeRef.current.disabled) ring.push(barcodeRef.current);
+      if (sellRef.current && !sellRef.current.disabled) ring.push(sellRef.current);
+      if (costRef.current && !costRef.current.disabled) ring.push(costRef.current);
+
+      if (ring.length === 0) return;
+
+      const currentIdx = ring.indexOf(e.currentTarget);
+      if (currentIdx === -1) {
+        ring[0].focus();
+        ring[0].select();
+        return;
+      }
+
+      const step = e.shiftKey ? -1 : 1;
+      const nextIdx = (currentIdx + step + ring.length) % ring.length;
+      const target = ring[nextIdx];
+      target.focus();
+      target.select();
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -255,8 +372,10 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
         e.stopPropagation();
         if (confirmOpen) {
           setConfirmOpen(false);
+          focusBarcodeSoon();
         } else if (pickerOpen) {
           setPickerOpen(false);
+          focusBarcodeSoon();
         } else {
           setOpen(false);
         }
@@ -264,17 +383,24 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [confirmOpen, open, pickerOpen]);
+  }, [confirmOpen, focusBarcodeSoon, open, pickerOpen]);
 
   return (
     <>
       <button
         type="button"
         onClick={openDialog}
-        className="inline-flex h-6 shrink-0 items-center gap-1 rounded bg-amber-400 px-2.5 text-xs font-bold text-slate-950 shadow-xs hover:bg-amber-300"
+        title="تغيير منتج سريع (Ctrl+E)"
+        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded bg-amber-400 px-2.5 text-xs font-bold text-slate-950 shadow-xs hover:bg-amber-300"
       >
         <Edit3 aria-hidden className="size-3.5" />
         <span>تغيير منتج سريع</span>
+        <kbd
+          dir="ltr"
+          className="rounded bg-slate-950/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-slate-950"
+        >
+          Ctrl+A
+        </kbd>
       </button>
 
       {open ? (
@@ -295,7 +421,6 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
           }
         >
           <form onSubmit={handleSaveTrigger} className="flex flex-col gap-3.5" dir="rtl">
-            {/* خانة الباركود الأساسية */}
             <div className="flex flex-col gap-1">
               <label className="text-xs font-bold text-ink-2">الباركود</label>
               <div className="flex items-center gap-2">
@@ -308,12 +433,16 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                     ref={barcodeRef}
                     type="text"
                     dir="ltr"
+                    autoFocus
                     value={barcode}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      setBarcode(val);
+                      setBarcode(e.target.value);
                     }}
                     onKeyDown={(e) => {
+                      if (e.key === "Tab") {
+                        handleCycleTab(e);
+                        return;
+                      }
                       if (e.key === "Enter") {
                         e.preventDefault();
                         void loadByBarcode(e.currentTarget.value);
@@ -326,6 +455,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                 <Button
                   type="button"
                   variant="secondary"
+                  tabIndex={-1}
                   disabled={loading || saving}
                   onClick={() => void loadByBarcode()}
                   className="h-9 shrink-0 gap-1.5 px-3 text-xs font-bold"
@@ -336,7 +466,6 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
               </div>
             </div>
 
-            {/* خانتان جنب بعض: تغيير سعر البيع وتغيير سعر التكلفة */}
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1 text-xs font-bold text-ink">
                 <span>تغيير سعر البيع</span>
@@ -349,9 +478,13 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                   value={sell}
                   onChange={(e) => {
                     setConfirmOpen(false);
-                    setSell(e.target.value);
+                    setSell(normalizeDigitsAndDecimal(e.target.value));
                   }}
                   onKeyDown={(e) => {
+                    if (e.key === "Tab") {
+                      handleCycleTab(e);
+                      return;
+                    }
                     if (e.key === "Enter") {
                       e.preventDefault();
                       handleSaveTrigger();
@@ -376,9 +509,13 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                   value={cost}
                   onChange={(e) => {
                     setConfirmOpen(false);
-                    setCost(e.target.value);
+                    setCost(normalizeDigitsAndDecimal(e.target.value));
                   }}
                   onKeyDown={(e) => {
+                    if (e.key === "Tab") {
+                      handleCycleTab(e);
+                      return;
+                    }
                     if (e.key === "Enter") {
                       e.preventDefault();
                       handleSaveTrigger();
@@ -393,12 +530,12 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
               </label>
             </div>
 
-            {/* زر إضافة منتج في حال عدم وجود منتج محدد في الإيصال */}
             {!hasSelectedCartProduct ? (
               <div className="flex flex-col gap-2">
                 <Button
                   type="button"
                   variant="outline"
+                  tabIndex={-1}
                   disabled={loading || saving}
                   onClick={openAddProductFromReceipt}
                   className="h-9 w-full justify-center gap-1.5 text-xs font-bold"
@@ -423,6 +560,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                       />
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setPickerOpen(false)}
                         aria-label="إغلاق قائمة المنتجات"
                         className="inline-flex size-8 items-center justify-center rounded border border-line bg-surface text-ink-2 hover:text-ink"
@@ -443,10 +581,12 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                             <button
                               key={hit.id}
                               type="button"
+                              tabIndex={-1}
                               onClick={() =>
                                 void loadProductById(
                                   hit.id,
                                   matchingCartIdx >= 0 ? matchingCartIdx : null,
+                                  "sell",
                                 )
                               }
                               className="flex w-full items-center justify-between gap-2 px-3 py-2 text-start text-xs hover:bg-surface-2"
@@ -455,7 +595,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                                 {localizedName(hit, "ar")}
                               </span>
                               <span className="shrink-0 font-semibold text-ink-2" dir="ltr">
-                                {hit.sellPrice}
+                                {formatDecimalForInput(hit.sellPrice)}
                               </span>
                             </button>
                           );
@@ -467,7 +607,6 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
               </div>
             ) : null}
 
-            {/* تأكيد الحفظ مع تركيز دائم على زر نعم لضغط Enter مباشرة */}
             {confirmOpen && product ? (
               <div
                 onKeyDown={(e) => {
@@ -517,6 +656,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
               <Button
                 type="button"
                 variant="outline"
+                tabIndex={-1}
                 disabled={saving}
                 onClick={() => setOpen(false)}
                 className="h-9 px-3 text-xs font-bold"
@@ -525,6 +665,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
               </Button>
               <Button
                 type="submit"
+                tabIndex={-1}
                 disabled={!product || loading || saving}
                 className="h-9 px-4 text-xs font-bold"
               >
@@ -541,7 +682,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 export const quickProductEditPlugin: PluginDefinition = {
   id: QUICK_PRODUCT_EDIT_PLUGIN_ID,
   name: "تغيير منتج سريع",
-  version: "1.4.0",
+  version: "1.5.1",
   author: "إضافة داخلية",
   description: "تعديل سريع لسعر البيع والتكلفة والمنتج في شاشة البيع",
   defaultEnabled: true,
