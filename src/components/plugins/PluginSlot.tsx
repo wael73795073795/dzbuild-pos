@@ -1,20 +1,13 @@
-import { RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/ipc/auth";
 import {
   createPluginHostContext,
-  CUSTOMIZE_MODE_EVENT,
   getAllRegisteredPlugins,
-  
   PLUGINS_CHANGED_EVENT,
-  resetPluginSettings,
-  
-  updatePluginSettings,
 } from "@/lib/plugins/host";
 import type {
   LogoFitMode,
-  
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
@@ -137,7 +130,6 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       if (
         e.key === "dzbuild_plugins_runtime_state_v1" ||
         e.key === "dzbuild_plugins_registry_v1" ||
-        e.key === "dzbuild_plugins_customize_mode_v1" ||
         e.key === "dzbuild_plugin_role_permissions_v1"
       ) {
         reload();
@@ -146,11 +138,9 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     const onCustom = () => reload();
     window.addEventListener("storage", onStorage);
     window.addEventListener(PLUGINS_CHANGED_EVENT, onCustom);
-    window.addEventListener(CUSTOMIZE_MODE_EVENT, onCustom);
     return () => {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener(PLUGINS_CHANGED_EVENT, onCustom);
-      window.removeEventListener(CUSTOMIZE_MODE_EVENT, onCustom);
     };
   }, [reload]);
 
@@ -187,16 +177,13 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
             <InternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
           ));
 
-        const effectivePlugin: RegisteredPlugin = plugin;
-        const effectiveHost = host;
-
         return (
           <PluginErrorBoundary
             key={`${slot}:${plugin.definition.id}`}
             pluginId={plugin.definition.id}
             pluginName={plugin.definition.name}
           >
-            <Renderer plugin={effectivePlugin} host={effectiveHost} />
+            <Renderer plugin={plugin} host={host} />
           </PluginErrorBoundary>
         );
       })}
