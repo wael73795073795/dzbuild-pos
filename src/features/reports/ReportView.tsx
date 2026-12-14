@@ -180,7 +180,7 @@ function buildTableRowsFromStaffSheet(params: {
   criteria: ParsedFilterCriteria;
   includeZeroMovementDays?: boolean;
   staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
-}): { rows: Array<Array<string | number | boolean | null>>; summary: number | null } {
+}): { rows: Array<Array<string | number | null>>; summary: number | null } {
   const { columns, labels, criteria, includeZeroMovementDays = false, staffList } = params;
 
   const nameByUser = new Map<string, string>();
@@ -348,7 +348,7 @@ function buildTableRowsFromStaffSheet(params: {
         return entry.note;
       }
 
-      if (col.kind === "money" || col.kind === "number") {
+      if (col.kind === "qty" || col.kind === "int" || col.kind === "percent") {
         return 0;
       }
       return "";
@@ -390,25 +390,7 @@ function syncViewWithStaffSheet(params: {
         ...view.report.table,
         rows: built.rows,
       },
-      totals: view.report.totals
-        ? view.report.totals.map((tCell, tIdx) => {
-            if (typeof tCell === "number") {
-              const colKey = String(view.report.table.columns[tIdx]?.key ?? "").toLowerCase();
-              if (colKey.includes("repay") || colKey.includes("paid")) {
-                return roundToTwoDecimals(
-                  built.rows.reduce((sum, r) => sum + (Number(r[tIdx]) || 0), 0),
-                );
-              }
-              if (colKey.includes("rem") || colKey.includes("balance") || colKey.includes("net")) {
-                return roundToTwoDecimals(
-                  built.rows.reduce((sum, r) => sum + (Number(r[tIdx]) || 0), 0),
-                );
-              }
-              return built.summary;
-            }
-            return tCell;
-          })
-        : view.report.totals,
+
     },
   };
 }
