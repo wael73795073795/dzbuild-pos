@@ -350,14 +350,17 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
       const currentIdx = ring.indexOf(e.currentTarget);
       if (currentIdx === -1) {
-        ring[0].focus();
-        ring[0].select();
+        const first = ring[0];
+        if (!first) return;
+        first.focus();
+        first.select();
         return;
       }
 
       const step = e.shiftKey ? -1 : 1;
       const nextIdx = (currentIdx + step + ring.length) % ring.length;
       const target = ring[nextIdx];
+      if (!target) return;
       target.focus();
       target.select();
     },
