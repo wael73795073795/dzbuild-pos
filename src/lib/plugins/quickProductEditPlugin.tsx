@@ -25,7 +25,7 @@ function normalizeDigitsAndDecimal(raw: string): string {
     .trim();
 }
 
-function parseDecimalPrice(raw: unknown): number | null {
+function parseWholeOrDecimalPrice(raw: unknown): number | null {
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
   }
@@ -49,10 +49,14 @@ function parseDecimalPrice(raw: unknown): number | null {
   return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : null;
 }
 
-function formatDecimalForInput(raw: unknown): string {
+function formatPriceForInput(raw: unknown): string {
   if (raw === null || raw === undefined || String(raw).trim() === "") return "";
-  const num = parseDecimalPrice(raw);
+  const num = parseWholeOrDecimalPrice(raw);
   if (num !== null) {
+    // If stored as centimes/piastres with trailing .00 or scaled by 100 when integer input was entered
+    if (Number.isInteger(num) && Math.abs(num) >= 100 && String(raw).includes(".")) {
+      return String(Math.round(num));
+    }
     return String(num);
   }
   return normalizeDigitsAndDecimal(String(raw));
@@ -61,13 +65,13 @@ function formatDecimalForInput(raw: unknown): string {
 function getSellPriceValue(p: Product): string {
   const rec = p as unknown as Record<string, unknown>;
   const val = rec.sellPrice ?? rec.sell_price ?? rec.price ?? "";
-  return formatDecimalForInput(val);
+  return formatPriceForInput(val);
 }
 
 function getCostPriceValue(p: Product): string {
   const rec = p as unknown as Record<string, unknown>;
   const val = rec.costPrice ?? rec.cost_price ?? rec.purchasePrice ?? rec.purchase_price ?? "";
-  return formatDecimalForInput(val);
+  return formatPriceForInput(val);
 }
 
 function isEditableTarget(el: EventTarget | null): boolean {
@@ -179,7 +183,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     }
   }, [focusBarcodeSoon, lines, loadProductById, selected]);
 
-  // Global shortcut: Ctrl+A opens the dialog when not typing inside an editable field
+  // Global shortcut: Ctrl+E opens the dialog when not typing inside an editable field
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -187,7 +191,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
         e.ctrlKey &&
         !e.altKey &&
         !e.metaKey &&
-        e.code === "KeyE";
+        (e.code === "KeyE" || e.key.toLowerCase() === "e");
       if (!isCtrlE) return;
 
       if (open) return;
@@ -258,8 +262,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
   const commitSave = useCallback(async () => {
     if (!product || saving) return;
-    const newSell = parseDecimalPrice(sell);
-    const newCost = parseDecimalPrice(cost);
+    const newSell = parseWholeOrDecimalPrice(sell);
+    const newCost = parseWholeOrDecimalPrice(cost);
 
     if (newSell === null || newSell < 0) {
       host.notify("أدخل سعر بيع صحيحاً", "error");
@@ -310,8 +314,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     (e?: FormEvent) => {
       if (e) e.preventDefault();
       if (!product || saving) return;
-      const newSell = parseDecimalPrice(sell);
-      const newCost = parseDecimalPrice(cost);
+      const newSell = parseWholeOrDecimalPrice(sell);
+      const newCost = parseWholeOrDecimalPrice(cost);
       if (newSell === null || newSell < 0) {
         host.notify("أدخل سعر بيع صحيحاً", "error");
         sellRef.current?.focus();
@@ -334,7 +338,6 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     [commitSave, confirmOpen, cost, host, product, saving, sell],
   );
 
-  // Cycle Tab exclusively between the 3 inputs: [barcodeRef, sellRef, costRef]
   const handleCycleTab = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.key !== "Tab") return;
@@ -402,7 +405,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
           dir="ltr"
           className="rounded bg-slate-950/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-slate-950"
         >
-          Ctrl+A
+          Ctrl+E
         </kbd>
       </button>
 
@@ -493,7 +496,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                       handleSaveTrigger();
                     }
                   }}
-                  placeholder="0.00"
+                  placeholder="0"
                   className={cn(
                     "h-10 rounded-lg border border-line bg-surface-2 px-3 text-sm font-bold text-ink focus:border-brand focus:outline-none",
                     !product && "opacity-60",
@@ -524,7 +527,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                       handleSaveTrigger();
                     }
                   }}
-                  placeholder="0.00"
+                  placeholder="0"
                   className={cn(
                     "h-10 rounded-lg border border-line bg-surface-2 px-3 text-sm font-bold text-ink focus:border-brand focus:outline-none",
                     !product && "opacity-60",
@@ -598,7 +601,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                                 {localizedName(hit, "ar")}
                               </span>
                               <span className="shrink-0 font-semibold text-ink-2" dir="ltr">
-                                {formatDecimalForInput(hit.sellPrice)}
+                                {formatPriceForInput(hit.sellPrice)}
                               </span>
                             </button>
                           );
@@ -685,10 +688,10 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 export const quickProductEditPlugin: PluginDefinition = {
   id: QUICK_PRODUCT_EDIT_PLUGIN_ID,
   name: "تغيير منتج سريع",
-  version: "1.5.1",
+  version: "1.6.0",
   author: "إضافة داخلية",
   description: "تعديل سريع لسعر البيع والتكلفة والمنتج في شاشة البيع",
-  defaultEnabled: true,
+  defaultEnabled: false,
   requiredPermission: QUICK_PRODUCT_EDIT_PERMISSION as any,
   slots: ["pos.topbar"],
   defaultSettings: {},

@@ -21,6 +21,90 @@ export const CUSTOMIZE_MODE_KEY = "dzbuild_plugins_customize_mode_v1";
 export const PLUGINS_CHANGED_EVENT = "dzbuild:plugins-changed";
 export const CUSTOMIZE_MODE_EVENT = "dzbuild:plugin-customize-mode";
 
+export const PLUGIN_PERMISSIONS_STORAGE_KEY = "dzbuild_plugin_role_permissions_v1";
+
+export interface PluginRolePermissionDef {
+  key: string;
+  labelAr: string;
+  labelEn: string;
+  pluginId: string;
+  isManager?: boolean;
+}
+
+export const PLUGIN_SECTION_PERMISSION_KEY = "plugins.manage";
+
+export const BUILTIN_PLUGIN_PERMISSIONS: ReadonlyArray<PluginRolePermissionDef> = [
+  {
+    key: PLUGIN_SECTION_PERMISSION_KEY,
+    labelAr: "الدخول وإدارة قسم الإضافات",
+    labelEn: "Access & manage plugins section",
+    pluginId: "__section__",
+    isManager: true,
+  },
+  {
+    key: "pos.quick_product_edit",
+    labelAr: "تغيير منتج سريع (Quick Product Edit)",
+    labelEn: "Quick product edit in POS",
+    pluginId: "internal.pos.quick_product_edit",
+  },
+  {
+    key: "login.logo.customize",
+    labelAr: "تخصيص لوجو شاشة تسجيل الدخول (Login Logo)",
+    labelEn: "Customize login screen logo",
+    pluginId: "internal.login.logo",
+  },
+  {
+    key: "pos.menu.icons.customize",
+    labelAr: "تخصيص أيقونات وترتيب البوص منيو (POS Menu Icons)",
+    labelEn: "Customize POS menu icons & layout",
+    pluginId: "internal.pos.menu.icons",
+  },
+];
+
+export function readPluginPermissionsMap(): Record<string, string[]> {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(PLUGIN_PERMISSIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string[]> = {};
+    for (const [roleId, list] of Object.entries(parsed)) {
+      if (Array.isArray(list)) {
+        out[roleId] = list.filter((x): x is string => typeof x === "string");
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writePluginPermissionsMap(map: Record<string, string[]>): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(PLUGIN_PERMISSIONS_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasPluginPermission(
+  session: { isOwner?: boolean; roleId?: string; permissions?: readonly string[] } | null | undefined,
+  permissionKey: string,
+): boolean {
+  if (!session) return false;
+  if (session.isOwner) return true;
+  if (Array.isArray(session.permissions) && session.permissions.includes(permissionKey)) {
+    return true;
+  }
+  const roleId = session.roleId;
+  if (!roleId) return false;
+  const map = readPluginPermissionsMap();
+  const rolePerms = map[roleId];
+  return Array.isArray(rolePerms) && rolePerms.includes(permissionKey);
+}
+
 const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
@@ -513,4 +597,4 @@ export async function importExternalAddon(
 ): Promise<PluginRefreshResult> {
   const { result } = refreshPlugins();
   return result;
-          }
+}

@@ -1,6 +1,7 @@
 import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { Move, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { hasPluginPermission } from "./host";
 import type {
   LogoFitMode,
   PluginDefinition,
@@ -9,6 +10,7 @@ import type {
 } from "./types";
 
 export const LOGIN_LOGO_PLUGIN_ID = "internal.login.logo";
+export const LOGIN_LOGO_PERMISSION = "login.logo.customize";
 
 export type LoginLogoShape = "auto" | "square" | "circle" | "fullscreen";
 
@@ -151,6 +153,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   }
 
   const opacity = Math.max(0.05, Math.min(1, cfg.opacityPercent / 100));
+  const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
 
   if (cfg.shape === "fullscreen") {
     return (
@@ -200,6 +203,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
           : "scale-down";
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
@@ -211,6 +215,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canDrag) return;
     const st = dragStateRef.current;
     if (!st) return;
     const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
@@ -244,12 +249,16 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
-      title="اسحب وأفلت اللوجو في أي مكان بالماوس أو اللمس"
+      title={canDrag ? "اسحب وأفلت اللوجو في أي مكان بالماوس أو اللمس" : undefined}
       style={{
         transform: `translate3d(${Math.round(translateX)}px, ${Math.round(translateY)}px, 0)`,
-        touchAction: "none",
+        touchAction: canDrag ? "none" : undefined,
       }}
-      className="group relative z-20 mb-2 flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
+      className={
+        canDrag
+          ? "group relative z-20 mb-2 flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
+          : "relative z-20 mb-2 flex flex-col items-center justify-center gap-2 select-none"
+      }
     >
       <img
         src={cfg.logoDataUrl}
@@ -263,10 +272,12 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         }}
         className={shapeClass}
       />
-      <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink-2 opacity-0 shadow transition-opacity group-hover:opacity-100">
-        <Move className="size-3" />
-        سحب وإفلات
-      </span>
+      {canDrag ? (
+        <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink-2 opacity-0 shadow transition-opacity group-hover:opacity-100">
+          <Move className="size-3" />
+          سحب وإفلات
+        </span>
+      ) : null}
       {cfg.showTitle && cfg.customTitle.trim() ? (
         <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
       ) : null}
