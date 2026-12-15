@@ -1,4 +1,4 @@
-import { ArrowLeft, Calendar, CalendarCheck, Check, CheckCircle2, ChevronDown, Download, FileSpreadsheet, FileText, Image as ImageIcon, Lock, Palmtree, Pencil, Plus, ShieldAlert, Trash2, X } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarCheck, Check, CheckCircle2, ChevronDown, Download, FileSpreadsheet, FileText, Image as ImageIcon, Lock, Palmtree, Pencil, Plus, RotateCcw, ShieldAlert, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -43,6 +43,7 @@ import {
   time24hToDecimalAndMeridiem,
   todayDateString,
   upsertAttendanceRecord,
+  writeAllAttendanceRecords,
 } from "@/lib/attendance";
 import { type DateRange, rangeOf, today } from "@/lib/dates";
 import { formatAmountInput, formatDate, formatPercentInput, parsePercentBp } from "@/lib/format";
@@ -54,12 +55,15 @@ import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 
 type Open = "advance" | "repay" | "deduct" | null;
+type ResetScope = "day" | "week" | "month" | "range";
 
 export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
 
 const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_staff_shift_v1";
 const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-changed";
 const STAFF_REPAY_LEDGER_KEY = "dzbuild_staff_repay_ledger_v1";
+const PAID_SALARY_STORAGE_KEY = "dzbuild_staff_paid_salary_v1";
+const PREV_BALANCE_OVERRIDE_KEY = "dzbuild_staff_prev_balance_override_v1";
 
 interface RepayLedgerEntry {
   id: string;
@@ -92,14 +96,22 @@ function readRepayLedger(): RepayLedgerEntry[] {
   }
 }
 
+function writeRepayLedger(entries: RepayLedgerEntry[]): void {
+  try {
+    window.localStorage.setItem(STAFF_REPAY_LEDGER_KEY, JSON.stringify(entries));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function appendRepayLedgerEntry(entry: RepayLedgerEntry): RepayLedgerEntry[] {
   const existing = readRepayLedger();
   const next = [...existing, entry];
+  writeRepayLedger(next);
   try {
-    window.localStorage.setItem(STAFF_REPAY_LEDGER_KEY, JSON.stringify(next));
     window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
   } catch {
-    // ignore storage errors
+    // ignore event dispatch errors
   }
   return next;
 }
@@ -178,9 +190,6 @@ export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void
 
 const COMMISSION_MAX_BP = 5_000;
 
-const PAID_SALARY_STORAGE_KEY = "dzbuild_staff_paid_salary_v1";
-const PREV_BALANCE_OVERRIDE_KEY = "dzbuild_staff_prev_balance_override_v1";
-
 function readSignedMoneyMap(storageKey: string): Record<string, number> {
   try {
     const raw = window.localStorage.getItem(storageKey);
@@ -235,6 +244,16 @@ function nextMonthKeyFrom(monthKey: string): string {
   const nextYear = month === 12 ? year + 1 : year;
   const nextMonth = month === 12 ? 1 : month + 1;
   return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}`;
+}
+
+function addDaysToIsoDate(dateStr: string, deltaDays: number): string {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateStr;
+  const dt = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const d = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -563,6 +582,10 @@ function EmployeeFile({
     setEmployeeShiftState(normalizeEmployeeShift(nextShift));
   };
 
+  /**
+   * Keeps advances cumulative ("المصروف مقدماً"), records repayments separately in repayLedger ("المسدد"),
+   * and lets "الباقي" equal advances minus repaid without reducing or altering recorded advances.
+   */
   const applyQuickActionToSheet = (
     kind: "advance" | "repay" | "deduct",
     amount: number,
@@ -622,76 +645,20 @@ function EmployeeFile({
       return;
     }
 
-    const targetMonthKey = targetDate.slice(0, 7);
-    let remainingRepay = cleanAmount;
-    let nextDayAdvance = currentAdvance;
-
-    if (nextDayAdvance > 0) {
-      const deductToday = Math.min(nextDayAdvance, remainingRepay);
-      nextDayAdvance = roundToTwoDecimals(nextDayAdvance - deductToday);
-      remainingRepay = roundToTwoDecimals(remainingRepay - deductToday);
-    }
-
-    let updated = upsertAttendanceRecord({
+    const nextLedger = appendRepayLedgerEntry({
+      id: `${employee.userId}_${targetDate}_${Date.now()}`,
       userId: employee.userId,
       date: targetDate,
-      dateConfirmed: true,
-      checkIn24: existing?.checkIn24,
-      checkOut24: existing?.checkOut24,
-      advanceAmount: nextDayAdvance,
-      deductionAmount: currentDeduction,
-      note: note || existing?.note || "",
+      amount: cleanAmount,
+      note: note || undefined,
+      createdAt: Date.now(),
     });
-
-    if (remainingRepay > 0) {
-      const otherMonthAdvanceRows = updated
-        .filter(
-          (r) =>
-            r.userId === employee.userId &&
-            r.date !== targetDate &&
-            r.date.slice(0, 7) === targetMonthKey &&
-            roundToTwoDecimals(r.advanceAmount) > 0,
-        )
-        .sort((a, b) => b.date.localeCompare(a.date));
-
-      for (const row of otherMonthAdvanceRows) {
-        if (remainingRepay <= 0) break;
-        const rowAdv = roundToTwoDecimals(row.advanceAmount);
-        const deductRow = Math.min(rowAdv, remainingRepay);
-        const nextRowAdv = roundToTwoDecimals(rowAdv - deductRow);
-        remainingRepay = roundToTwoDecimals(remainingRepay - deductRow);
-        updated = upsertAttendanceRecord({
-          userId: employee.userId,
-          date: row.date,
-          dateConfirmed: row.dateConfirmed !== false,
-          checkIn24: row.checkIn24,
-          checkOut24: row.checkOut24,
-          advanceAmount: nextRowAdv,
-          deductionAmount: roundToTwoDecimals(row.deductionAmount),
-          note: row.note ?? "",
-        });
-      }
-    }
-
-    const actualDeducted = roundToTwoDecimals(cleanAmount - remainingRepay);
-    if (actualDeducted > 0) {
-      const nextLedger = appendRepayLedgerEntry({
-        id: `${employee.userId}_${targetDate}_${Date.now()}`,
-        userId: employee.userId,
-        date: targetDate,
-        amount: actualDeducted,
-        note: note || undefined,
-        createdAt: Date.now(),
-      });
-      setRepayLedger(nextLedger);
-    }
-
-    setRecords(updated);
-    if (targetMonthKey !== selectedMonth) {
-      setSelectedMonth(targetMonthKey);
+    setRepayLedger(nextLedger);
+    if (targetDate.slice(0, 7) !== selectedMonth) {
+      setSelectedMonth(targetDate.slice(0, 7));
     }
     notifyAttendanceChanged();
-    toast.success(`تم خصم ${formatExactDecimal(actualDeducted)} من السلف المسجلة`);
+    toast.success(`تم تسجيل سداد ${formatExactDecimal(cleanAmount)} مع الإبقاء على إجمالي السلف تراكمياً`);
   };
 
   return (
@@ -742,6 +709,8 @@ function EmployeeFile({
         onShiftChange={handleShiftChange}
         records={records}
         onRecordsChange={setRecords}
+        repaidLedger={repayLedger}
+        onRepayLedgerChange={setRepayLedger}
         repaidAmountForMonth={monthRepaidAmount}
         selectedMonth={selectedMonth}
         onSelectedMonthChange={setSelectedMonth}
@@ -756,7 +725,7 @@ function EmployeeFile({
           title={t("staff:advance.give")}
           description="أدخل قيمة السلفة واضغط Enter لإضافتها على سلفة اليوم في الجدول"
           label="قيمة السلفة"
-          hint="تُضاف إلى سلفة اليوم في الجدول وتُخصم من صافي المستحق"
+          hint="تُضاف إلى إجمالي المصروف مقدماً وتبقى تراكمية"
           submitLabel="حفظ السلفة"
           onClose={() => setOpen(null)}
           onConfirm={(amount, note) => applyQuickActionToSheet("advance", amount, note)}
@@ -765,9 +734,9 @@ function EmployeeFile({
       {open === "repay" ? (
         <QuickStaffAmountDialog
           title={t("staff:advance.repay")}
-          description="أدخل المبلغ المسدد واضغط Enter ليُخصم مباشرة من السلف المسجلة"
+          description="أدخل المبلغ المسدد واضغط Enter لتسجيله في المسدد وحساب الباقي بدقة"
           label="قيمة السداد"
-          hint="يُخصم من رصيد السلف المسجلة ولا يُضاف إلى الراتب الذي تم قبضه"
+          hint="الباقي = المصروف مقدماً − المسدد (دون إنقاص إجمالي المصروف مقدماً)"
           submitLabel="تأكيد السداد"
           onClose={() => setOpen(null)}
           onConfirm={(amount, note) => applyQuickActionToSheet("repay", amount, note)}
@@ -1304,7 +1273,7 @@ async function exportMonthlyScheduleAsPng(params: {
   actualEmployeeSalary: number;
   paidSalary: number;
   remainingOrCarryNextMonth: number;
-}): Promise<void> {
+}): Promise<boolean> {
   const {
     employeeName,
     roleName,
@@ -1378,7 +1347,7 @@ async function exportMonthlyScheduleAsPng(params: {
   canvas.width = width * scale;
   canvas.height = height * scale;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return false;
 
   ctx.scale(scale, scale);
   ctx.fillStyle = "#F8FAFC";
@@ -1802,6 +1771,7 @@ async function exportMonthlyScheduleAsPng(params: {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  return true;
 }
 
 function exportMonthlyScheduleAsPdf(params: {
@@ -2036,6 +2006,8 @@ function AttendanceSheetCard({
   onShiftChange,
   records,
   onRecordsChange,
+  repaidLedger,
+  onRepayLedgerChange,
   repaidAmountForMonth,
   selectedMonth,
   onSelectedMonthChange,
@@ -2050,6 +2022,8 @@ function AttendanceSheetCard({
   onShiftChange: (nextShift: EmployeeShiftType) => void;
   records: ReturnType<typeof readAllAttendanceRecords>;
   onRecordsChange: (next: ReturnType<typeof readAllAttendanceRecords>) => void;
+  repaidLedger: RepayLedgerEntry[];
+  onRepayLedgerChange: (next: RepayLedgerEntry[]) => void;
   repaidAmountForMonth: number;
   selectedMonth: string;
   onSelectedMonthChange: (nextMonth: string) => void;
@@ -2073,6 +2047,10 @@ function AttendanceSheetCard({
   const [upToDate, setUpToDate] = useState<string>(() => todayDateString());
   const [rangeFrom, setRangeFrom] = useState<string>(() => `${currentMonthKey()}-01`);
   const [rangeTo, setRangeTo] = useState<string>(() => todayDateString());
+
+  const [resetScope, setResetScope] = useState<ResetScope>("day");
+  const [resetFrom, setResetFrom] = useState<string>(() => `${currentMonthKey()}-01`);
+  const [resetTo, setResetTo] = useState<string>(() => todayDateString());
 
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
@@ -2132,6 +2110,8 @@ function AttendanceSheetCard({
     setUpToDate(`${selectedMonth}-15`);
     setRangeFrom(`${selectedMonth}-01`);
     setRangeTo(`${selectedMonth}-15`);
+    setResetFrom(`${selectedMonth}-01`);
+    setResetTo(`${selectedMonth}-15`);
   }, [selectedMonth]);
 
   useEffect(() => {
@@ -2187,6 +2167,21 @@ function AttendanceSheetCard({
         records,
       }),
     [dailyHours, employee.monthlySalary, employee.userId, records, selectedMonth],
+  );
+
+  const totalAdvancesCumulative = useMemo(
+    () => roundToTwoDecimals(summary.totalAdvances),
+    [summary.totalAdvances],
+  );
+
+  const totalRepaidCumulative = useMemo(
+    () => roundToTwoDecimals(repaidAmountForMonth),
+    [repaidAmountForMonth],
+  );
+
+  const remainingAdvancesBalance = useMemo(
+    () => roundToTwoDecimals(totalAdvancesCumulative - totalRepaidCumulative),
+    [totalAdvancesCumulative, totalRepaidCumulative],
   );
 
   const actualEmployeeSalary = useMemo(
@@ -2403,6 +2398,45 @@ function AttendanceSheetCard({
     toast.success("تم تأكيد التاريخ وحفظ يومية الموظف والوردية وتجميع السلف والخصومات");
   };
 
+  const handleResetByScope = () => {
+    let fromDate = activeDate;
+    let toDate = activeDate;
+    let scopeLabel = `يوم (${activeDate})`;
+
+    if (resetScope === "week") {
+      fromDate = addDaysToIsoDate(activeDate, -6);
+      toDate = activeDate;
+      scopeLabel = `أسبوع (${fromDate} إلى ${toDate})`;
+    } else if (resetScope === "month") {
+      fromDate = `${selectedMonth}-01`;
+      toDate = `${selectedMonth}-31`;
+      scopeLabel = `شهر (${selectedMonth})`;
+    } else if (resetScope === "range") {
+      const a = resetFrom || activeDate;
+      const b = resetTo || a;
+      fromDate = a <= b ? a : b;
+      toDate = a <= b ? b : a;
+      scopeLabel = `فترة (${fromDate} إلى ${toDate})`;
+    }
+
+    const inScope = (d: string) => d >= fromDate && d <= toDate;
+    const nextRecords = records.filter((r) => !(r.userId === employee.userId && inScope(r.date)));
+    const nextRepay = repayLedger.filter((entry) => !(entry.userId === employee.userId && inScope(entry.date)));
+
+    writeAllAttendanceRecords(nextRecords);
+    writeRepayLedger(nextRepay);
+    onRecordsChange(nextRecords);
+    onRepayLedgerChange(nextRepay);
+
+    if (editingRecordId && !nextRecords.some((r) => r.id === editingRecordId)) {
+      setEditingRecordId(null);
+      setEditDraft(null);
+    }
+
+    notifyAttendanceChanged();
+    toast.success(`تم التصفير الشامل بنجاح (${scopeLabel})`);
+  };
+
   const beginEditRow = (row: (typeof summary.rows)[number]) => {
     const rowShift = parseRowShiftFromNote(row.record.note, shift);
     const leaveDay = isRecordLeave(row.record);
@@ -2549,7 +2583,7 @@ function AttendanceSheetCard({
     setExportMenuOpen(false);
     const avatarMap = readUserAvatarsMap();
     const avatarDataUrl = avatarMap[employee.userId] ?? null;
-    await exportMonthlyScheduleAsPng({
+    const ok = await exportMonthlyScheduleAsPng({
       employeeName: employee.displayName,
       roleName: employee.roleName,
       monthKey: selectedMonth,
@@ -2574,7 +2608,11 @@ function AttendanceSheetCard({
       paidSalary: paidSalaryValue,
       remainingOrCarryNextMonth,
     });
-    toast.success(`تم حفظ الكشف كصورة PNG (${getPeriodLabelArabic(selectedMonth, periodFilter)})`);
+    if (ok) {
+      toast.success("تم حفظ الصورة بنجاح");
+    } else {
+      toast.error("تعذر حفظ الصورة");
+    }
   };
 
   const handleFullSalaryReceived = () => {
@@ -2695,8 +2733,6 @@ function AttendanceSheetCard({
     });
     toast.success("تم تصدير تقرير السلف (يوم بيوم)");
   };
-
-  void repaidAmountForMonth;
 
   return (
     <Card>
@@ -2822,57 +2858,101 @@ function AttendanceSheetCard({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-3 rounded-control border border-line bg-surface-2/80 px-3 py-2 text-xs">
-        <span className="font-bold text-ink">نطاق أيام التصدير (صورة / Excel / PDF / سلف):</span>
-        <NativeSelect
-          aria-label="نطاق أيام التصدير"
-          value={periodMode}
-          onChange={(e) => setPeriodMode(e.target.value as ExportPeriodMode)}
-          className="h-8 w-52 text-xs font-bold"
-        >
-          <option value="worked_only">الأيام الفعلية المشتغلة فقط (افتراضي)</option>
-          <option value="full_month">الجدول كامل (كل أيام الشهر)</option>
-          <option value="up_to_date">لحد يوم / تاريخ كذا</option>
-          <option value="date_range">من فترة (من تاريخ إلى تاريخ)</option>
-        </NativeSelect>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-surface-2/80 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-ink">نطاق أيام التصدير:</span>
+          <NativeSelect
+            aria-label="نطاق أيام التصدير"
+            value={periodMode}
+            onChange={(e) => setPeriodMode(e.target.value as ExportPeriodMode)}
+            className="h-8 w-52 text-xs font-bold"
+          >
+            <option value="worked_only">الأيام الفعلية المشتغلة فقط (افتراضي)</option>
+            <option value="full_month">الجدول كامل (كل أيام الشهر)</option>
+            <option value="up_to_date">لحد يوم / تاريخ كذا</option>
+            <option value="date_range">من فترة (من تاريخ إلى تاريخ)</option>
+          </NativeSelect>
 
-        {periodMode === "up_to_date" ? (
-          <label className="flex items-center gap-1.5 font-semibold">
-            <span>حتى تاريخ:</span>
-            <Input
-              type="date"
-              dir="ltr"
-              value={upToDate}
-              onChange={(e) => setUpToDate(e.target.value)}
-              className="h-8 w-40 text-xs"
-            />
-          </label>
-        ) : null}
-
-        {periodMode === "date_range" ? (
-          <div className="flex flex-wrap items-center gap-2">
+          {periodMode === "up_to_date" ? (
             <label className="flex items-center gap-1.5 font-semibold">
-              <span>من:</span>
+              <span>حتى تاريخ:</span>
               <Input
                 type="date"
                 dir="ltr"
-                value={rangeFrom}
-                onChange={(e) => setRangeFrom(e.target.value)}
+                value={upToDate}
+                onChange={(e) => setUpToDate(e.target.value)}
                 className="h-8 w-40 text-xs"
               />
             </label>
-            <label className="flex items-center gap-1.5 font-semibold">
-              <span>إلى:</span>
+          ) : null}
+
+          {periodMode === "date_range" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <span>من:</span>
+                <Input
+                  type="date"
+                  dir="ltr"
+                  value={rangeFrom}
+                  onChange={(e) => setRangeFrom(e.target.value)}
+                  className="h-8 w-40 text-xs"
+                />
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold">
+                <span>إلى:</span>
+                <Input
+                  type="date"
+                  dir="ltr"
+                  value={rangeTo}
+                  onChange={(e) => setRangeTo(e.target.value)}
+                  className="h-8 w-40 text-xs"
+                />
+              </label>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-ink">تصفير شامل:</span>
+          <NativeSelect
+            aria-label="نطاق التصفير الشامل"
+            value={resetScope}
+            onChange={(e) => setResetScope(e.target.value as ResetScope)}
+            className="h-8 w-36 text-xs font-bold"
+          >
+            <option value="day">تصفير يوم</option>
+            <option value="week">تصفير أسبوع</option>
+            <option value="month">تصفير شهر</option>
+            <option value="range">فترة محددة</option>
+          </NativeSelect>
+          {resetScope === "range" ? (
+            <>
               <Input
                 type="date"
                 dir="ltr"
-                value={rangeTo}
-                onChange={(e) => setRangeTo(e.target.value)}
-                className="h-8 w-40 text-xs"
+                value={resetFrom}
+                onChange={(e) => setResetFrom(e.target.value)}
+                className="h-8 w-36 text-xs"
               />
-            </label>
-          </div>
-        ) : null}
+              <Input
+                type="date"
+                dir="ltr"
+                value={resetTo}
+                onChange={(e) => setResetTo(e.target.value)}
+                className="h-8 w-36 text-xs"
+              />
+            </>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleResetByScope}
+            className="h-8 border-danger/40 px-2.5 text-xs font-bold text-danger hover:bg-danger/10"
+          >
+            <RotateCcw aria-hidden className="size-3.5" />
+            <span>تصفير</span>
+          </Button>
+        </div>
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -2916,6 +2996,31 @@ function AttendanceSheetCard({
           >
             {previousMonthBalance >= 0 ? "له: +" : "عليه: "}
             <bdi dir="ltr">{formatExactDecimal(previousMonthBalance)}</bdi>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div className="rounded-control border border-line bg-surface p-3">
+          <div className="text-xs text-ink-2">المصروف مقدماً (إجمالي السلف التراكمي)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-ink">
+            <bdi dir="ltr">{formatExactDecimal(totalAdvancesCumulative)}</bdi>
+          </div>
+        </div>
+        <div className="rounded-control border border-line bg-surface p-3">
+          <div className="text-xs text-ink-2">المسدد (إجمالي السداد)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums text-emerald-600">
+            <bdi dir="ltr">{formatExactDecimal(totalRepaidCumulative)}</bdi>
+          </div>
+        </div>
+        <div className="rounded-control border border-line bg-surface p-3">
+          <div className="text-xs text-ink-2">الباقي (المصروف مقدماً − المسدد)</div>
+          <div
+            className={`mt-1 text-lg font-bold tabular-nums ${
+              remainingAdvancesBalance >= 0 ? "text-amber-600" : "text-emerald-600"
+            }`}
+          >
+            <bdi dir="ltr">{formatExactDecimal(remainingAdvancesBalance)}</bdi>
           </div>
         </div>
       </div>
@@ -3163,6 +3268,14 @@ function AttendanceSheetCard({
                           dir="ltr"
                           value={editDraft.date}
                           onChange={(e) => setEditDraft({ ...editDraft, date: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitEditRow(row.record.id, row.record.date, row.record.note);
+                            } else if (e.key === "Escape") {
+                              cancelEditRow();
+                            }
+                          }}
                           className="h-8 w-36"
                         />
                       ) : (
@@ -3253,6 +3366,14 @@ function AttendanceSheetCard({
                             disabled={editDraft.isLeave}
                             value={editDraft.checkInDec}
                             onChange={(e) => setEditDraft({ ...editDraft, checkInDec: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                commitEditRow(row.record.id, row.record.date, row.record.note);
+                              } else if (e.key === "Escape") {
+                                cancelEditRow();
+                              }
+                            }}
                             className="h-8 w-20"
                           />
                           <NativeSelect
@@ -3287,6 +3408,14 @@ function AttendanceSheetCard({
                             disabled={editDraft.isLeave}
                             value={editDraft.checkOutDec}
                             onChange={(e) => setEditDraft({ ...editDraft, checkOutDec: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                commitEditRow(row.record.id, row.record.date, row.record.note);
+                              } else if (e.key === "Escape") {
+                                cancelEditRow();
+                              }
+                            }}
                             className="h-8 w-20"
                           />
                           <NativeSelect
@@ -3360,6 +3489,14 @@ function AttendanceSheetCard({
                           inputMode="decimal"
                           value={editDraft.advance}
                           onChange={(e) => setEditDraft({ ...editDraft, advance: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitEditRow(row.record.id, row.record.date, row.record.note);
+                            } else if (e.key === "Escape") {
+                              cancelEditRow();
+                            }
+                          }}
                           className="h-8 w-24"
                         />
                       ) : (
@@ -3374,6 +3511,14 @@ function AttendanceSheetCard({
                           inputMode="decimal"
                           value={editDraft.deduction}
                           onChange={(e) => setEditDraft({ ...editDraft, deduction: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitEditRow(row.record.id, row.record.date, row.record.note);
+                            } else if (e.key === "Escape") {
+                              cancelEditRow();
+                            }
+                          }}
                           className="h-8 w-24"
                         />
                       ) : (
