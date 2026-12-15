@@ -11,7 +11,7 @@ import {
   UserCheck,
   UserX,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Avatar, readUserAvatarsMap, writeUserAvatar } from "@/components/avatar";
@@ -44,161 +44,6 @@ import { useLang } from "@/lib/use-language";
 import { DuplicateRoleDialog, RoleDialog } from "./RoleDialog";
 
 type Errors = Partial<Record<string, string>>;
-export const QUICK_PRODUCT_EDIT_PLUGIN_ID = "internal.pos.quick_product_edit";
-export const QUICK_PRODUCT_EDIT_PERMISSION = "pos.quick_product_edit";
-
-const PLUGIN_PERMISSIONS_STORAGE_KEY = "dzbuild_plugin_role_permissions_v1";
-
-interface PluginPermissionEntry {
-  key: string;
-  label: string;
-  group: string;
-  pluginId: string;
-}
-
-const DEFAULT_PLUGIN_PERMISSIONS: PluginPermissionEntry[] = [
-  {
-    key: QUICK_PRODUCT_EDIT_PERMISSION,
-    label: "تغيير منتج سريع في شاشة البيع (الإضافة)",
-    group: "الإضافات",
-    pluginId: QUICK_PRODUCT_EDIT_PLUGIN_ID,
-  },
-];
-
-function isPluginCurrentlyActive(pluginId: string): boolean {
-  try {
-    const raw = globalThis.localStorage?.getItem("dzbuild_plugins_runtime_state_v1");
-    if (!raw) return true;
-    const parsed = JSON.parse(raw) as Record<string, { enabled?: boolean }>;
-    const entry = parsed[pluginId];
-    return entry ? Boolean(entry.enabled) : true;
-  } catch {
-    return true;
-  }
-}
-
-function readPluginPermissionsMap(): Record<string, string[]> {
-  try {
-    const raw = globalThis.localStorage?.getItem(PLUGIN_PERMISSIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Record<string, string[]> = {};
-    for (const [roleId, val] of Object.entries(parsed)) {
-      if (Array.isArray(val)) {
-        out[roleId] = val.filter((x): x is string => typeof x === "string");
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function writePluginPermissionsMap(map: Record<string, string[]>): void {
-  try {
-    globalThis.localStorage?.setItem(PLUGIN_PERMISSIONS_STORAGE_KEY, JSON.stringify(map));
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("dzbuild:plugins-changed"));
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-function PluginPermissionsCard({ roles, canEditRoles }: { roles: Role[]; canEditRoles: boolean }) {
-  const lang = useLang();
-  const [selectedRoleId, setSelectedRoleId] = useState<string>(
-    () => roles.find((r) => r.code === "cashier")?.id ?? roles[0]?.id ?? "",
-  );
-  const [permMap, setPermMap] = useState<Record<string, string[]>>(() => readPluginPermissionsMap());
-
-  const [runtimeTick, setRuntimeTick] = useState(0);
-  useEffect(() => {
-    const refresh = () => {
-      setPermMap(readPluginPermissionsMap());
-      setRuntimeTick((n) => n + 1);
-    };
-    window.addEventListener("storage", refresh);
-    window.addEventListener("dzbuild:plugins-changed", refresh);
-    return () => {
-      window.removeEventListener("storage", refresh);
-      window.removeEventListener("dzbuild:plugins-changed", refresh);
-    };
-  }, []);
-
-  void runtimeTick;
-  const activeItems = DEFAULT_PLUGIN_PERMISSIONS.filter((item) => isPluginCurrentlyActive(item.pluginId));
-  if (activeItems.length === 0) return null;
-
-  const effectiveRoleId = selectedRoleId || roles[0]?.id || "";
-  const currentRolePerms = effectiveRoleId ? permMap[effectiveRoleId] ?? [] : [];
-
-  const togglePerm = (permKey: string) => {
-    if (!canEditRoles || !effectiveRoleId) return;
-    const exists = currentRolePerms.includes(permKey);
-    const nextList = exists
-      ? currentRolePerms.filter((k) => k !== permKey)
-      : [...currentRolePerms, permKey];
-    const nextMap = { ...permMap, [effectiveRoleId]: nextList };
-    setPermMap(nextMap);
-    writePluginPermissionsMap(nextMap);
-    toast.success(
-      exists
-        ? "تم إلغاء صلاحية «تغيير منتج سريع في شاشة البيع (الإضافة)»"
-        : "تم منح صلاحية «تغيير منتج سريع في شاشة البيع (الإضافة)»",
-    );
-  };
-
-  return (
-    <Card>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold">الإضافات</h2>
-          <p className="text-sm text-ink-2">صلاحيات الإضافات المفعلة في شاشة البيع</p>
-        </div>
-        {roles.length > 0 ? (
-          <div className="min-w-48">
-            <NativeSelect
-              aria-label="اختيار الدور"
-              value={effectiveRoleId}
-              onChange={(e) => setSelectedRoleId(e.target.value)}
-            >
-              {roles.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {localizedName(r, lang)}
-                </option>
-              ))}
-            </NativeSelect>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="mt-3 divide-y divide-line rounded-control border border-line bg-surface-2">
-        {activeItems.map((item) => {
-          const checked = currentRolePerms.includes(item.key);
-          return (
-            <label
-              key={item.key}
-              className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-sm font-semibold"
-            >
-              <div className="flex flex-col">
-                <span className="text-ink">{item.label}</span>
-                <span className="text-xs text-ink-2">{item.group}</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={!canEditRoles || !effectiveRoleId}
-                onChange={() => togglePerm(item.key)}
-                className="size-4 accent-brand"
-              />
-            </label>
-          );
-        })}
-      </div>
-    </Card>
-  );
-}
 
 const OWNER_BARCODE_STORAGE_KEY = "dzbuild_owner_barcode_v1";
 const OWNER_BARCODE_SHOW_DIGITS_KEY = "dzbuild_owner_barcode_show_digits_v1";
@@ -549,7 +394,7 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
     canvas.height = maxSize;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      return await readFileAsDataUrl(file);
+      return await readFileAsDataURL(file);
     }
 
     ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
@@ -711,7 +556,6 @@ export function UsersSettings({ session }: { session: Session }) {
       </Card>
 
       <AutoLockCard />
-      <PluginPermissionsCard roles={roles.data ?? []} canEditRoles={canEditRoles} />
       <OwnerBarcodeCard isOwner={session.isOwner} />
 
       <Card>

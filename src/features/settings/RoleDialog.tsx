@@ -10,6 +10,12 @@ import { useDuplicateRole } from "@/lib/ipc/completion";
 import type { Permission, Role } from "@/lib/ipc/types";
 import { useCreateRole, useRoleCatalog, useUpdateRole } from "@/lib/ipc/users";
 import { localizedName } from "@/lib/names";
+import {
+  BUILTIN_PLUGIN_PERMISSIONS,
+  PLUGIN_SECTION_PERMISSION_KEY,
+  readPluginPermissionsMap,
+  writePluginPermissionsMap,
+} from "@/lib/plugins/host";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 
@@ -101,6 +107,7 @@ export function DuplicateRoleDialog({ role, onClose }: { role: Role; onClose: ()
 /** Checkboxes grouped as in spec §4.5, in plain words; the owner role is read-only. */
 export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () => void }) {
   const { t } = useTranslation();
+  const lang = useLang();
   const errorText = useErrorText();
   const catalog = useRoleCatalog();
   const create = useCreateRole();
@@ -111,6 +118,11 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
     nameEn: role?.nameEn ?? "",
   });
   const [granted, setGranted] = useState<Set<Permission>>(() => new Set(role?.permissions ?? []));
+  const [pluginGranted, setPluginGranted] = useState<Set<string>>(() => {
+    if (!role?.id) return new Set<string>();
+    const map = readPluginPermissionsMap();
+    return new Set<string>(map[role.id] ?? []);
+  });
   const [nameError, setNameError] = useState(false);
   const locked = role?.isOwner ?? false;
   const mutation = role ? update : create;
@@ -122,6 +134,31 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
       else next.delete(permission);
       return next;
     });
+
+  const togglePluginPerm = (permKey: string, on: boolean) => {
+    setPluginGranted((previous) => {
+      const next = new Set(previous);
+      if (on) {
+        next.add(permKey);
+        if (permKey !== PLUGIN_SECTION_PERMISSION_KEY) {
+          next.add(PLUGIN_SECTION_PERMISSION_KEY);
+        }
+      } else {
+        next.delete(permKey);
+        if (permKey === PLUGIN_SECTION_PERMISSION_KEY) {
+          next.clear();
+        }
+      }
+      return next;
+    });
+  };
+
+  const savePluginPermsForRole = (roleId: string) => {
+    const map = readPluginPermissionsMap();
+    map[roleId] = Array.from(pluginGranted);
+    writePluginPermissionsMap(map);
+  };
+
   const save = () => {
     if (![names.nameAr, names.nameFr, names.nameEn].some((n) => n.trim() !== "")) {
       setNameError(true);
@@ -130,7 +167,11 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
     setNameError(false);
     const input = { ...names, permissions: [...granted] };
     const done = {
-      onSuccess: () => {
+      onSuccess: (savedRole?: Role) => {
+        const targetId = savedRole?.id ?? role?.id;
+        if (targetId) {
+          savePluginPermsForRole(targetId);
+        }
         toast.success(t("settings:roles.saved"));
         onClose();
       },
@@ -138,6 +179,8 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
     if (role) update.mutate({ id: role.id, input }, done);
     else create.mutate(input, done);
   };
+
+  const sectionLabel = lang === "en" ? "Plugins" : lang === "fr" ? "Extensions" : "الإضافات";
 
   return (
     <Dialog
@@ -211,6 +254,20 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
             ))}
           </fieldset>
         ))}
+
+        <fieldset className="flex flex-col gap-1 rounded-card border border-line p-3">
+          <legend className="px-1 font-semibold">{sectionLabel}</legend>
+          {BUILTIN_PLUGIN_PERMISSIONS.map((perm) => (
+            <label key={perm.key} className="flex min-h-11 items-center gap-3">
+              <Checkbox
+                checked={locked || pluginGranted.has(perm.key)}
+                disabled={locked}
+                onCheckedChange={(value) => togglePluginPerm(perm.key, value === true)}
+              />
+              <span>{lang === "en" ? perm.labelEn : perm.labelAr}</span>
+            </label>
+          ))}
+        </fieldset>
       </div>
       {mutation.error ? (
         <p role="alert" className="text-danger">
