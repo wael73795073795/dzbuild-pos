@@ -2440,7 +2440,7 @@ function AttendanceSheetCard({
 
     const inScope = (d: string) => d >= fromDate && d <= toDate;
     const nextRecords = records.filter((r) => !(r.userId === employee.userId && inScope(r.date)));
-    const nextRepay = repayLedger.filter(
+    const nextRepay = repaidLedger.filter(
       (entry: RepayLedgerEntry) => !(entry.userId === employee.userId && inScope(entry.date)),
     );
 
