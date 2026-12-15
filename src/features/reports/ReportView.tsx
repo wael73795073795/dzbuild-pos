@@ -1,5 +1,5 @@
 import { ArrowLeft, FileX } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -31,6 +31,7 @@ import { type FilterState, ReportFilters, initialFilters, missingFilter, request
 /** Ranked names drawn at most (the table keeps every row). */
 const CHART_ROWS = 20;
 const STAFF_REPAY_LEDGER_KEY = "dzbuild_staff_repay_ledger_v1";
+const STAFF_ZEROED_ADVANCES_KEY = "dzbuild_staff_zeroed_advances_v1";
 
 type ExportScopeMode = "actual_days" | "full_month" | "custom_range";
 
@@ -41,6 +42,27 @@ interface RepayLedgerEntry {
   amount: number;
   note?: string;
   createdAt: number;
+}
+
+interface ZeroedAdvanceRecord {
+  userId: string;
+  settledDate: string;
+  zeroedAt: string;
+  totalAdvance: number;
+  totalRepaid: number;
+}
+
+interface AdvanceSettlementSummary {
+  userId: string;
+  employeeName: string;
+  totalAdvance: number;
+  totalRepaid: number;
+  remaining: number;
+  lastPaymentDate: string | null;
+  isFullySettled: boolean;
+  isSettledOnLastPaymentDay: boolean;
+  isZeroed: boolean;
+  canZeroAdvance: boolean;
 }
 
 function normalizeIsoDate(raw: string): string {
@@ -88,6 +110,29 @@ function readRepayLedger(): RepayLedgerEntry[] {
       .filter((item) => item.userId && item.amount > 0);
   } catch {
     return [];
+  }
+}
+
+function readZeroedAdvances(): Record<string, ZeroedAdvanceRecord> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(STAFF_ZEROED_ADVANCES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, ZeroedAdvanceRecord>;
+  } catch {
+    return {};
+  }
+}
+
+function writeZeroedAdvances(map: Record<string, ZeroedAdvanceRecord>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STAFF_ZEROED_ADVANCES_KEY, JSON.stringify(map));
+    window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -176,18 +221,152 @@ function matchesUserCriteria(
   return uidLower === userFilter || uidLower.includes(userFilter) || nameLower.includes(userFilter);
 }
 
-/**
- * Keeps advances cumulative (sum of advances), keeps repaid separate (sum of repayments),
- * and computes remaining = advances - repaid without mutating or reducing historical advances.
- */
+function computeEmployeeAdvanceSettlements(params: {
+  criteria: ParsedFilterCriteria;
+  staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
+  zeroedMap: Record<string, ZeroedAdvanceRecord>;
+}): AdvanceSettlementSummary[] {
+  const { criteria, staffList, zeroedMap } = params;
+
+  const nameByUser = new Map<string, string>();
+  for (const member of staffList) {
+    if (member.userId) {
+      nameByUser.set(member.userId, member.displayName?.trim() || member.userId);
+    }
+  }
+
+  const allRecords = readAllAttendanceRecords();
+  const repayEntries = readRepayLedger();
+
+  const statsMap = new Map<
+    string,
+    {
+      userId: string;
+      employeeName: string;
+      totalAdvance: number;
+      totalRepaid: number;
+      lastPaymentDate: string | null;
+      latestMovementDate: string | null;
+    }
+  >();
+
+  for (const rec of allRecords) {
+    const uid = String(rec.userId ?? "").trim();
+    if (!uid) continue;
+    const empName = nameByUser.get(uid) || uid;
+    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
+
+    const normDate = normalizeIsoDate(rec.date || "");
+    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+    if (adv <= 0) continue;
+
+    const entry = statsMap.get(uid) ?? {
+      userId: uid,
+      employeeName: empName,
+      totalAdvance: 0,
+      totalRepaid: 0,
+      lastPaymentDate: null,
+      latestMovementDate: null,
+    };
+
+    entry.totalAdvance = roundToTwoDecimals(entry.totalAdvance + adv);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(normDate)) {
+      if (!entry.latestMovementDate || normDate > entry.latestMovementDate) {
+        entry.latestMovementDate = normDate;
+      }
+    }
+    statsMap.set(uid, entry);
+  }
+
+  for (const rep of repayEntries) {
+    const uid = String(rep.userId ?? "").trim();
+    if (!uid) continue;
+    const empName = nameByUser.get(uid) || uid;
+    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
+
+    const normDate = normalizeIsoDate(rep.date || "");
+    const amt = roundToTwoDecimals(Number(rep.amount) || 0);
+    if (amt <= 0) continue;
+
+    const entry = statsMap.get(uid) ?? {
+      userId: uid,
+      employeeName: empName,
+      totalAdvance: 0,
+      totalRepaid: 0,
+      lastPaymentDate: null,
+      latestMovementDate: null,
+    };
+
+    entry.totalRepaid = roundToTwoDecimals(entry.totalRepaid + amt);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(normDate)) {
+      if (!entry.lastPaymentDate || normDate > entry.lastPaymentDate) {
+        entry.lastPaymentDate = normDate;
+      }
+      if (!entry.latestMovementDate || normDate > entry.latestMovementDate) {
+        entry.latestMovementDate = normDate;
+      }
+    }
+    statsMap.set(uid, entry);
+  }
+
+  const today = todayDateString();
+  const results: AdvanceSettlementSummary[] = [];
+
+  for (const item of statsMap.values()) {
+    const rawRem = roundToTwoDecimals(item.totalAdvance - item.totalRepaid);
+    const remaining = rawRem > 0 ? rawRem : 0;
+    const isFullySettled = item.totalAdvance > 0 && item.totalRepaid >= item.totalAdvance && remaining === 0;
+    const referenceDay = criteria.to || criteria.from || today;
+    const isSettledOnLastPaymentDay =
+      isFullySettled &&
+      item.lastPaymentDate !== null &&
+      (item.lastPaymentDate === referenceDay || item.lastPaymentDate === today);
+
+    const zeroedRec = zeroedMap[item.userId];
+    const isZeroed = Boolean(zeroedRec);
+
+    if (
+      item.latestMovementDate &&
+      !matchesDateCriteria(item.latestMovementDate, criteria) &&
+      !isSettledOnLastPaymentDay &&
+      !isZeroed
+    ) {
+      continue;
+    }
+
+    results.push({
+      userId: item.userId,
+      employeeName: item.employeeName,
+      totalAdvance: item.totalAdvance,
+      totalRepaid: item.totalRepaid,
+      remaining,
+      lastPaymentDate: item.lastPaymentDate,
+      isFullySettled,
+      isSettledOnLastPaymentDay,
+      isZeroed,
+      canZeroAdvance: isSettledOnLastPaymentDay && !isZeroed,
+    });
+  }
+
+  return results.sort((a, b) => a.employeeName.localeCompare(b.employeeName, "ar"));
+}
+
 function buildTableRowsFromStaffSheet(params: {
   columns: readonly TableColumn[];
   labels: readonly string[];
   criteria: ParsedFilterCriteria;
   includeZeroMovementDays?: boolean;
   staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
+  zeroedMap?: Record<string, ZeroedAdvanceRecord>;
 }): { rows: Array<Array<string | number | null>>; summary: number | null } {
-  const { columns, labels, criteria, includeZeroMovementDays = false, staffList } = params;
+  const {
+    columns,
+    labels,
+    criteria,
+    includeZeroMovementDays = false,
+    staffList,
+    zeroedMap = {},
+  } = params;
 
   const nameByUser = new Map<string, string>();
   for (const member of staffList) {
@@ -208,6 +387,41 @@ function buildTableRowsFromStaffSheet(params: {
     if (rep.userId && !nameByUser.has(rep.userId)) {
       nameByUser.set(rep.userId, rep.userId);
     }
+  }
+
+  const cumulativeByUser = new Map<
+    string,
+    { totalAdvance: number; totalRepaid: number; lastPaymentDate: string | null }
+  >();
+  for (const rec of allRecords) {
+    const uid = String(rec.userId ?? "").trim();
+    if (!uid) continue;
+    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+    if (adv <= 0) continue;
+    const cur = cumulativeByUser.get(uid) ?? {
+      totalAdvance: 0,
+      totalRepaid: 0,
+      lastPaymentDate: null,
+    };
+    cur.totalAdvance = roundToTwoDecimals(cur.totalAdvance + adv);
+    cumulativeByUser.set(uid, cur);
+  }
+  for (const rep of repayEntries) {
+    const uid = String(rep.userId ?? "").trim();
+    if (!uid) continue;
+    const amt = roundToTwoDecimals(Number(rep.amount) || 0);
+    if (amt <= 0) continue;
+    const d = normalizeIsoDate(rep.date || "");
+    const cur = cumulativeByUser.get(uid) ?? {
+      totalAdvance: 0,
+      totalRepaid: 0,
+      lastPaymentDate: null,
+    };
+    cur.totalRepaid = roundToTwoDecimals(cur.totalRepaid + amt);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && (!cur.lastPaymentDate || d > cur.lastPaymentDate)) {
+      cur.lastPaymentDate = d;
+    }
+    cumulativeByUser.set(uid, cur);
   }
 
   interface GroupedEntry {
@@ -285,6 +499,24 @@ function buildTableRowsFromStaffSheet(params: {
   let totalSummary = 0;
 
   const rows = filteredEntries.map((entry) => {
+    const cum = cumulativeByUser.get(entry.userId);
+    const totalAdv = cum?.totalAdvance ?? entry.advance;
+    const totalRep = cum?.totalRepaid ?? entry.repaid;
+    const rawRem = roundToTwoDecimals(totalAdv - totalRep);
+    const remaining = rawRem > 0 ? rawRem : 0;
+    const isZeroed = Boolean(zeroedMap[entry.userId]);
+    const isLastPaymentDay =
+      totalAdv > 0 &&
+      remaining === 0 &&
+      cum?.lastPaymentDate !== null &&
+      cum?.lastPaymentDate === entry.date;
+
+    const statusLabel = isZeroed
+      ? "تم سداد السلفة (تم التصفير)"
+      : isLastPaymentDay && entry.repaid > 0
+        ? "تم سداد السلفة — جاهز للتصفير"
+        : "";
+
     const cells = columns.map((col, idx) => {
       const key = String(col.key ?? "").toLowerCase();
       const lbl = String(labels?.[idx] ?? "").toLowerCase();
@@ -349,11 +581,15 @@ function buildTableRowsFromStaffSheet(params: {
         lbl.includes("باقي") ||
         lbl.includes("الصافي")
       ) {
-        return roundToTwoDecimals(entry.advance - entry.repaid);
+        return isZeroed ? 0 : remaining;
+      }
+
+      if (key.includes("status") || key.includes("state") || lbl.includes("الحالة")) {
+        return statusLabel;
       }
 
       if (key.includes("note") || lbl.includes("ملاحظ")) {
-        return entry.note;
+        return statusLabel ? [entry.note, statusLabel].filter(Boolean).join(" | ") : entry.note;
       }
 
       if (col.kind === "qty" || col.kind === "int" || col.kind === "percent") {
@@ -377,8 +613,9 @@ function syncViewWithStaffSheet(params: {
   filters: FilterState;
   request?: ReportRequest;
   staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
+  zeroedMap?: Record<string, ZeroedAdvanceRecord>;
 }): View {
-  const { view, filters, request, staffList } = params;
+  const { view, filters, request, staffList, zeroedMap = {} } = params;
   const criteria = parseFilterCriteria(filters, request);
   const built = buildTableRowsFromStaffSheet({
     columns: view.report.table.columns,
@@ -386,6 +623,7 @@ function syncViewWithStaffSheet(params: {
     criteria,
     includeZeroMovementDays: false,
     staffList,
+    zeroedMap,
   });
 
   return {
@@ -412,7 +650,7 @@ function downloadCsvTable(params: {
     `"${toWesternDigits(String(val ?? "")).replace(/"/g, '""')}"`;
 
   const lines: string[] = [
-    `﻿${escapeCsv(title)}`,
+    `\ufeff${escapeCsv(title)}`,
     headers.map(escapeCsv).join(","),
     ...rows.map((r) => headers.map((_, idx) => escapeCsv(r[idx] ?? "")).join(",")),
   ];
@@ -960,14 +1198,22 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const [params] = useSearchParams();
   const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
   const [sheetTick, setSheetTick] = useState<number>(0);
+  const [zeroedMap, setZeroedMap] = useState<Record<string, ZeroedAdvanceRecord>>(() =>
+    readZeroedAdvances(),
+  );
   const staff = useStaff();
 
   useEffect(() => {
     const handleSync = () => {
       setSheetTick((prev) => prev + 1);
+      setZeroedMap(readZeroedAdvances());
     };
     const handleStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.includes("dzbuild_staff_") || e.key.includes("attendance")) {
+      if (
+        !e.key ||
+        e.key.includes("dzbuild_staff_") ||
+        e.key.includes("attendance")
+      ) {
         handleSync();
       }
     };
@@ -981,21 +1227,53 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     };
   }, []);
 
+  const handleZeroAdvance = useCallback((summary: AdvanceSettlementSummary) => {
+    setZeroedMap((prev) => {
+      const next: Record<string, ZeroedAdvanceRecord> = {
+        ...prev,
+        [summary.userId]: {
+          userId: summary.userId,
+          settledDate: summary.lastPaymentDate || todayDateString(),
+          zeroedAt: new Date().toISOString(),
+          totalAdvance: summary.totalAdvance,
+          totalRepaid: summary.totalRepaid,
+        },
+      };
+      writeZeroedAdvances(next);
+      return next;
+    });
+    setSheetTick((prev) => prev + 1);
+    toast.success(`تم تصفير سلفة ${summary.employeeName} بعد اكتمال السداد`);
+  }, []);
+
   const request = requestOf(info, filters);
   const report = useReport(request ? { ...request, lang } : null);
   const missing = missingFilter(info, filters);
+  const isAdvanceReport = isAdvanceReportKind(info.kind);
 
   const view = useMemo(() => {
     void sheetTick;
     if (!request || !report.data) return undefined;
-    if (!isAdvanceReportKind(info.kind)) return report.data;
+    if (!isAdvanceReport) return report.data;
     return syncViewWithStaffSheet({
       view: report.data,
       filters,
       request,
       staffList: staff.data ?? [],
+      zeroedMap,
     });
-  }, [filters, info.kind, report.data, request, sheetTick, staff.data]);
+  }, [filters, isAdvanceReport, report.data, request, sheetTick, staff.data, zeroedMap]);
+
+  const settlementSummaries = useMemo(() => {
+    void sheetTick;
+    if (!isAdvanceReport) return [];
+    const criteria = parseFilterCriteria(filters, request);
+    return computeEmployeeAdvanceSettlements({
+      criteria,
+      staffList: staff.data ?? [],
+      zeroedMap,
+    });
+  }, [filters, isAdvanceReport, request, sheetTick, staff.data, zeroedMap]);
 
   let body = null;
   if (missing) {
@@ -1018,6 +1296,9 @@ function ReportScreen({ info }: { info: ReportInfo }) {
         filters={filters}
         title={info.title}
         staffList={staff.data ?? []}
+        isAdvanceReport={isAdvanceReport}
+        settlementSummaries={settlementSummaries}
+        onZeroAdvance={handleZeroAdvance}
       />
     );
   } else if (request) {
@@ -1043,12 +1324,18 @@ function ReportBody({
   filters,
   title,
   staffList,
+  isAdvanceReport,
+  settlementSummaries,
+  onZeroAdvance,
 }: {
   view: View;
   request: ReportRequest;
   filters: FilterState;
   title: string;
   staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
+  isAdvanceReport: boolean;
+  settlementSummaries: AdvanceSettlementSummary[];
+  onZeroAdvance: (summary: AdvanceSettlementSummary) => void;
 }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -1069,6 +1356,11 @@ function ReportBody({
     if (baseCriteria.from) setCustomFrom(baseCriteria.from);
     if (baseCriteria.to) setCustomTo(baseCriteria.to);
   }, [baseCriteria.from, baseCriteria.to]);
+
+  const settledTodayItems = useMemo(
+    () => settlementSummaries.filter((s) => s.isSettledOnLastPaymentDay || s.isZeroed),
+    [settlementSummaries],
+  );
 
   const resolveScopedSnapshot = (): {
     scopeLabel: string;
@@ -1247,6 +1539,13 @@ function ReportBody({
     toast.success("تم تجهيز ملف PDF بنجاح");
   };
 
+  const exportMenuProps = {
+    target: { kind: "report", request },
+    onExcel: handleExportExcel,
+    onCsv: handleExportCsv,
+    onPdf: handleExportPdf,
+  } as Record<string, unknown>;
+
   return (
     <div ref={containerRef} className="flex flex-col gap-4">
       {chart ? (
@@ -1268,6 +1567,46 @@ function ReportBody({
         <p role="status" className="rounded-control border border-warn bg-warn-soft p-3 text-warn">
           {t("reports:truncated", { rows: formatNumber(view.report.table.rows.length, lang) })}
         </p>
+      ) : null}
+
+      {isAdvanceReport && settledTodayItems.length > 0 ? (
+        <div
+          dir="rtl"
+          className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3"
+        >
+          <div className="text-xs font-bold text-ink-2">
+            إغلاق وتصفير السلف المكتملة في يوم آخر سداد:
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {settledTodayItems.map((item) => (
+              <div
+                key={item.userId}
+                className="inline-flex items-center gap-2 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-xs"
+              >
+                <span className="font-bold text-ink">{item.employeeName}</span>
+                <span className="font-semibold text-emerald-700">تم سداد السلفة</span>
+                {item.lastPaymentDate ? (
+                  <span className="text-ink-2" dir="ltr">
+                    ({item.lastPaymentDate})
+                  </span>
+                ) : null}
+                {item.isZeroed ? (
+                  <span className="rounded bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
+                    تم تصفير السلفة
+                  </span>
+                ) : item.canZeroAdvance ? (
+                  <button
+                    type="button"
+                    onClick={() => onZeroAdvance(item)}
+                    className="rounded bg-emerald-700 px-2.5 py-1 font-bold text-white hover:bg-emerald-800"
+                  >
+                    تصفير السلفة
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface p-3">
@@ -1318,12 +1657,7 @@ function ReportBody({
           >
             <span>تصدير صورة PNG</span>
           </button>
-          <ExportMenu
-            target={{ kind: "report", request }}
-            onExcel={handleExportExcel}
-            onCsv={handleExportCsv}
-            onPdf={handleExportPdf}
-          />
+          <ExportMenu {...(exportMenuProps as React.ComponentProps<typeof ExportMenu>)} />
         </div>
       </div>
 
