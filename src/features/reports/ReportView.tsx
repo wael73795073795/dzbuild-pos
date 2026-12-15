@@ -2,6 +2,7 @@ import { ArrowLeft, FileX } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
+import { toast } from "sonner";
 import { type BarRow, BarChart } from "@/components/bar-chart";
 import { formatCell } from "@/components/data-table/cells";
 import { ExportMenu } from "@/components/data-table/export-menu";
@@ -11,6 +12,7 @@ import { Splash } from "@/components/splash";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
   ATTENDANCE_UPDATED_EVENT,
+  formatExactDecimal,
   formatWeekdayArabic,
   readAllAttendanceRecords,
   roundToTwoDecimals,
@@ -174,6 +176,10 @@ function matchesUserCriteria(
   return uidLower === userFilter || uidLower.includes(userFilter) || nameLower.includes(userFilter);
 }
 
+/**
+ * Keeps advances cumulative (sum of advances), keeps repaid separate (sum of repayments),
+ * and computes remaining = advances - repaid without mutating or reducing historical advances.
+ */
 function buildTableRowsFromStaffSheet(params: {
   columns: readonly TableColumn[];
   labels: readonly string[];
@@ -270,7 +276,9 @@ function buildTableRowsFromStaffSheet(params: {
     .filter((e) =>
       includeZeroMovementDays
         ? true
-        : roundToTwoDecimals(e.advance) > 0 || roundToTwoDecimals(e.repaid) > 0,
+        : roundToTwoDecimals(e.advance) > 0 ||
+          roundToTwoDecimals(e.repaid) > 0 ||
+          roundToTwoDecimals(e.deduction) > 0,
     )
     .sort((a, b) => a.date.localeCompare(b.date) || a.employeeName.localeCompare(b.employeeName, "ar"));
 
@@ -295,12 +303,12 @@ function buildTableRowsFromStaffSheet(params: {
         return entry.employeeName;
       }
 
-      if (key.includes("date") || key.includes("day") || lbl.includes("التاريخ") || lbl.includes("اليوم")) {
-        return entry.date;
-      }
-
       if (key.includes("weekday") || lbl.includes("اليوم")) {
         return formatWeekdayArabic(entry.date) || "";
+      }
+
+      if (key.includes("date") || key.includes("day") || lbl.includes("التاريخ")) {
+        return entry.date;
       }
 
       if (
@@ -393,13 +401,387 @@ function syncViewWithStaffSheet(params: {
   };
 }
 
-function exportTableSnapshotAsPng(params: {
+function downloadCsvTable(params: {
+  title: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): void {
+  const { title, headers, rows, summaryRow } = params;
+  const escapeCsv = (val: string) =>
+    `"${toWesternDigits(String(val ?? "")).replace(/"/g, '""')}"`;
+
+  const lines: string[] = [
+    `﻿${escapeCsv(title)}`,
+    headers.map(escapeCsv).join(","),
+    ...rows.map((r) => headers.map((_, idx) => escapeCsv(r[idx] ?? "")).join(",")),
+  ];
+
+  if (summaryRow && summaryRow.length > 0) {
+    lines.push(headers.map((_, idx) => escapeCsv(summaryRow[idx] ?? "")).join(","));
+  }
+
+  const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `report-${todayDateString()}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function colLetter(index0: number): string {
+  let n = index0 + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c ^= bytes[i]!;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? (0xedb88320 ^ (c >>> 1)) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = entry.data;
+    const sum = crc32(data);
+
+    const localHeader = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(localHeader.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x21, true);
+    lv.setUint32(14, sum, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    localHeader.set(nameBytes, 30);
+    localParts.push(localHeader, data);
+
+    const centralHeader = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(centralHeader.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x21, true);
+    cv.setUint32(16, sum, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0x20, true);
+    cv.setUint32(42, offset, true);
+    centralHeader.set(nameBytes, 46);
+    centralParts.push(centralHeader);
+
+    offset += localHeader.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const out = new Uint8Array(offset + centralSize + eocd.length);
+  let pos = 0;
+  for (const part of localParts) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  for (const part of centralParts) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
+function xmlEscape(val: string | number): string {
+  return toWesternDigits(String(val ?? ""))
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function downloadExcelTable(params: {
   title: string;
   subtitle?: string;
   headers: string[];
   rows: string[][];
   summaryRow?: string[];
 }): void {
+  const { title, subtitle, headers, rows, summaryRow } = params;
+  const colCount = Math.max(headers.length, 1);
+  const lastCol = colLetter(colCount - 1);
+
+  const allRows: string[][] = [
+    [title],
+    ...(subtitle ? [[subtitle]] : []),
+    headers,
+    ...(rows.length > 0 ? rows : [headers.map((_, idx) => (idx === 0 ? "لا توجد بيانات" : ""))]),
+    ...(summaryRow && summaryRow.length > 0 ? [summaryRow] : []),
+  ];
+
+  const rowsXml = allRows
+    .map((rCells, rIdx) => {
+      const isTitle = rIdx === 0;
+      const isSub = Boolean(subtitle) && rIdx === 1;
+      const isHeader = rIdx === (subtitle ? 2 : 1);
+      const isSummary = Boolean(summaryRow && summaryRow.length > 0) && rIdx === allRows.length - 1;
+      const styleIdx = isTitle ? 1 : isSub ? 2 : isHeader ? 3 : isSummary ? 4 : 0;
+
+      const cellsXml = Array.from({ length: colCount }, (_, cIdx) => {
+        const ref = `${colLetter(cIdx)}${rIdx + 1}`;
+        const raw = toWesternDigits(String(rCells[cIdx] ?? "")).trim();
+        const numericCandidate = Number(raw.replace(/,/g, ""));
+        const useNumber =
+          !isTitle &&
+          !isSub &&
+          !isHeader &&
+          raw !== "" &&
+          /^-?\d+(?:\.\d+)?$/.test(raw.replace(/,/g, "")) &&
+          Number.isFinite(numericCandidate);
+
+        if (useNumber) {
+          return `<c r="${ref}" s="${isSummary ? 5 : 6}"><v>${numericCandidate}</v></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t>${xmlEscape(raw)}</t></is></c>`;
+      }).join("");
+
+      return `<row r="${rIdx + 1}" ht="${isTitle ? 32 : 24}" customHeight="1">${cellsXml}</row>`;
+    })
+    .join("");
+
+  const colsXml = Array.from(
+    { length: colCount },
+    (_, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="22" customWidth="1"/>`,
+  ).join("");
+
+  const mergeList: string[] = [`A1:${lastCol}1`];
+  if (subtitle) mergeList.push(`A2:${lastCol}2`);
+
+  const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews><sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/></sheetViews>
+  <cols>${colsXml}</cols>
+  <sheetData>${rowsXml}</sheetData>
+  <mergeCells count="${mergeList.length}">${mergeList.map((m) => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>
+</worksheet>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>
+  <fonts count="5">
+    <font><sz val="10"/><name val="Tahoma"/></font>
+    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
+    <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
+    <font><b/><sz val="10"/><color rgb="FF047857"/><name val="Tahoma"/></font>
+  </fonts>
+  <fills count="6">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F4C81"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left style="none"/><right style="none"/><top style="none"/><bottom style="none"/></border>
+    <border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom></border>
+  </borders>
+  <cellXfs count="7">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="5" borderId="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="4" fillId="5" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="التقرير" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const enc = new TextEncoder();
+  const zipBytes = buildStoredZip([
+    { name: "[Content_Types].xml", data: enc.encode(contentTypesXml) },
+    { name: "_rels/.rels", data: enc.encode(rootRelsXml) },
+    { name: "xl/workbook.xml", data: enc.encode(workbookXml) },
+    { name: "xl/_rels/workbook.xml.rels", data: enc.encode(workbookRelsXml) },
+    { name: "xl/styles.xml", data: enc.encode(stylesXml) },
+    { name: "xl/worksheets/sheet1.xml", data: enc.encode(worksheetXml) },
+  ]);
+
+  const blob = new Blob([zipBytes as unknown as BlobPart], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `report-${todayDateString()}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportTableSnapshotAsPdf(params: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): void {
+  const { title, subtitle, headers, rows, summaryRow } = params;
+  const esc = (v: string) =>
+    toWesternDigits(String(v ?? ""))
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  const bodyHtml =
+    rows.length === 0
+      ? `<tr><td colspan="${Math.max(headers.length, 1)}" style="padding:12px;color:#64748b;">لا توجد بيانات</td></tr>`
+      : rows
+          .map(
+            (r) =>
+              `<tr>${headers.map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`,
+          )
+          .join("");
+
+  const footHtml =
+    summaryRow && summaryRow.length > 0
+      ? `<tfoot><tr>${headers
+          .map((_, idx) => `<td>${esc(summaryRow[idx] ?? "")}</td>`)
+          .join("")}</tr></tfoot>`
+      : "";
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>${esc(title)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; }
+    h1 { font-size: 17px; margin: 0 0 4px; color: #1e3a5f; }
+    p.sub { font-size: 12px; color: #475569; margin: 0 0 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: center; }
+    thead th { background: #0f4c81; color: #ffffff; font-weight: bold; }
+    tfoot td { background: #dcfce7; color: #047857; font-weight: bold; border-top: 2px solid #1e3a5f; }
+  </style>
+</head>
+<body>
+  <h1>${esc(title)}</h1>
+  ${subtitle ? `<p class="sub">${esc(subtitle)}</p>` : ""}
+  <table>
+    <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+    <tbody>${bodyHtml}</tbody>
+    ${footHtml}
+  </table>
+</body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.setAttribute("aria-hidden", "true");
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (doc && iframe.contentWindow) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      }
+    }, 200);
+    return;
+  }
+  if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+}
+
+function exportTableSnapshotAsPng(params: {
+  title: string;
+  subtitle?: string;
+  headers: string[];
+  rows: string[][];
+  summaryRow?: string[];
+}): boolean {
   const { title, subtitle, headers, rows, summaryRow } = params;
   const colCount = Math.max(headers.length, 1);
   const colWidth = 175;
@@ -422,7 +804,7 @@ function exportTableSnapshotAsPng(params: {
   canvas.width = width * scale;
   canvas.height = height * scale;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return false;
 
   ctx.scale(scale, scale);
   ctx.fillStyle = "#f8fafc";
@@ -447,7 +829,7 @@ function exportTableSnapshotAsPng(params: {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    let label = text;
+    let label = toWesternDigits(text);
     const maxW = Math.max(12, w - 10);
     if (ctx.measureText(label).width > maxW) {
       while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) {
@@ -533,6 +915,7 @@ function exportTableSnapshotAsPng(params: {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  return true;
 }
 
 export function ReportView() {
@@ -813,13 +1196,55 @@ function ReportBody({
   const handleExportPng = () => {
     const snap = resolveScopedSnapshot();
     const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
-    exportTableSnapshotAsPng({
+    const ok = exportTableSnapshotAsPng({
       title,
       subtitle: fullSubtitle,
       headers: snap.headers,
       rows: snap.rows,
       summaryRow: snap.summaryRow,
     });
+    if (ok) {
+      toast.success("تم حفظ الصورة بنجاح");
+    } else {
+      toast.error("تعذر حفظ الصورة");
+    }
+  };
+
+  const handleExportExcel = () => {
+    const snap = resolveScopedSnapshot();
+    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
+    downloadExcelTable({
+      title,
+      subtitle: fullSubtitle,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+    toast.success("تم تصدير ملف Excel بنجاح");
+  };
+
+  const handleExportCsv = () => {
+    const snap = resolveScopedSnapshot();
+    downloadCsvTable({
+      title,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+    toast.success("تم تصدير ملف CSV بنجاح");
+  };
+
+  const handleExportPdf = () => {
+    const snap = resolveScopedSnapshot();
+    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
+    exportTableSnapshotAsPdf({
+      title,
+      subtitle: fullSubtitle,
+      headers: snap.headers,
+      rows: snap.rows,
+      summaryRow: snap.summaryRow,
+    });
+    toast.success("تم تجهيز ملف PDF بنجاح");
   };
 
   return (
@@ -893,11 +1318,19 @@ function ReportBody({
           >
             <span>تصدير صورة PNG</span>
           </button>
-          <ExportMenu target={{ kind: "report", request }} />
+          <ExportMenu
+            target={{ kind: "report", request }}
+            onExcel={handleExportExcel}
+            onCsv={handleExportCsv}
+            onPdf={handleExportPdf}
+          />
         </div>
       </div>
 
       <ReportTable view={view} />
+      <p className="text-xs text-ink-2">
+        إجمالي السلف المعروضة: <bdi dir="ltr">{formatExactDecimal(view.report.table.rows.length)}</bdi> سجل
+      </p>
     </div>
   );
 }
