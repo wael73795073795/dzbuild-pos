@@ -1267,7 +1267,7 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const settlementSummaries = useMemo(() => {
     void sheetTick;
     if (!isAdvanceReport) return [];
-    const criteria = parseFilterCriteria(filters, request);
+    const criteria = parseFilterCriteria(filters, request ?? undefined);
     return computeEmployeeAdvanceSettlements({
       criteria,
       staffList: staff.data ?? [],
