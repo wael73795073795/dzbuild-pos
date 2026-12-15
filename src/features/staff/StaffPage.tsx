@@ -519,12 +519,22 @@ function EmployeeFile({
     readSignedMoneyMap(PAID_SALARY_STORAGE_KEY),
   );
 
+  const monthRepaidEntries = useMemo(
+    () =>
+      repayLedger.filter(
+        (entry: RepayLedgerEntry) =>
+          entry.userId === employee.userId && entry.date.startsWith(selectedMonth),
+      ),
+    [employee.userId, repayLedger, selectedMonth],
+  );
+
   const monthRepaidAmount = useMemo(() => {
-    const sum = repayLedger
-      .filter((entry) => entry.userId === employee.userId && entry.date.startsWith(selectedMonth))
-      .reduce((acc, entry) => acc + entry.amount, 0);
+    const sum = monthRepaidEntries.reduce(
+      (acc: number, entry: RepayLedgerEntry) => acc + entry.amount,
+      0,
+    );
     return roundToTwoDecimals(sum);
-  }, [employee.userId, repayLedger, selectedMonth]);
+  }, [monthRepaidEntries]);
 
   useEffect(() => {
     const syncShift = (event: Event) => {
@@ -582,10 +592,6 @@ function EmployeeFile({
     setEmployeeShiftState(normalizeEmployeeShift(nextShift));
   };
 
-  /**
-   * Keeps advances cumulative ("المصروف مقدماً"), records repayments separately in repayLedger ("المسدد"),
-   * and lets "الباقي" equal advances minus repaid without reducing or altering recorded advances.
-   */
   const applyQuickActionToSheet = (
     kind: "advance" | "repay" | "deduct",
     amount: number,
@@ -712,6 +718,7 @@ function EmployeeFile({
         repaidLedger={repayLedger}
         onRepayLedgerChange={setRepayLedger}
         repaidAmountForMonth={monthRepaidAmount}
+        monthRepaidEntries={monthRepaidEntries}
         selectedMonth={selectedMonth}
         onSelectedMonthChange={setSelectedMonth}
         activeDate={sheetDateInput}
@@ -2009,6 +2016,7 @@ function AttendanceSheetCard({
   repaidLedger,
   onRepayLedgerChange,
   repaidAmountForMonth,
+  monthRepaidEntries,
   selectedMonth,
   onSelectedMonthChange,
   activeDate,
@@ -2025,6 +2033,7 @@ function AttendanceSheetCard({
   repaidLedger: RepayLedgerEntry[];
   onRepayLedgerChange: (next: RepayLedgerEntry[]) => void;
   repaidAmountForMonth: number;
+  monthRepaidEntries: RepayLedgerEntry[];
   selectedMonth: string;
   onSelectedMonthChange: (nextMonth: string) => void;
   activeDate: string;
@@ -2178,6 +2187,16 @@ function AttendanceSheetCard({
     () => roundToTwoDecimals(repaidAmountForMonth),
     [repaidAmountForMonth],
   );
+
+  const lastRepaymentDate = useMemo(() => {
+    let latest: string | null = null;
+    for (const entry of monthRepaidEntries) {
+      if (entry.date && (!latest || entry.date > latest)) {
+        latest = entry.date;
+      }
+    }
+    return latest;
+  }, [monthRepaidEntries]);
 
   const remainingAdvancesBalance = useMemo(
     () => roundToTwoDecimals(totalAdvancesCumulative - totalRepaidCumulative),
@@ -2421,7 +2440,9 @@ function AttendanceSheetCard({
 
     const inScope = (d: string) => d >= fromDate && d <= toDate;
     const nextRecords = records.filter((r) => !(r.userId === employee.userId && inScope(r.date)));
-    const nextRepay = repayLedger.filter((entry) => !(entry.userId === employee.userId && inScope(entry.date)));
+    const nextRepay = repayLedger.filter(
+      (entry: RepayLedgerEntry) => !(entry.userId === employee.userId && inScope(entry.date)),
+    );
 
     writeAllAttendanceRecords(nextRecords);
     writeRepayLedger(nextRepay);
@@ -3012,6 +3033,11 @@ function AttendanceSheetCard({
           <div className="mt-1 text-lg font-bold tabular-nums text-emerald-600">
             <bdi dir="ltr">{formatExactDecimal(totalRepaidCumulative)}</bdi>
           </div>
+          {lastRepaymentDate ? (
+            <div className="mt-0.5 text-[11px] text-ink-2">
+              آخر سداد: <bdi dir="ltr">{lastRepaymentDate}</bdi>
+            </div>
+          ) : null}
         </div>
         <div className="rounded-control border border-line bg-surface p-3">
           <div className="text-xs text-ink-2">الباقي (المصروف مقدماً − المسدد)</div>
