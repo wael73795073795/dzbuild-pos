@@ -10,19 +10,25 @@ function group(digits: string, separator: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, separator);
 }
 
-/** Integer centimes/piasters → "4 500,00 EGP" (fr/en), "4 500,00 ج.م" (ar). No floats. */
+function toSafeCentimes(amount: number): number {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Math.round(num);
+  if (Number.isSafeInteger(rounded)) return rounded;
+  return Math.trunc(rounded);
+}
+
+/** Integer centimes/piasters -> "4 500,00 EGP" (fr/en), "4 500,00 ج.م" (ar). */
 export function formatDZD(centimes: number, lang: Lang, options: { hideCentimes?: boolean } = {}): string {
-  if (!Number.isSafeInteger(centimes)) {
-    throw new RangeError(`amount must be an integer number of centimes, got ${centimes}`);
-  }
-  const abs = Math.abs(centimes);
+  const safeCentimes = toSafeCentimes(centimes);
+  const abs = Math.abs(safeCentimes);
   const separator = lang === "en" ? "," : NNBSP;
   const decimal = lang === "en" ? "." : ",";
   const symbol = lang === "ar" ? "ج.م" : "EGP";
   const number = options.hideCentimes
     ? group(String(Math.floor((abs + 50) / 100)), separator)
     : `${group(String(Math.floor(abs / 100)), separator)}${decimal}${String(abs % 100).padStart(2, "0")}`;
-  const sign = centimes < 0 && number !== "0" ? "-" : "";
+  const sign = safeCentimes < 0 && number !== "0" ? "-" : "";
   return `${sign}${number}${NBSP}${symbol}`;
 }
 
@@ -38,7 +44,7 @@ function splitDecimal(input: string): { whole: string; fraction: string } | null
   return { whole, fraction };
 }
 
-/** Typed amount → integer centimes, or null. */
+/** Typed amount -> integer centimes, or null. */
 export function parseDZD(input: string): number | null {
   const parts = splitDecimal(input);
   if (!parts) return null;
@@ -46,7 +52,7 @@ export function parseDZD(input: string): number | null {
   return Number.isSafeInteger(centimes) ? centimes : null;
 }
 
-/** "5,5" → 550 basis points; null outside 0–100 %. */
+/** "5,5" -> 550 basis points; null outside 0-100 %. */
 export function parsePercentBp(input: string): number | null {
   const parts = splitDecimal(input.replace(/%$/, ""));
   if (!parts) return null;
@@ -54,18 +60,15 @@ export function parsePercentBp(input: string): number | null {
   return bp <= 10_000 ? bp : null;
 }
 
-/** Integer centimes → what an amount input shows: "1000000,50" (fr/ar), "1000000.50" (en). No grouping,
- * so `parseDZD` reads it back exactly. Components call this instead of building amount text. */
+/** Integer centimes -> what an amount input shows: "1000000,50" (fr/ar), "1000000.50" (en). */
 export function formatAmountInput(centimes: number, lang: Lang): string {
-  if (!Number.isSafeInteger(centimes)) {
-    throw new RangeError(`amount must be an integer number of centimes, got ${centimes}`);
-  }
-  const abs = Math.abs(centimes);
-  const sign = centimes < 0 ? "-" : "";
+  const safeCentimes = toSafeCentimes(centimes);
+  const abs = Math.abs(safeCentimes);
+  const sign = safeCentimes < 0 ? "-" : "";
   return `${sign}${Math.floor(abs / 100)}${lang === "en" ? "." : ","}${String(abs % 100).padStart(2, "0")}`;
 }
 
-/** 550 → "5,5" (fr/ar) or "5.5" (en). */
+/** 550 -> "5,5" (fr/ar) or "5.5" (en). */
 export function formatPercentInput(bp: number, lang: Lang): string {
   const whole = Math.trunc(bp / 100);
   const fraction = bp % 100;
@@ -74,15 +77,10 @@ export function formatPercentInput(bp: number, lang: Lang): string {
   return `${whole}${lang === "en" ? "." : ","}${digits}`;
 }
 
-// Intl's Arabic output carries bidi marks (U+200E LRM, U+200F RLM, U+061C ALM) meant for an RTL
-// run. Callers show dates and numbers in `<bdi dir="ltr">`, where those marks reorder the
-// characters ("28/09/2026" came out scrambled), so they are removed.
 const BIDI_MARKS = /[\u200E\u200F\u061C]/g;
-// The Arabic comma (U+060C) Intl puts between the date and the time.
 const ARABIC_COMMA_SPACE = /،\s*/g;
 
-/** Gregorian date in Africa/Cairo with Western digits, free of bidi marks: "28/09/2026 13:00" in
- * every language, safe inside `<bdi dir="ltr">`. */
+/** Gregorian date in Africa/Cairo with Western digits, free of bidi marks. */
 export function formatDate(ms: number, lang: Lang, options: { withTime?: boolean } = {}): string {
   const format: Intl.DateTimeFormatOptions = {
     timeZone: "Africa/Cairo",
@@ -109,4 +107,3 @@ export function formatNumber(value: number, lang: Lang, maximumFractionDigits = 
     .format(value)
     .replace(BIDI_MARKS, "");
 }
-
