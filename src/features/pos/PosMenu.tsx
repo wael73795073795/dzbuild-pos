@@ -35,6 +35,7 @@ import { ariaKey, keyLabel } from "@/lib/key-map";
 import { localizedName } from "@/lib/names";
 import {
   getAllRegisteredPlugins,
+  hasPluginPermission,
   PLUGINS_CHANGED_EVENT,
   resetPluginSettings,
   updatePluginSettings,
@@ -44,6 +45,8 @@ import type { RegisteredPlugin } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
 import { useCart } from "./cart-store";
 import type { PosContext } from "./PosDialogs";
+
+export const POS_MENU_ICONS_PERMISSION = "pos.menu.icons.customize";
 
 export type PosCardShape = "auto" | "square" | "circle";
 
@@ -299,7 +302,8 @@ export function PosMenu({
   const unseenOrders = cloudStatus?.unseenOrders ?? 0;
   const pluginsLabel = "الإضافات";
 
-  const isPluginActive = Boolean(menuPlugin?.state.enabled);
+  const canCustomizeMenu = hasPluginPermission(activeSession, POS_MENU_ICONS_PERMISSION);
+  const isPluginActive = Boolean(menuPlugin?.state.enabled) && canCustomizeMenu;
   const pluginCfg = useMemo(() => parseMenuPluginSettings(menuPlugin), [menuPlugin]);
 
   const orderedShortcuts = useMemo(() => {
