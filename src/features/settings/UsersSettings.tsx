@@ -11,7 +11,7 @@ import {
   UserCheck,
   UserX,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Avatar, readUserAvatarsMap, writeUserAvatar } from "@/components/avatar";
@@ -172,6 +172,9 @@ function writeShowBarcodeDigits(show: boolean): void {
 }
 
 function renderOwnerBarcodePngDataUrl(code: string, showDigits: boolean): string {
+  if (typeof document === "undefined") {
+    throw new Error("Document unavailable");
+  }
   const { bars, totalWidth, height } = buildBarcodeGeometry(code);
   const scale = 3;
   const quietZone = 48;
@@ -233,7 +236,7 @@ function NumericScaleBarcode({ code, showDigits }: { code: string; showDigits: b
         <rect x="0" y="0" width={totalWidth} height={height} fill="#ffffff" />
         {bars.map((bar, idx) => (
           <rect
-            key={idx}
+            key={`${bar.x}-${idx}`}
             x={bar.x}
             y={0}
             width={bar.width}
@@ -394,7 +397,7 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
     canvas.height = maxSize;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      return await readFileAsDataURL(file);
+      return await readFileAsDataUrl(file);
     }
 
     ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
@@ -617,17 +620,26 @@ export function UsersSettings({ session }: { session: Session }) {
       ) : null}
       {editingUser ? (
         <UserDialog
+          key={editingUser === "new" ? "new" : editingUser.id}
           user={editingUser === "new" ? null : editingUser}
           roles={roles.data ?? []}
           onClose={() => setEditingUser(null)}
         />
       ) : null}
-      {pinUser ? <PinDialog user={pinUser} onClose={() => setPinUser(null)} /> : null}
+      {pinUser ? <PinDialog key={pinUser.id} user={pinUser} onClose={() => setPinUser(null)} /> : null}
       {editingRole ? (
-        <RoleDialog role={editingRole === "new" ? null : editingRole} onClose={() => setEditingRole(null)} />
+        <RoleDialog
+          key={editingRole === "new" ? "new" : editingRole.id}
+          role={editingRole === "new" ? null : editingRole}
+          onClose={() => setEditingRole(null)}
+        />
       ) : null}
-      {copyingUser ? <DuplicateUserDialog user={copyingUser} onClose={() => setCopyingUser(null)} /> : null}
-      {copyingRole ? <DuplicateRoleDialog role={copyingRole} onClose={() => setCopyingRole(null)} /> : null}
+      {copyingUser ? (
+        <DuplicateUserDialog key={copyingUser.id} user={copyingUser} onClose={() => setCopyingUser(null)} />
+      ) : null}
+      {copyingRole ? (
+        <DuplicateRoleDialog key={copyingRole.id} role={copyingRole} onClose={() => setCopyingRole(null)} />
+      ) : null}
     </div>
   );
 }
@@ -655,15 +667,23 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
   const mutation = user ? update : create;
   const errorOf = useFieldError(errors);
 
+  useEffect(() => {
+    setDisplayName(user?.displayName ?? "");
+    setUsername("");
+    setRoleId(user?.roleId ?? roles.find((r) => r.code === "cashier")?.id ?? roles[0]?.id ?? "");
+    setUserLang(user?.lang ?? lang);
+    setDiscount(formatPercentInput(user?.discountLimitBp ?? 0, lang));
+    setPin("");
+    setPinConfirm("");
+    setAvatarDraft(user ? getSavedAvatar(user.id) : null);
+    setErrors({});
+  }, [user, roles, lang]);
+
   const handleAvatarPick = async (file?: File) => {
     if (!file) return;
     try {
       const dataUrl = await fileToAvatarDataUrl(file);
       setAvatarDraft(dataUrl);
-      if (user) {
-        writeUserAvatar(user.id, dataUrl);
-        toast.success("تم حفظ صورة المستخدم");
-      }
     } catch {
       toast.error("تعذر تحميل الصورة");
     }
@@ -671,10 +691,6 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
 
   const handleAvatarRemove = () => {
     setAvatarDraft(null);
-    if (user) {
-      writeUserAvatar(user.id, null);
-      toast.success("تمت إزالة صورة المستخدم");
-    }
   };
 
   const save = () => {
@@ -701,9 +717,10 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
         { ...base, username: username.trim() === "" ? null : username.trim(), pin },
         {
           onSuccess: (created) => {
-            const createdRecord = created as unknown as Record<string, unknown> | undefined;
             const createdId =
-              createdRecord && typeof createdRecord.id === "string" ? createdRecord.id : null;
+              created && typeof created === "object" && "id" in created && typeof created.id === "string"
+                ? created.id
+                : null;
             if (createdId && avatarDraft) {
               writeUserAvatar(createdId, avatarDraft);
             }
