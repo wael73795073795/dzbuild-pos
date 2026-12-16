@@ -1,5 +1,5 @@
 import { ArrowLeft, FileX } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -1647,7 +1647,7 @@ function AdvancesRebuildScreen({
                   type="button"
                   onClick={() => setResetMode("custom_select_employee")}
                   className={`rounded-control px-3 py-1.5 font-bold ${
-                    resetMode !== "global"
+                    resetMode === "custom_select_employee" || resetMode === "custom_select_period"
                       ? "bg-brand text-white"
                       : "border border-line bg-surface text-ink"
                   }`}
