@@ -1086,7 +1086,7 @@ function AdvancesRebuildScreen({
       // All-time totals for settlement status
       let overallTaken = 0;
       let overallRepaid = 0;
-      let lastRepayDate: string | null = null;
+      let lastRepayDate = null as string | null;
       dayMap.forEach((mv, dStr) => {
         overallTaken = roundToTwoDecimals(overallTaken + mv.advancesTaken);
         overallRepaid = roundToTwoDecimals(overallRepaid + mv.advancesRepaid);
