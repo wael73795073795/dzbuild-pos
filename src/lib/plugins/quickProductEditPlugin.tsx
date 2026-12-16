@@ -49,35 +49,22 @@ function parseWholeOrDecimalPrice(raw: unknown): number | null {
   return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : null;
 }
 
-function normalizeMinorToMajor(num: number, raw: unknown, fallbackUnitPrice?: number): number {
-  const rawStr = typeof raw === "string" ? normalizeDigitsAndDecimal(raw) : "";
-  const hasDecimalPoint = rawStr.includes(".");
-
-  if (
-    typeof fallbackUnitPrice === "number" &&
-    Number.isFinite(fallbackUnitPrice) &&
-    fallbackUnitPrice > 0
-  ) {
-    const minorRatio = Math.abs(num / 100 - fallbackUnitPrice);
-    const directRatio = Math.abs(num - fallbackUnitPrice);
-    if (minorRatio < directRatio && Math.abs(num) >= 100) {
-      return Number((num / 100).toFixed(2));
-    }
-  }
-
-  if (Number.isInteger(num) && Math.abs(num) >= 100 && !hasDecimalPoint) {
-    return Number((num / 100).toFixed(2));
-  }
-
-  return Number(num.toFixed(2));
+function majorToMinorUnits(majorAmount: number): number {
+  return Math.round(majorAmount * 100);
 }
 
-function formatPriceForInput(raw: unknown, fallbackUnitPrice?: number): string {
+function minorToMajorUnits(minorAmount: number): number {
+  return Number((minorAmount / 100).toFixed(2));
+}
+
+function formatPriceForInput(raw: unknown, fallbackUnitPriceMinor?: number): string {
   if (raw === null || raw === undefined || String(raw).trim() === "") return "";
   const num = parseWholeOrDecimalPrice(raw);
   if (num !== null) {
-    const normalized = normalizeMinorToMajor(num, raw, fallbackUnitPrice);
-    return normalized.toFixed(2);
+    return minorToMajorUnits(num).toFixed(2);
+  }
+  if (typeof fallbackUnitPriceMinor === "number" && Number.isFinite(fallbackUnitPriceMinor)) {
+    return minorToMajorUnits(fallbackUnitPriceMinor).toFixed(2);
   }
   return normalizeDigitsAndDecimal(String(raw));
 }
@@ -94,11 +81,11 @@ function getCostPriceValue(p: Product): string {
   return formatPriceForInput(val);
 }
 
-function isEditableTarget(el: EventTarget | null): boolean {
-  if (!(el instanceof HTMLElement)) return false;
-  const tag = el.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return el.isContentEditable;
+function isPhysicalCtrlE(e: KeyboardEvent): boolean {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.code === "KeyE" || e.keyCode === 69) return true;
+  const k = e.key;
+  return k === "e" || k === "E" || k === "ث";
 }
 
 function QuickEditRenderer({ host }: PluginSlotViewProps) {
@@ -127,6 +114,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
   const sellRef = useRef<HTMLInputElement>(null);
   const costRef = useRef<HTMLInputElement>(null);
   const yesRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const hasSelectedCartProduct =
     selected !== null &&
@@ -199,8 +188,9 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     setProduct(null);
     setCartIndex(null);
 
-    const idx = selected ?? -1;
-    const line = idx >= 0 ? lines[idx] : undefined;
+    const cartState = useCart.getState();
+    const idx = cartState.selected ?? -1;
+    const line = idx >= 0 ? cartState.lines[idx] : undefined;
     setOpen(true);
     focusBarcodeSoon();
 
@@ -211,27 +201,37 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
           : undefined;
       void loadProductById(line.line.productId, idx, "barcode", unitPrice);
     }
-  }, [focusBarcodeSoon, lines, loadProductById, selected]);
+  }, [focusBarcodeSoon, loadProductById]);
 
-  // Global physical shortcut: Ctrl+E (e.code === "KeyE") opens the dialog regardless of keyboard layout
+  const openDialogRef = useRef(openDialog);
+  openDialogRef.current = openDialog;
+
+  // Global physical shortcut: Ctrl+E (physical key E / keyCode 69 / Arabic ث) opens the dialog
+  // even when focus is inside the POS quick barcode input or anywhere else on the screen.
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      const isPhysicalCtrlE =
-        e.ctrlKey && !e.altKey && !e.metaKey && e.code === "KeyE";
-      if (!isPhysicalCtrlE) return;
-
-      if (open) return;
-      if (isEditableTarget(e.target)) return;
+      if (!isPhysicalCtrlE(e)) return;
+      if (e.repeat) return;
 
       e.preventDefault();
       e.stopPropagation();
-      openDialog();
+      e.stopImmediatePropagation();
+
+      if (openRef.current) {
+        focusBarcodeSoon();
+        return;
+      }
+
+      openDialogRef.current();
     };
 
-    window.addEventListener("keydown", onGlobalKeyDown, true);
-    return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
-  }, [open, openDialog]);
+    window.addEventListener("keydown", onGlobalKeyDown, { capture: true });
+    document.addEventListener("keydown", onGlobalKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+      document.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+    };
+  }, [focusBarcodeSoon]);
 
   const loadByBarcode = useCallback(
     async (overrideCode?: string) => {
@@ -289,31 +289,32 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
   const commitSave = useCallback(async () => {
     if (!product || saving) return;
-    const newSell = parseWholeOrDecimalPrice(sell);
-    const newCost = parseWholeOrDecimalPrice(cost);
+    const newSellMajor = parseWholeOrDecimalPrice(sell);
+    const newCostMajor = parseWholeOrDecimalPrice(cost);
 
-    if (newSell === null || newSell < 0) {
+    if (newSellMajor === null || newSellMajor < 0) {
       host.notify("أدخل سعر بيع صحيحاً", "error");
       sellRef.current?.focus();
       return;
     }
-    if (newCost === null || newCost < 0) {
+    if (newCostMajor === null || newCostMajor < 0) {
       host.notify("أدخل سعر شراء/تكلفة صحيحاً", "error");
       costRef.current?.focus();
       return;
     }
 
-    const formattedSell = Number(newSell.toFixed(2));
-    const formattedCost = Number(newCost.toFixed(2));
+    // Store & cart use integer minor units (piasters / cents = major * 100)
+    const sellMinor = majorToMinorUnits(newSellMajor);
+    const costMinor = majorToMinorUnits(newCostMajor);
 
     setSaving(true);
     try {
       const rec = product as unknown as Record<string, unknown>;
       const input = {
         ...(product as unknown as ProductInput),
-        sellPrice: formattedSell,
-        costPrice: formattedCost,
-        ...(typeof rec.purchasePrice === "number" ? { purchasePrice: formattedCost } : {}),
+        sellPrice: sellMinor,
+        costPrice: costMinor,
+        ...(typeof rec.purchasePrice === "number" ? { purchasePrice: costMinor } : {}),
       } as ProductInput;
 
       await commands.productsUpdate(product.id, input);
@@ -321,11 +322,11 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
       const currentLines = useCart.getState().lines;
       if (cartIndex !== null && currentLines[cartIndex]?.line.productId === product.id) {
-        useCart.getState().setUnitPrice(cartIndex, formattedSell);
+        useCart.getState().setUnitPrice(cartIndex, sellMinor);
       } else {
         currentLines.forEach((item, idx) => {
           if (item.line.productId === product.id) {
-            useCart.getState().setUnitPrice(idx, formattedSell);
+            useCart.getState().setUnitPrice(idx, sellMinor);
           }
         });
       }
@@ -718,7 +719,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 export const quickProductEditPlugin: PluginDefinition = {
   id: QUICK_PRODUCT_EDIT_PLUGIN_ID,
   name: "تغيير منتج سريع",
-  version: "1.6.0",
+  version: "1.6.2",
   author: "إضافة داخلية",
   description: "تعديل سريع لسعر البيع والتكلفة والمنتج في شاشة البيع",
   defaultEnabled: false,
