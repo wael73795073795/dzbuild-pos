@@ -5,8 +5,6 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { type BarRow, BarChart } from "@/components/bar-chart";
 import { formatCell } from "@/components/data-table/cells";
-import { ExportMenu } from "@/components/data-table/export-menu";
-import { ReportTable } from "@/components/data-table/report-table";
 import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
 import {
@@ -14,6 +12,7 @@ import {
   ATTENDANCE_UPDATED_EVENT,
   formatExactDecimal,
   formatWeekdayArabic,
+  getDaysInMonth,
   readAllAttendanceRecords,
   roundToTwoDecimals,
   todayDateString,
@@ -23,17 +22,19 @@ import { formatNumber } from "@/lib/format";
 import type { Lang } from "@/lib/i18n";
 import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import { useStaff } from "@/lib/ipc/staff";
-import type { ReportInfo, ReportRequest, ReportView as View, TableColumn } from "@/lib/ipc/types";
+import type { ReportInfo, ReportRequest, ReportView as View } from "@/lib/ipc/types";
 import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { type FilterState, ReportFilters, initialFilters, missingFilter, requestOf } from "./ReportFilters";
 
-/** Ranked names drawn at most (the table keeps every row). */
 const CHART_ROWS = 20;
 const STAFF_REPAY_LEDGER_KEY = "dzbuild_staff_repay_ledger_v1";
 const STAFF_ZEROED_ADVANCES_KEY = "dzbuild_staff_zeroed_advances_v1";
 
-type ExportScopeMode = "actual_days" | "full_month" | "custom_range";
+type PeriodFilterType = "today" | "week" | "month" | "year" | "custom";
+type DaysDisplayMode = "recorded_only" | "all_days";
+type ExportFormatKind = "image" | "excel" | "pdf";
+type ResetModeKind = "none" | "global" | "custom_select_employee" | "custom_select_period";
 
 interface RepayLedgerEntry {
   id: string;
@@ -52,10 +53,23 @@ interface ZeroedAdvanceRecord {
   totalRepaid: number;
 }
 
-interface AdvanceSettlementSummary {
+interface AdvanceRowItem {
+  key: string;
   userId: string;
   employeeName: string;
-  totalAdvance: number;
+  date: string;
+  weekday: string;
+  advancesTaken: number;
+  advancesRepaid: number;
+  remainingBalance: number;
+  note: string;
+  isEmptyDay?: boolean;
+}
+
+interface EmployeeAdvanceProfile {
+  userId: string;
+  employeeName: string;
+  totalAdvances: number;
   totalRepaid: number;
   remaining: number;
   lastPaymentDate: string | null;
@@ -63,6 +77,7 @@ interface AdvanceSettlementSummary {
   isSettledOnLastPaymentDay: boolean;
   isZeroed: boolean;
   canZeroAdvance: boolean;
+  dayRows: AdvanceRowItem[];
 }
 
 function normalizeIsoDate(raw: string): string {
@@ -90,6 +105,34 @@ function normalizeIsoDate(raw: string): string {
   return s;
 }
 
+function addDaysIso(isoDate: string, deltaDays: number): string {
+  const norm = normalizeIsoDate(isoDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(norm)) return isoDate;
+  const [y, m, d] = norm.split("-").map(Number);
+  const dt = new Date(y!, (m ?? 1) - 1, (d ?? 1) + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function enumerateDatesInRange(fromDate: string, toDate: string): string[] {
+  const a = normalizeIsoDate(fromDate);
+  const b = normalizeIsoDate(toDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a) || !/^\d{4}-\d{2}-\d{2}$/.test(b)) return [];
+  const start = a <= b ? a : b;
+  const end = a <= b ? b : a;
+  const out: string[] = [];
+  let cursor = start;
+  let guard = 0;
+  while (cursor <= end && guard < 370) {
+    out.push(cursor);
+    cursor = addDaysIso(cursor, 1);
+    guard++;
+  }
+  return out;
+}
+
 function readRepayLedger(): RepayLedgerEntry[] {
   if (typeof window === "undefined") return [];
   try {
@@ -113,6 +156,16 @@ function readRepayLedger(): RepayLedgerEntry[] {
   }
 }
 
+function writeRepayLedger(entries: RepayLedgerEntry[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STAFF_REPAY_LEDGER_KEY, JSON.stringify(entries));
+    window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function readZeroedAdvances(): Record<string, ZeroedAdvanceRecord> {
   if (typeof window === "undefined") return {};
   try {
@@ -132,12 +185,12 @@ function writeZeroedAdvances(map: Record<string, ZeroedAdvanceRecord>): void {
     window.localStorage.setItem(STAFF_ZEROED_ADVANCES_KEY, JSON.stringify(map));
     window.dispatchEvent(new Event(ATTENDANCE_DATA_CHANGED_EVENT));
   } catch {
-    // ignore storage quota errors
+    // ignore storage errors
   }
 }
 
 function isAdvanceReportKind(kind: string | undefined): boolean {
-  if (!kind) return false;
+  if (!kind) return true;
   const k = kind.toLowerCase();
   return (
     k.includes("advance") ||
@@ -149,525 +202,34 @@ function isAdvanceReportKind(kind: string | undefined): boolean {
   );
 }
 
-interface ParsedFilterCriteria {
-  from?: string;
-  to?: string;
-  userFilter?: string;
-  periodKind?: string;
-}
-
-function parseFilterCriteria(filters: FilterState, request?: ReportRequest): ParsedFilterCriteria {
-  const rec = (filters ?? {}) as unknown as Record<string, unknown>;
-  const reqRec = (request ?? {}) as unknown as Record<string, unknown>;
-
-  const rawFrom =
-    rec.from ?? rec.startDate ?? rec.dateFrom ?? rec.date ?? rec.day ??
-    reqRec.from ?? reqRec.startDate ?? reqRec.dateFrom ?? reqRec.date;
-  const rawTo =
-    rec.to ?? rec.endDate ?? rec.dateTo ?? rec.date ?? rec.day ??
-    reqRec.to ?? reqRec.endDate ?? reqRec.dateTo ?? reqRec.date;
-
-  const fromNorm = typeof rawFrom === "string" ? normalizeIsoDate(rawFrom) : "";
-  const toNorm = typeof rawTo === "string" ? normalizeIsoDate(rawTo) : "";
-
-  const from = /^\d{4}-\d{2}-\d{2}$/.test(fromNorm) ? fromNorm : undefined;
-  const to = /^\d{4}-\d{2}-\d{2}$/.test(toNorm) ? toNorm : undefined;
-
-  const rawUser =
-    rec.cashierId ?? rec.cashier ?? rec.userId ?? rec.employeeId ?? rec.staffId ?? rec.user ?? rec.employee ??
-    reqRec.cashierId ?? reqRec.cashier ?? reqRec.userId ?? reqRec.employeeId ?? reqRec.staffId;
-  const userFilter =
-    typeof rawUser === "string" && rawUser.trim() && rawUser.trim().toLowerCase() !== "all"
-      ? rawUser.trim().toLowerCase()
-      : undefined;
-
-  const rawPeriod = rec.period ?? rec.range ?? rec.preset ?? reqRec.period ?? reqRec.range;
-  const periodKind = typeof rawPeriod === "string" ? rawPeriod.trim().toLowerCase() : undefined;
-
-  return { from, to, userFilter, periodKind };
-}
-
-function matchesDateCriteria(dateStr: string, criteria: ParsedFilterCriteria): boolean {
-  const d = normalizeIsoDate(dateStr);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
-
-  if (criteria.from || criteria.to) {
-    if (criteria.from && d < criteria.from) return false;
-    if (criteria.to && d > criteria.to) return false;
-    return true;
-  }
-
+function getPeriodBounds(
+  period: PeriodFilterType,
+  customFrom: string,
+  customTo: string,
+): { from: string; to: string; label: string } {
   const today = todayDateString();
-  if (criteria.periodKind) {
-    if (criteria.periodKind.includes("today") || criteria.periodKind === "day") {
-      return d === today;
-    }
-    if (criteria.periodKind.includes("month")) {
-      return d.startsWith(today.slice(0, 7));
-    }
+  if (period === "today") {
+    return { from: today, to: today, label: `هذا اليوم (${today})` };
   }
-
-  return true;
-}
-
-function matchesUserCriteria(
-  userId: string,
-  displayName: string,
-  userFilter: string | undefined,
-): boolean {
-  if (!userFilter) return true;
-  const uidLower = String(userId ?? "").toLowerCase();
-  const nameLower = String(displayName ?? "").toLowerCase();
-  return uidLower === userFilter || uidLower.includes(userFilter) || nameLower.includes(userFilter);
-}
-
-function computeEmployeeAdvanceSettlements(params: {
-  criteria: ParsedFilterCriteria;
-  staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
-  zeroedMap: Record<string, ZeroedAdvanceRecord>;
-}): AdvanceSettlementSummary[] {
-  const { criteria, staffList, zeroedMap } = params;
-
-  const nameByUser = new Map<string, string>();
-  for (const member of staffList) {
-    if (member.userId) {
-      nameByUser.set(member.userId, member.displayName?.trim() || member.userId);
-    }
+  if (period === "week") {
+    const from = addDaysIso(today, -6);
+    return { from, to: today, label: `هذا الأسبوع (${from} إلى ${today})` };
   }
-
-  const allRecords = readAllAttendanceRecords();
-  const repayEntries = readRepayLedger();
-
-  const statsMap = new Map<
-    string,
-    {
-      userId: string;
-      employeeName: string;
-      totalAdvance: number;
-      totalRepaid: number;
-      lastPaymentDate: string | null;
-      latestMovementDate: string | null;
-    }
-  >();
-
-  for (const rec of allRecords) {
-    const uid = String(rec.userId ?? "").trim();
-    if (!uid) continue;
-    const empName = nameByUser.get(uid) || uid;
-    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
-
-    const normDate = normalizeIsoDate(rec.date || "");
-    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
-    if (adv <= 0) continue;
-
-    const entry = statsMap.get(uid) ?? {
-      userId: uid,
-      employeeName: empName,
-      totalAdvance: 0,
-      totalRepaid: 0,
-      lastPaymentDate: null,
-      latestMovementDate: null,
-    };
-
-    entry.totalAdvance = roundToTwoDecimals(entry.totalAdvance + adv);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(normDate)) {
-      if (!entry.latestMovementDate || normDate > entry.latestMovementDate) {
-        entry.latestMovementDate = normDate;
-      }
-    }
-    statsMap.set(uid, entry);
+  if (period === "month") {
+    const ym = today.slice(0, 7);
+    const [yStr, mStr] = ym.split("-");
+    const days = getDaysInMonth(Number(yStr) || new Date().getFullYear(), Number(mStr) || 1);
+    return { from: `${ym}-01`, to: `${ym}-${String(days).padStart(2, "0")}`, label: `هذا الشهر (${ym})` };
   }
-
-  for (const rep of repayEntries) {
-    const uid = String(rep.userId ?? "").trim();
-    if (!uid) continue;
-    const empName = nameByUser.get(uid) || uid;
-    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
-
-    const normDate = normalizeIsoDate(rep.date || "");
-    const amt = roundToTwoDecimals(Number(rep.amount) || 0);
-    if (amt <= 0) continue;
-
-    const entry = statsMap.get(uid) ?? {
-      userId: uid,
-      employeeName: empName,
-      totalAdvance: 0,
-      totalRepaid: 0,
-      lastPaymentDate: null,
-      latestMovementDate: null,
-    };
-
-    entry.totalRepaid = roundToTwoDecimals(entry.totalRepaid + amt);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(normDate)) {
-      if (!entry.lastPaymentDate || normDate > entry.lastPaymentDate) {
-        entry.lastPaymentDate = normDate;
-      }
-      if (!entry.latestMovementDate || normDate > entry.latestMovementDate) {
-        entry.latestMovementDate = normDate;
-      }
-    }
-    statsMap.set(uid, entry);
+  if (period === "year") {
+    const yy = today.slice(0, 4);
+    return { from: `${yy}-01-01`, to: `${yy}-12-31`, label: `هذه السنة (${yy})` };
   }
-
-  const today = todayDateString();
-  const results: AdvanceSettlementSummary[] = [];
-
-  for (const item of statsMap.values()) {
-    const rawRem = roundToTwoDecimals(item.totalAdvance - item.totalRepaid);
-    const remaining = rawRem > 0 ? rawRem : 0;
-    const isFullySettled = item.totalAdvance > 0 && item.totalRepaid >= item.totalAdvance && remaining === 0;
-    const referenceDay = criteria.to || criteria.from || today;
-    const isSettledOnLastPaymentDay =
-      isFullySettled &&
-      item.lastPaymentDate !== null &&
-      (item.lastPaymentDate === referenceDay || item.lastPaymentDate === today);
-
-    const zeroedRec = zeroedMap[item.userId];
-    const isZeroed = Boolean(zeroedRec);
-
-    if (
-      item.latestMovementDate &&
-      !matchesDateCriteria(item.latestMovementDate, criteria) &&
-      !isSettledOnLastPaymentDay &&
-      !isZeroed
-    ) {
-      continue;
-    }
-
-    results.push({
-      userId: item.userId,
-      employeeName: item.employeeName,
-      totalAdvance: item.totalAdvance,
-      totalRepaid: item.totalRepaid,
-      remaining,
-      lastPaymentDate: item.lastPaymentDate,
-      isFullySettled,
-      isSettledOnLastPaymentDay,
-      isZeroed,
-      canZeroAdvance: isSettledOnLastPaymentDay && !isZeroed,
-    });
-  }
-
-  return results.sort((a, b) => a.employeeName.localeCompare(b.employeeName, "ar"));
-}
-
-function buildTableRowsFromStaffSheet(params: {
-  columns: readonly TableColumn[];
-  labels: readonly string[];
-  criteria: ParsedFilterCriteria;
-  includeZeroMovementDays?: boolean;
-  staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
-  zeroedMap?: Record<string, ZeroedAdvanceRecord>;
-}): { rows: Array<Array<string | number | null>>; summary: number | null } {
-  const {
-    columns,
-    labels,
-    criteria,
-    includeZeroMovementDays = false,
-    staffList,
-    zeroedMap = {},
-  } = params;
-
-  const nameByUser = new Map<string, string>();
-  for (const member of staffList) {
-    if (member.userId) {
-      nameByUser.set(member.userId, member.displayName?.trim() || member.userId);
-    }
-  }
-
-  const allRecords = readAllAttendanceRecords();
-  const repayEntries = readRepayLedger();
-
-  for (const rec of allRecords) {
-    if (rec.userId && !nameByUser.has(rec.userId)) {
-      nameByUser.set(rec.userId, rec.userId);
-    }
-  }
-  for (const rep of repayEntries) {
-    if (rep.userId && !nameByUser.has(rep.userId)) {
-      nameByUser.set(rep.userId, rep.userId);
-    }
-  }
-
-  const cumulativeByUser = new Map<
-    string,
-    { totalAdvance: number; totalRepaid: number; lastPaymentDate: string | null }
-  >();
-  for (const rec of allRecords) {
-    const uid = String(rec.userId ?? "").trim();
-    if (!uid) continue;
-    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
-    if (adv <= 0) continue;
-    const cur = cumulativeByUser.get(uid) ?? {
-      totalAdvance: 0,
-      totalRepaid: 0,
-      lastPaymentDate: null,
-    };
-    cur.totalAdvance = roundToTwoDecimals(cur.totalAdvance + adv);
-    cumulativeByUser.set(uid, cur);
-  }
-  for (const rep of repayEntries) {
-    const uid = String(rep.userId ?? "").trim();
-    if (!uid) continue;
-    const amt = roundToTwoDecimals(Number(rep.amount) || 0);
-    if (amt <= 0) continue;
-    const d = normalizeIsoDate(rep.date || "");
-    const cur = cumulativeByUser.get(uid) ?? {
-      totalAdvance: 0,
-      totalRepaid: 0,
-      lastPaymentDate: null,
-    };
-    cur.totalRepaid = roundToTwoDecimals(cur.totalRepaid + amt);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && (!cur.lastPaymentDate || d > cur.lastPaymentDate)) {
-      cur.lastPaymentDate = d;
-    }
-    cumulativeByUser.set(uid, cur);
-  }
-
-  interface GroupedEntry {
-    userId: string;
-    employeeName: string;
-    date: string;
-    advance: number;
-    repaid: number;
-    deduction: number;
-    note: string;
-  }
-
-  const groupedMap = new Map<string, GroupedEntry>();
-
-  for (const rec of allRecords) {
-    const normDate = normalizeIsoDate(rec.date || "");
-    if (!matchesDateCriteria(normDate, criteria)) continue;
-    const uid = rec.userId;
-    if (!uid) continue;
-    const empName = nameByUser.get(uid) || uid;
-    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
-
-    const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
-    const ded = roundToTwoDecimals(Number(rec.deductionAmount) || 0);
-    const key = `${uid}__${normDate}`;
-    const existing = groupedMap.get(key) ?? {
-      userId: uid,
-      employeeName: empName,
-      date: normDate,
-      advance: 0,
-      repaid: 0,
-      deduction: 0,
-      note: String(rec.note ?? ""),
-    };
-    existing.advance = roundToTwoDecimals(existing.advance + adv);
-    existing.deduction = roundToTwoDecimals(existing.deduction + ded);
-    if (!existing.note && rec.note) existing.note = String(rec.note);
-    groupedMap.set(key, existing);
-  }
-
-  for (const rep of repayEntries) {
-    const normDate = normalizeIsoDate(rep.date || "");
-    if (!matchesDateCriteria(normDate, criteria)) continue;
-    const uid = rep.userId;
-    if (!uid) continue;
-    const empName = nameByUser.get(uid) || uid;
-    if (!matchesUserCriteria(uid, empName, criteria.userFilter)) continue;
-
-    const repAmt = roundToTwoDecimals(Number(rep.amount) || 0);
-    const key = `${uid}__${normDate}`;
-    const existing = groupedMap.get(key) ?? {
-      userId: uid,
-      employeeName: empName,
-      date: normDate,
-      advance: 0,
-      repaid: 0,
-      deduction: 0,
-      note: String(rep.note ?? ""),
-    };
-    existing.repaid = roundToTwoDecimals(existing.repaid + repAmt);
-    if (!existing.note && rep.note) existing.note = String(rep.note);
-    groupedMap.set(key, existing);
-  }
-
-  const filteredEntries = Array.from(groupedMap.values())
-    .filter((e) =>
-      includeZeroMovementDays
-        ? true
-        : roundToTwoDecimals(e.advance) > 0 ||
-          roundToTwoDecimals(e.repaid) > 0 ||
-          roundToTwoDecimals(e.deduction) > 0,
-    )
-    .sort((a, b) => a.date.localeCompare(b.date) || a.employeeName.localeCompare(b.employeeName, "ar"));
-
-  let totalSummary = 0;
-
-  const rows = filteredEntries.map((entry) => {
-    const cum = cumulativeByUser.get(entry.userId);
-    const totalAdv = cum?.totalAdvance ?? entry.advance;
-    const totalRep = cum?.totalRepaid ?? entry.repaid;
-    const rawRem = roundToTwoDecimals(totalAdv - totalRep);
-    const remaining = rawRem > 0 ? rawRem : 0;
-    const isZeroed = Boolean(zeroedMap[entry.userId]);
-    const isLastPaymentDay =
-      totalAdv > 0 &&
-      remaining === 0 &&
-      cum?.lastPaymentDate !== null &&
-      cum?.lastPaymentDate === entry.date;
-
-    const statusLabel = isZeroed
-      ? "تم سداد السلفة (تم التصفير)"
-      : isLastPaymentDay && entry.repaid > 0
-        ? "تم سداد السلفة — جاهز للتصفير"
-        : "";
-
-    const cells = columns.map((col, idx) => {
-      const key = String(col.key ?? "").toLowerCase();
-      const lbl = String(labels?.[idx] ?? "").toLowerCase();
-
-      if (
-        key.includes("user") ||
-        key.includes("cashier") ||
-        key.includes("employee") ||
-        key.includes("staff") ||
-        key.includes("name") ||
-        lbl.includes("المستخدم") ||
-        lbl.includes("الكاشير") ||
-        lbl.includes("الموظف") ||
-        lbl.includes("الاسم")
-      ) {
-        return entry.employeeName;
-      }
-
-      if (key.includes("weekday") || lbl.includes("اليوم")) {
-        return formatWeekdayArabic(entry.date) || "";
-      }
-
-      if (key.includes("date") || key.includes("day") || lbl.includes("التاريخ")) {
-        return entry.date;
-      }
-
-      if (
-        key.includes("repay") ||
-        key.includes("paid") ||
-        key.includes("repaid") ||
-        key.includes("settle") ||
-        lbl.includes("تسديد") ||
-        lbl.includes("سداد") ||
-        lbl.includes("المسدد") ||
-        lbl.includes("مسدد")
-      ) {
-        return roundToTwoDecimals(entry.repaid);
-      }
-
-      if (
-        key.includes("advance") ||
-        key.includes("loan") ||
-        key.includes("salaf") ||
-        key.includes("prepaid") ||
-        lbl.includes("سلف") ||
-        lbl.includes("سلفيات") ||
-        lbl.includes("مقدماً") ||
-        lbl.includes("مقدما")
-      ) {
-        return roundToTwoDecimals(entry.advance);
-      }
-
-      if (key.includes("deduct") || lbl.includes("خصم") || lbl.includes("مخصوم")) {
-        return roundToTwoDecimals(entry.deduction);
-      }
-
-      if (
-        key.includes("rem") ||
-        key.includes("balance") ||
-        key.includes("net") ||
-        lbl.includes("الباقي") ||
-        lbl.includes("باقي") ||
-        lbl.includes("الصافي")
-      ) {
-        return isZeroed ? 0 : remaining;
-      }
-
-      if (key.includes("status") || key.includes("state") || lbl.includes("الحالة")) {
-        return statusLabel;
-      }
-
-      if (key.includes("note") || lbl.includes("ملاحظ")) {
-        return statusLabel ? [entry.note, statusLabel].filter(Boolean).join(" | ") : entry.note;
-      }
-
-      if (col.kind === "qty" || col.kind === "int" || col.kind === "percent") {
-        return 0;
-      }
-      return "";
-    });
-
-    totalSummary = roundToTwoDecimals(totalSummary + entry.advance);
-    return cells;
-  });
-
-  return {
-    rows,
-    summary: filteredEntries.length > 0 ? totalSummary : 0,
-  };
-}
-
-function syncViewWithStaffSheet(params: {
-  view: View;
-  filters: FilterState;
-  request?: ReportRequest;
-  staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
-  zeroedMap?: Record<string, ZeroedAdvanceRecord>;
-}): View {
-  const { view, filters, request, staffList, zeroedMap = {} } = params;
-  const criteria = parseFilterCriteria(filters, request);
-  const built = buildTableRowsFromStaffSheet({
-    columns: view.report.table.columns,
-    labels: view.labels ?? [],
-    criteria,
-    includeZeroMovementDays: false,
-    staffList,
-    zeroedMap,
-  });
-
-  return {
-    ...view,
-    report: {
-      ...view.report,
-      truncated: false,
-      table: {
-        ...view.report.table,
-        rows: built.rows,
-      },
-    },
-  };
-}
-
-function downloadCsvTable(params: {
-  title: string;
-  headers: string[];
-  rows: string[][];
-  summaryRow?: string[];
-}): void {
-  const { title, headers, rows, summaryRow } = params;
-  const escapeCsv = (val: string) =>
-    `"${toWesternDigits(String(val ?? "")).replace(/"/g, '""')}"`;
-
-  const lines: string[] = [
-    `\ufeff${escapeCsv(title)}`,
-    headers.map(escapeCsv).join(","),
-    ...rows.map((r) => headers.map((_, idx) => escapeCsv(r[idx] ?? "")).join(",")),
-  ];
-
-  if (summaryRow && summaryRow.length > 0) {
-    lines.push(headers.map((_, idx) => escapeCsv(summaryRow[idx] ?? "")).join(","));
-  }
-
-  const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `report-${todayDateString()}.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const f = normalizeIsoDate(customFrom) || today;
+  const t = normalizeIsoDate(customTo) || f;
+  const start = f <= t ? f : t;
+  const end = f <= t ? t : f;
+  return { from: start, to: end, label: `فترة مخصصة (${start} إلى ${end})` };
 }
 
 function colLetter(index0: number): string {
@@ -778,12 +340,12 @@ function xmlEscape(val: string | number): string {
     .replace(/"/g, "&quot;");
 }
 
-function downloadExcelTable(params: {
+function downloadExcelAdvanceReport(params: {
   title: string;
-  subtitle?: string;
+  subtitle: string;
   headers: string[];
   rows: string[][];
-  summaryRow?: string[];
+  summaryRow: string[];
 }): void {
   const { title, subtitle, headers, rows, summaryRow } = params;
   const colCount = Math.max(headers.length, 1);
@@ -791,67 +353,75 @@ function downloadExcelTable(params: {
 
   const allRows: string[][] = [
     [title],
-    ...(subtitle ? [[subtitle]] : []),
+    [subtitle],
     headers,
-    ...(rows.length > 0 ? rows : [headers.map((_, idx) => (idx === 0 ? "لا توجد بيانات" : ""))]),
-    ...(summaryRow && summaryRow.length > 0 ? [summaryRow] : []),
+    ...(rows.length > 0 ? rows : [headers.map((_, i) => (i === 0 ? "لا توجد سجلات" : ""))]),
+    summaryRow,
   ];
 
   const rowsXml = allRows
     .map((rCells, rIdx) => {
       const isTitle = rIdx === 0;
-      const isSub = Boolean(subtitle) && rIdx === 1;
-      const isHeader = rIdx === (subtitle ? 2 : 1);
-      const isSummary = Boolean(summaryRow && summaryRow.length > 0) && rIdx === allRows.length - 1;
+      const isSub = rIdx === 1;
+      const isHeader = rIdx === 2;
+      const isSummary = rIdx === allRows.length - 1;
       const styleIdx = isTitle ? 1 : isSub ? 2 : isHeader ? 3 : isSummary ? 4 : 0;
 
       const cellsXml = Array.from({ length: colCount }, (_, cIdx) => {
         const ref = `${colLetter(cIdx)}${rIdx + 1}`;
         const raw = toWesternDigits(String(rCells[cIdx] ?? "")).trim();
-        const numericCandidate = Number(raw.replace(/,/g, ""));
+        const cleanedNum = raw.replace(/,/g, "");
+        const isNumCol = cIdx === 3 || cIdx === 4 || cIdx === 5;
+        const numVal = Number(cleanedNum);
         const useNumber =
           !isTitle &&
           !isSub &&
           !isHeader &&
-          raw !== "" &&
-          /^-?\d+(?:\.\d+)?$/.test(raw.replace(/,/g, "")) &&
-          Number.isFinite(numericCandidate);
+          !isSummary &&
+          isNumCol &&
+          cleanedNum !== "" &&
+          /^-?\d+(?:\.\d+)?$/.test(cleanedNum) &&
+          Number.isFinite(numVal);
 
         if (useNumber) {
-          return `<c r="${ref}" s="${isSummary ? 5 : 6}"><v>${numericCandidate}</v></c>`;
+          return `<c r="${ref}" s="6"><v>${numVal}</v></c>`;
         }
         return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t>${xmlEscape(raw)}</t></is></c>`;
       }).join("");
 
-      return `<row r="${rIdx + 1}" ht="${isTitle ? 32 : 24}" customHeight="1">${cellsXml}</row>`;
+      return `<row r="${rIdx + 1}" ht="${isTitle ? 32 : 25}" customHeight="1">${cellsXml}</row>`;
     })
     .join("");
 
-  const colsXml = Array.from(
-    { length: colCount },
-    (_, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="22" customWidth="1"/>`,
-  ).join("");
-
-  const mergeList: string[] = [`A1:${lastCol}1`];
-  if (subtitle) mergeList.push(`A2:${lastCol}2`);
+  const colsXml = [
+    `<col min="1" max="1" width="16" customWidth="1"/>`,
+    `<col min="2" max="2" width="18" customWidth="1"/>`,
+    `<col min="3" max="3" width="26" customWidth="1"/>`,
+    `<col min="4" max="4" width="20" customWidth="1"/>`,
+    `<col min="5" max="5" width="20" customWidth="1"/>`,
+    `<col min="6" max="6" width="24" customWidth="1"/>`,
+  ].join("");
 
   const worksheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetViews><sheetView rightToLeft="1" showGridLines="1" workbookViewId="0"/></sheetViews>
   <cols>${colsXml}</cols>
   <sheetData>${rowsXml}</sheetData>
-  <mergeCells count="${mergeList.length}">${mergeList.map((m) => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>
+  <mergeCells count="2">
+    <mergeCell ref="A1:${lastCol}1"/>
+    <mergeCell ref="A2:${lastCol}2"/>
+  </mergeCells>
 </worksheet>`;
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts>
   <fonts count="5">
-    <font><sz val="10"/><name val="Tahoma"/></font>
-    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
+    <font><sz val="11"/><name val="Tahoma"/></font>
+    <font><b/><sz val="14"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
     <font><b/><sz val="10"/><color rgb="FF1E3A5F"/><name val="Tahoma"/></font>
-    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
-    <font><b/><sz val="10"/><color rgb="FF047857"/><name val="Tahoma"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
+    <font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Tahoma"/></font>
   </fonts>
   <fills count="6">
     <fill><patternFill patternType="none"/></fill>
@@ -859,7 +429,7 @@ function downloadExcelTable(params: {
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF0F4C81"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left style="none"/><right style="none"/><top style="none"/><bottom style="none"/></border>
@@ -878,7 +448,7 @@ function downloadExcelTable(params: {
 
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="التقرير" sheetId="1" r:id="rId1"/></sheets>
+  <sheets><sheet name="تقرير السلف" sheetId="1" r:id="rId1"/></sheets>
 </workbook>`;
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -917,19 +487,19 @@ function downloadExcelTable(params: {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `report-${todayDateString()}.xlsx`;
+  link.download = `advances-report-${todayDateString()}.xlsx`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportTableSnapshotAsPdf(params: {
+function exportAdvancePdfDirect(params: {
   title: string;
-  subtitle?: string;
+  subtitle: string;
   headers: string[];
   rows: string[][];
-  summaryRow?: string[];
+  summaryRow: string[];
 }): void {
   const { title, subtitle, headers, rows, summaryRow } = params;
   const esc = (v: string) =>
@@ -941,20 +511,13 @@ function exportTableSnapshotAsPdf(params: {
 
   const bodyHtml =
     rows.length === 0
-      ? `<tr><td colspan="${Math.max(headers.length, 1)}" style="padding:12px;color:#64748b;">لا توجد بيانات</td></tr>`
+      ? `<tr><td colspan="${headers.length}" style="padding:14px;color:#64748b;">لا توجد سجلات سلف مطابقة للفترة المختارة</td></tr>`
       : rows
           .map(
             (r) =>
               `<tr>${headers.map((_, idx) => `<td>${esc(r[idx] ?? "")}</td>`).join("")}</tr>`,
           )
           .join("");
-
-  const footHtml =
-    summaryRow && summaryRow.length > 0
-      ? `<tfoot><tr>${headers
-          .map((_, idx) => `<td>${esc(summaryRow[idx] ?? "")}</td>`)
-          .join("")}</tr></tfoot>`
-      : "";
 
   const html = `<!doctype html>
 <html lang="ar" dir="rtl">
@@ -964,21 +527,21 @@ function exportTableSnapshotAsPdf(params: {
   <style>
     @page { size: A4 landscape; margin: 10mm; }
     body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; padding: 10px; }
-    h1 { font-size: 17px; margin: 0 0 4px; color: #1e3a5f; }
-    p.sub { font-size: 12px; color: #475569; margin: 0 0 10px; }
-    table { width: 100%; border-collapse: collapse; font-size: 11px; }
-    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: center; }
+    h1 { font-size: 18px; margin: 0 0 4px; color: #1e3a5f; }
+    p.sub { font-size: 12px; color: #475569; margin: 0 0 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: center; }
     thead th { background: #0f4c81; color: #ffffff; font-weight: bold; }
-    tfoot td { background: #dcfce7; color: #047857; font-weight: bold; border-top: 2px solid #1e3a5f; }
+    tfoot td { background: #dbeafe; color: #0f172a; font-weight: bold; border-top: 2px solid #1e3a5f; }
   </style>
 </head>
 <body>
   <h1>${esc(title)}</h1>
-  ${subtitle ? `<p class="sub">${esc(subtitle)}</p>` : ""}
+  <p class="sub">${esc(subtitle)}</p>
   <table>
     <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
     <tbody>${bodyHtml}</tbody>
-    ${footHtml}
+    <tfoot><tr>${headers.map((_, idx) => `<td>${esc(summaryRow[idx] ?? "")}</td>`).join("")}</tr></tfoot>
   </table>
 </body>
 </html>`;
@@ -1013,31 +576,30 @@ function exportTableSnapshotAsPdf(params: {
   if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
 }
 
-function exportTableSnapshotAsPng(params: {
+function exportAdvanceHighResImage(params: {
   title: string;
-  subtitle?: string;
+  subtitle: string;
   headers: string[];
   rows: string[][];
-  summaryRow?: string[];
+  summaryRow: string[];
 }): boolean {
   const { title, subtitle, headers, rows, summaryRow } = params;
-  const colCount = Math.max(headers.length, 1);
-  const colWidth = 175;
-  const tableWidth = colCount * colWidth;
-  const padX = 24;
-  const padY = 24;
+  const colWidths = [130, 150, 240, 170, 170, 220];
+  const tableWidth = colWidths.reduce((a, b) => a + b, 0);
+  const padX = 28;
+  const padY = 28;
   const width = tableWidth + padX * 2;
 
-  const titleH = 48;
-  const subH = subtitle ? 32 : 0;
-  const gapH = 12;
-  const headH = 38;
-  const rowH = 34;
-  const footH = summaryRow && summaryRow.length > 0 ? 38 : 0;
+  const titleH = 52;
+  const subH = 34;
+  const gapH = 14;
+  const headH = 42;
+  const rowH = 36;
+  const footH = 44;
   const displayRows = Math.max(rows.length, 1);
   const height = padY * 2 + titleH + subH + gapH + headH + displayRows * rowH + footH;
 
-  const scale = 2;
+  const scale = 3;
   const canvas = document.createElement("canvas");
   canvas.width = width * scale;
   canvas.height = height * scale;
@@ -1063,12 +625,12 @@ function exportTableSnapshotAsPng(params: {
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
     ctx.fillStyle = opts?.color ?? "#0f172a";
-    ctx.font = opts?.font ?? "600 12.5px Tahoma, Arial, sans-serif";
+    ctx.font = opts?.font ?? "600 13px Tahoma, Arial, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
     let label = toWesternDigits(text);
-    const maxW = Math.max(12, w - 10);
+    const maxW = Math.max(12, w - 12);
     if (ctx.measureText(label).width > maxW) {
       while (label.length > 1 && ctx.measureText(`${label}…`).width > maxW) {
         label = label.slice(0, -1);
@@ -1084,72 +646,71 @@ function exportTableSnapshotAsPng(params: {
   drawCell(startX, y, tableWidth, titleH, title, {
     bg: "#1e3a5f",
     color: "#ffffff",
-    font: "bold 17px Tahoma, Arial, sans-serif",
+    font: "bold 18px Tahoma, Arial, sans-serif",
     border: "#1e3a5f",
   });
   y += titleH;
 
-  if (subtitle) {
-    drawCell(startX, y, tableWidth, subH, subtitle, {
-      bg: "#e2e8f0",
-      color: "#1e3a5f",
-      font: "bold 12px Tahoma, Arial, sans-serif",
-      border: "#94a3b8",
-    });
-    y += subH;
-  }
-  y += gapH;
+  drawCell(startX, y, tableWidth, subH, subtitle, {
+    bg: "#e2e8f0",
+    color: "#1e3a5f",
+    font: "bold 12.5px Tahoma, Arial, sans-serif",
+    border: "#94a3b8",
+  });
+  y += subH + gapH;
 
   let hx = startX + tableWidth;
-  headers.forEach((hText) => {
-    hx -= colWidth;
-    drawCell(hx, y, colWidth, headH, hText, {
+  headers.forEach((hText, idx) => {
+    const cw = colWidths[idx] ?? 170;
+    hx -= cw;
+    drawCell(hx, y, cw, headH, hText, {
       bg: "#0f4c81",
       color: "#ffffff",
-      font: "bold 12.5px Tahoma, Arial, sans-serif",
+      font: "bold 13px Tahoma, Arial, sans-serif",
     });
   });
   y += headH;
 
   if (rows.length === 0) {
-    drawCell(startX, y, tableWidth, rowH, "لا توجد بيانات", {
+    drawCell(startX, y, tableWidth, rowH, "لا توجد سجلات مطابقة للفترة المختارة", {
       bg: "#ffffff",
       color: "#64748b",
-      font: "bold 12.5px Tahoma, Arial, sans-serif",
+      font: "bold 13px Tahoma, Arial, sans-serif",
     });
+    y += rowH;
   } else {
     rows.forEach((r, idx) => {
       const zebra = idx % 2 === 1 ? "#f1f5f9" : "#ffffff";
       let rx = startX + tableWidth;
-      for (let c = 0; c < colCount; c++) {
-        rx -= colWidth;
-        drawCell(rx, y, colWidth, rowH, r[c] ?? "", {
+      for (let c = 0; c < colWidths.length; c++) {
+        const cw = colWidths[c] ?? 170;
+        rx -= cw;
+        drawCell(rx, y, cw, rowH, r[c] ?? "", {
           bg: zebra,
           color: "#0f172a",
-          font: "bold 12px Tahoma, Arial, sans-serif",
+          font: "bold 12.5px Tahoma, Arial, sans-serif",
         });
       }
       y += rowH;
     });
   }
 
-  if (summaryRow && summaryRow.length > 0) {
-    let fx = startX + tableWidth;
-    for (let c = 0; c < colCount; c++) {
-      fx -= colWidth;
-      drawCell(fx, y, colWidth, footH, summaryRow[c] ?? "", {
-        bg: "#dcfce7",
-        color: "#047857",
-        font: "bold 12.5px Tahoma, Arial, sans-serif",
-        border: "#1e3a5f",
-      });
-    }
+  let fx = startX + tableWidth;
+  for (let c = 0; c < colWidths.length; c++) {
+    const cw = colWidths[c] ?? 170;
+    fx -= cw;
+    drawCell(fx, y, cw, footH, summaryRow[c] ?? "", {
+      bg: "#dbeafe",
+      color: "#0f172a",
+      font: "bold 13px Tahoma, Arial, sans-serif",
+      border: "#1e3a5f",
+    });
   }
 
-  const dataUrl = canvas.toDataURL("image/png");
+  const dataUrl = canvas.toDataURL("image/png", 1.0);
   const link = document.createElement("a");
   link.href = dataUrl;
-  link.download = `report-${todayDateString()}.png`;
+  link.download = `advances-table-${todayDateString()}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -1197,23 +758,20 @@ function ReportScreen({ info }: { info: ReportInfo }) {
   const errorText = useErrorText();
   const [params] = useSearchParams();
   const [filters, setFilters] = useState<FilterState>(() => initialFilters(params));
-  const [sheetTick, setSheetTick] = useState<number>(0);
+  const [syncTick, setSyncTick] = useState<number>(0);
   const [zeroedMap, setZeroedMap] = useState<Record<string, ZeroedAdvanceRecord>>(() =>
     readZeroedAdvances(),
   );
+  const [dismissedSettlementIds, setDismissedSettlementIds] = useState<Record<string, boolean>>({});
   const staff = useStaff();
 
   useEffect(() => {
     const handleSync = () => {
-      setSheetTick((prev) => prev + 1);
+      setSyncTick((prev) => prev + 1);
       setZeroedMap(readZeroedAdvances());
     };
     const handleStorage = (e: StorageEvent) => {
-      if (
-        !e.key ||
-        e.key.includes("dzbuild_staff_") ||
-        e.key.includes("attendance")
-      ) {
+      if (!e.key || e.key.includes("dzbuild_staff_") || e.key.includes("attendance")) {
         handleSync();
       }
     };
@@ -1227,327 +785,1195 @@ function ReportScreen({ info }: { info: ReportInfo }) {
     };
   }, []);
 
-  const handleZeroAdvance = useCallback((summary: AdvanceSettlementSummary) => {
+  const isAdvanceReport = isAdvanceReportKind(info.kind);
+  const request = requestOf(info, filters);
+  const report = useReport(!isAdvanceReport && request ? { ...request, lang } : null);
+  const missing = isAdvanceReport ? null : missingFilter(info, filters);
+
+  const handleZeroEmployeeAdvance = useCallback((userId: string, employeeName: string, settledDate: string, totalAdvance: number, totalRepaid: number) => {
     setZeroedMap((prev) => {
       const next: Record<string, ZeroedAdvanceRecord> = {
         ...prev,
-        [summary.userId]: {
-          userId: summary.userId,
-          settledDate: summary.lastPaymentDate || todayDateString(),
+        [userId]: {
+          userId,
+          settledDate,
           zeroedAt: new Date().toISOString(),
-          totalAdvance: summary.totalAdvance,
-          totalRepaid: summary.totalRepaid,
+          totalAdvance,
+          totalRepaid,
         },
       };
       writeZeroedAdvances(next);
       return next;
     });
-    setSheetTick((prev) => prev + 1);
-    toast.success(`تم تصفير سلفة ${summary.employeeName} بعد اكتمال السداد`);
+    setSyncTick((prev) => prev + 1);
+    toast.success(`تم تصفير سجل سلف الموظف (${employeeName}) بعد التسوية`);
   }, []);
 
-  const request = requestOf(info, filters);
-  const report = useReport(request ? { ...request, lang } : null);
-  const missing = missingFilter(info, filters);
-  const isAdvanceReport = isAdvanceReportKind(info.kind);
+  const handleResetAllAdvances = useCallback(() => {
+    const allRecords = readAllAttendanceRecords().map((r) => ({
+      ...r,
+      advanceAmount: 0,
+    }));
+    try {
+      window.localStorage.setItem("dzbuild_staff_attendance_records_v1", JSON.stringify(allRecords));
+    } catch {
+      // ignore storage errors
+    }
+    writeRepayLedger([]);
+    writeZeroedAdvances({});
+    setZeroedMap({});
+    setDismissedSettlementIds({});
+    setSyncTick((prev) => prev + 1);
+    window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT));
+    toast.success("تم التصفير العام لسجل السلف بالكامل لجميع الموظفين");
+  }, []);
 
-  const view = useMemo(() => {
-    void sheetTick;
-    if (!request || !report.data) return undefined;
-    if (!isAdvanceReport) return report.data;
-    return syncViewWithStaffSheet({
-      view: report.data,
-      filters,
-      request,
-      staffList: staff.data ?? [],
-      zeroedMap,
-    });
-  }, [filters, isAdvanceReport, report.data, request, sheetTick, staff.data, zeroedMap]);
+  const handleResetCustomPeriodForEmployee = useCallback(
+    (targetUserId: string, fromDate: string, toDate: string, labelText: string) => {
+      const start = fromDate <= toDate ? fromDate : toDate;
+      const end = fromDate <= toDate ? toDate : fromDate;
+      const inRange = (d: string) => {
+        const nd = normalizeIsoDate(d);
+        return /^\d{4}-\d{2}-\d{2}$/.test(nd) && nd >= start && nd <= end;
+      };
 
-  const settlementSummaries = useMemo(() => {
-    void sheetTick;
-    if (!isAdvanceReport) return [];
-    const criteria = parseFilterCriteria(filters, request ?? undefined);
-    return computeEmployeeAdvanceSettlements({
-      criteria,
-      staffList: staff.data ?? [],
-      zeroedMap,
-    });
-  }, [filters, isAdvanceReport, request, sheetTick, staff.data, zeroedMap]);
+      const updatedRecords = readAllAttendanceRecords().map((rec) => {
+        if (targetUserId === "all" || rec.userId === targetUserId) {
+          if (inRange(rec.date)) {
+            return { ...rec, advanceAmount: 0 };
+          }
+        }
+        return rec;
+      });
+      try {
+        window.localStorage.setItem(
+          "dzbuild_staff_attendance_records_v1",
+          JSON.stringify(updatedRecords),
+        );
+      } catch {
+        // ignore storage errors
+      }
 
-  let body = null;
-  if (missing) {
-    body = (
-      <p className="rounded-card border border-dashed border-line p-6 text-ink-2">
-        {t(`reports:required.${missing}`)}
-      </p>
-    );
-  } else if (request && report.error) {
-    body = (
-      <p role="alert" className="text-danger">
-        {errorText(report.error)}
-      </p>
-    );
-  } else if (request && view) {
-    body = (
-      <ReportBody
-        view={view}
-        request={request}
-        filters={filters}
-        title={info.title}
-        staffList={staff.data ?? []}
-        isAdvanceReport={isAdvanceReport}
-        settlementSummaries={settlementSummaries}
-        onZeroAdvance={handleZeroAdvance}
-      />
-    );
-  } else if (request) {
-    body = <Splash inline />;
-  }
+      const remainingRepay = readRepayLedger().filter((entry) => {
+        const matchUser = targetUserId === "all" || entry.userId === targetUserId;
+        return !(matchUser && inRange(entry.date));
+      });
+      writeRepayLedger(remainingRepay);
+
+      if (targetUserId !== "all") {
+        setZeroedMap((prev) => {
+          const copy = { ...prev };
+          delete copy[targetUserId];
+          writeZeroedAdvances(copy);
+          return copy;
+        });
+      }
+
+      setSyncTick((prev) => prev + 1);
+      window.dispatchEvent(new Event(ATTENDANCE_UPDATED_EVENT));
+      toast.success(`تم التصفير المخصص بنجاح (${labelText})`);
+    },
+    [],
+  );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" dir="rtl">
       <BackLink />
       <div className="flex flex-col gap-1">
         <h1 className="text-3xl font-bold">{info.title}</h1>
-        {view ? <p className="text-ink-2">{view.subtitle}</p> : null}
       </div>
-      <ReportFilters info={info} value={filters} onChange={setFilters} />
-      {body}
+
+      {isAdvanceReport ? (
+        <AdvancesRebuildScreen
+          title={info.title}
+          staffList={staff.data ?? []}
+          syncTick={syncTick}
+          zeroedMap={zeroedMap}
+          dismissedSettlementIds={dismissedSettlementIds}
+          onDismissSettlement={(uid) =>
+            setDismissedSettlementIds((prev) => ({ ...prev, [uid]: true }))
+          }
+          onZeroEmployeeAdvance={handleZeroEmployeeAdvance}
+          onResetAllAdvances={handleResetAllAdvances}
+          onResetCustomPeriod={handleResetCustomPeriodForEmployee}
+        />
+      ) : (
+        <>
+          <ReportFilters info={info} value={filters} onChange={setFilters} />
+          {missing ? (
+            <p className="rounded-card border border-dashed border-line p-6 text-ink-2">
+              {t(`reports:required.${missing}`)}
+            </p>
+          ) : request && report.error ? (
+            <p role="alert" className="text-danger">
+              {errorText(report.error)}
+            </p>
+          ) : request && report.data ? (
+            <LegacyGenericReportBody view={report.data} request={request} title={info.title} />
+          ) : (
+            <Splash inline />
+          )}
+        </>
+      )}
     </div>
   );
 }
 
-function ReportBody({
-  view,
-  request,
-  filters,
+function AdvancesRebuildScreen({
   title,
   staffList,
-  isAdvanceReport,
-  settlementSummaries,
-  onZeroAdvance,
+  syncTick,
+  zeroedMap,
+  dismissedSettlementIds,
+  onDismissSettlement,
+  onZeroEmployeeAdvance,
+  onResetAllAdvances,
+  onResetCustomPeriod,
+}: {
+  title: string;
+  staffList: ReadonlyArray<{ userId: string; displayName?: string | null; active?: boolean | null }>;
+  syncTick: number;
+  zeroedMap: Record<string, ZeroedAdvanceRecord>;
+  dismissedSettlementIds: Record<string, boolean>;
+  onDismissSettlement: (userId: string) => void;
+  onZeroEmployeeAdvance: (
+    userId: string,
+    employeeName: string,
+    settledDate: string,
+    totalAdvance: number,
+    totalRepaid: number,
+  ) => void;
+  onResetAllAdvances: () => void;
+  onResetCustomPeriod: (
+    targetUserId: string,
+    fromDate: string,
+    toDate: string,
+    labelText: string,
+  ) => void;
+}) {
+  const today = todayDateString();
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilterType>("today");
+  const [customFrom, setCustomFrom] = useState<string>(today);
+  const [customTo, setCustomTo] = useState<string>(today);
+  const [daysDisplayMode, setDaysDisplayMode] = useState<DaysDisplayMode>("recorded_only");
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("all");
+
+  // Reset modal / panel state
+  const [resetMode, setResetMode] = useState<ResetModeKind>("none");
+  const [resetTargetEmployeeId, setResetTargetEmployeeId] = useState<string>("all");
+  const [resetPeriodChoice, setResetPeriodChoice] = useState<PeriodFilterType>("today");
+  const [resetCustomFrom, setResetCustomFrom] = useState<string>(today);
+  const [resetCustomTo, setResetCustomTo] = useState<string>(today);
+
+  // Export dropdown state
+  const [exportDropdownOpen, setExportDropdownOpen] = useState<boolean>(false);
+  const [exportPeriodChoice, setExportPeriodChoice] = useState<PeriodFilterType>("today");
+  const [exportCustomFrom, setExportCustomFrom] = useState<string>(today);
+  const [exportCustomTo, setExportCustomTo] = useState<string>(today);
+  const [exportDaysMode, setExportDaysMode] = useState<DaysDisplayMode>("recorded_only");
+
+  // Keep export period synced with main filter when user changes main period
+  useEffect(() => {
+    setExportPeriodChoice(periodFilter);
+    setExportCustomFrom(customFrom);
+    setExportCustomTo(customTo);
+    setExportDaysMode(daysDisplayMode);
+  }, [periodFilter, customFrom, customTo, daysDisplayMode]);
+
+  // Registered employees list (dynamic with staffList + any userId present in attendance/repay records)
+  const registeredEmployees = useMemo(() => {
+    void syncTick;
+    const map = new Map<string, { userId: string; displayName: string }>();
+    for (const member of staffList) {
+      const uid = String(member.userId ?? "").trim();
+      if (!uid) continue;
+      const name = String(member.displayName ?? "").trim() || uid;
+      map.set(uid, { userId: uid, displayName: name });
+    }
+    for (const rec of readAllAttendanceRecords()) {
+      const uid = String(rec.userId ?? "").trim();
+      if (uid && !map.has(uid)) {
+        map.set(uid, { userId: uid, displayName: uid });
+      }
+    }
+    for (const rep of readRepayLedger()) {
+      const uid = String(rep.userId ?? "").trim();
+      if (uid && !map.has(uid)) {
+        map.set(uid, { userId: uid, displayName: uid });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName, "ar"));
+  }, [staffList, syncTick]);
+
+  // Build profiles and daily rows
+  const { profiles, activeTableRows, activeTotals, periodBounds } = useMemo(() => {
+    void syncTick;
+    const bounds = getPeriodBounds(periodFilter, customFrom, customTo);
+    const allRecords = readAllAttendanceRecords();
+    const allRepays = readRepayLedger();
+
+    const nameById = new Map<string, string>();
+    for (const emp of registeredEmployees) {
+      nameById.set(emp.userId, emp.displayName);
+    }
+
+    // Track per-employee overall advances, repays, and per-day movements
+    const empDayMap = new Map<
+      string,
+      Map<
+        string,
+        {
+          advancesTaken: number;
+          advancesRepaid: number;
+          note: string;
+        }
+      >
+    >();
+
+    for (const emp of registeredEmployees) {
+      empDayMap.set(emp.userId, new Map());
+    }
+
+    for (const rec of allRecords) {
+      const uid = String(rec.userId ?? "").trim();
+      if (!uid) continue;
+      if (!nameById.has(uid)) nameById.set(uid, uid);
+      if (!empDayMap.has(uid)) empDayMap.set(uid, new Map());
+
+      const d = normalizeIsoDate(rec.date || "");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+      if (adv <= 0) continue;
+
+      const dayMap = empDayMap.get(uid)!;
+      const cur = dayMap.get(d) ?? { advancesTaken: 0, advancesRepaid: 0, note: "" };
+      cur.advancesTaken = roundToTwoDecimals(cur.advancesTaken + adv);
+      if (rec.note && !cur.note) cur.note = String(rec.note);
+      dayMap.set(d, cur);
+    }
+
+    for (const rep of allRepays) {
+      const uid = String(rep.userId ?? "").trim();
+      if (!uid) continue;
+      if (!nameById.has(uid)) nameById.set(uid, uid);
+      if (!empDayMap.has(uid)) empDayMap.set(uid, new Map());
+
+      const d = normalizeIsoDate(rep.date || "");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const amt = roundToTwoDecimals(Number(rep.amount) || 0);
+      if (amt <= 0) continue;
+
+      const dayMap = empDayMap.get(uid)!;
+      const cur = dayMap.get(d) ?? { advancesTaken: 0, advancesRepaid: 0, note: "" };
+      cur.advancesRepaid = roundToTwoDecimals(cur.advancesRepaid + amt);
+      if (rep.note && !cur.note) cur.note = String(rep.note);
+      dayMap.set(d, cur);
+    }
+
+    const builtProfiles: EmployeeAdvanceProfile[] = [];
+    const targetEmployees =
+      selectedEmployeeId === "all"
+        ? registeredEmployees
+        : registeredEmployees.filter((e) => e.userId === selectedEmployeeId);
+
+    const rangeDates = enumerateDatesInRange(bounds.from, bounds.to);
+
+    for (const emp of targetEmployees) {
+      const empName = nameById.get(emp.userId) || emp.userId;
+      const dayMap = empDayMap.get(emp.userId) ?? new Map();
+      const isZeroed = Boolean(zeroedMap[emp.userId]);
+
+      // All-time totals for settlement status
+      let overallTaken = 0;
+      let overallRepaid = 0;
+      let lastRepayDate: string | null = null;
+      dayMap.forEach((mv, dStr) => {
+        overallTaken = roundToTwoDecimals(overallTaken + mv.advancesTaken);
+        overallRepaid = roundToTwoDecimals(overallRepaid + mv.advancesRepaid);
+        if (mv.advancesRepaid > 0 && (!lastRepayDate || dStr > lastRepayDate)) {
+          lastRepayDate = dStr;
+        }
+      });
+
+      const rawRemAll = roundToTwoDecimals(overallTaken - overallRepaid);
+      const remAll = isZeroed ? 0 : rawRemAll > 0 ? rawRemAll : 0;
+      const isFullySettled = overallTaken > 0 && overallRepaid >= overallTaken && rawRemAll <= 0;
+      const isSettledOnLastPaymentDay =
+        isFullySettled &&
+        lastRepayDate !== null &&
+        (lastRepayDate === today || (lastRepayDate >= bounds.from && lastRepayDate <= bounds.to));
+
+      // Build rows according to period & daysDisplayMode
+      // Note: Advances taken and advances repaid are NEVER subtracted from each other inside their own cells;
+      // only the remaining balance cell shows the balance due.
+      const datesToRender =
+        periodFilter === "today" || daysDisplayMode === "recorded_only"
+          ? Array.from(dayMap.keys())
+              .filter((dStr) => dStr >= bounds.from && dStr <= bounds.to)
+              .sort()
+          : rangeDates;
+
+      const dayRows: AdvanceRowItem[] = [];
+      let cumulativeTakenInScope = 0;
+      let cumulativeRepaidInScope = 0;
+
+      for (const dStr of datesToRender) {
+        const mv = dayMap.get(dStr);
+        const dayTaken = isZeroed ? 0 : roundToTwoDecimals(mv?.advancesTaken ?? 0);
+        const dayRepaid = isZeroed ? 0 : roundToTwoDecimals(mv?.advancesRepaid ?? 0);
+        const hasMovement = dayTaken > 0 || dayRepaid > 0;
+
+        if (periodFilter !== "today" && daysDisplayMode === "recorded_only" && !hasMovement) {
+          continue;
+        }
+
+        cumulativeTakenInScope = roundToTwoDecimals(cumulativeTakenInScope + dayTaken);
+        cumulativeRepaidInScope = roundToTwoDecimals(cumulativeRepaidInScope + dayRepaid);
+        const dayRemaining = roundToTwoDecimals(cumulativeTakenInScope - cumulativeRepaidInScope);
+
+        dayRows.push({
+          key: `${emp.userId}__${dStr}`,
+          userId: emp.userId,
+          employeeName: empName,
+          date: dStr,
+          weekday: formatWeekdayArabic(dStr) || "—",
+          advancesTaken: dayTaken,
+          advancesRepaid: dayRepaid,
+          remainingBalance: dayRemaining,
+          note: mv?.note ?? "",
+          isEmptyDay: !hasMovement,
+        });
+      }
+
+      builtProfiles.push({
+        userId: emp.userId,
+        employeeName: empName,
+        totalAdvances: isZeroed ? 0 : overallTaken,
+        totalRepaid: isZeroed ? 0 : overallRepaid,
+        remaining: remAll,
+        lastPaymentDate: lastRepayDate,
+        isFullySettled,
+        isSettledOnLastPaymentDay,
+        isZeroed,
+        canZeroAdvance: isSettledOnLastPaymentDay && !isZeroed,
+        dayRows,
+      });
+    }
+
+    const flatRows: AdvanceRowItem[] = [];
+    for (const prof of builtProfiles) {
+      for (const dr of prof.dayRows) {
+        flatRows.push(dr);
+      }
+    }
+    flatRows.sort((a, b) => a.date.localeCompare(b.date) || a.employeeName.localeCompare(b.employeeName, "ar"));
+
+    const totTaken = roundToTwoDecimals(flatRows.reduce((s, r) => s + r.advancesTaken, 0));
+    const totRepaid = roundToTwoDecimals(flatRows.reduce((s, r) => s + r.advancesRepaid, 0));
+    const totRemaining = roundToTwoDecimals(totTaken - totRepaid);
+
+    return {
+      profiles: builtProfiles,
+      activeTableRows: flatRows,
+      activeTotals: {
+        totalAdvances: totTaken,
+        totalRepaid: totRepaid,
+        remaining: totRemaining,
+      },
+      periodBounds: bounds,
+    };
+  }, [
+    customFrom,
+    customTo,
+    daysDisplayMode,
+    periodFilter,
+    registeredEmployees,
+    selectedEmployeeId,
+    syncTick,
+    today,
+    zeroedMap,
+  ]);
+
+  // Notifications for employees whose advances are completely settled (last payment day)
+  const pendingSettlementAlerts = useMemo(
+    () =>
+      profiles.filter(
+        (p) => p.canZeroAdvance && !dismissedSettlementIds[p.userId],
+      ),
+    [dismissedSettlementIds, profiles],
+  );
+
+  // Selected individual employee profile when a specific employee is chosen
+  const selectedSingleProfile = useMemo(() => {
+    if (selectedEmployeeId === "all") return null;
+    return profiles.find((p) => p.userId === selectedEmployeeId) ?? null;
+  }, [profiles, selectedEmployeeId]);
+
+  const buildSnapshotForExport = (
+    expPeriod: PeriodFilterType,
+    expFrom: string,
+    expTo: string,
+    expDaysMode: DaysDisplayMode,
+  ) => {
+    const expBounds = getPeriodBounds(expPeriod, expFrom, expTo);
+    const allRecords = readAllAttendanceRecords();
+    const allRepays = readRepayLedger();
+    const nameById = new Map<string, string>();
+    for (const emp of registeredEmployees) {
+      nameById.set(emp.userId, emp.displayName);
+    }
+
+    const targetEmps =
+      selectedEmployeeId === "all"
+        ? registeredEmployees
+        : registeredEmployees.filter((e) => e.userId === selectedEmployeeId);
+
+    const rangeDates = enumerateDatesInRange(expBounds.from, expBounds.to);
+    const headers = [
+      "اليوم",
+      "التاريخ",
+      "اسم الموظف",
+      "السلف المصروفة",
+      "السلف المسددة",
+      "الإجمالي أو الباقي",
+    ];
+
+    const outRows: string[][] = [];
+    let sumTaken = 0;
+    let sumRepaid = 0;
+
+    for (const emp of targetEmps) {
+      const isZeroed = Boolean(zeroedMap[emp.userId]);
+      const dayMap = new Map<string, { taken: number; repaid: number }>();
+
+      for (const rec of allRecords) {
+        if (rec.userId !== emp.userId) continue;
+        const d = normalizeIsoDate(rec.date || "");
+        const adv = roundToTwoDecimals(Number(rec.advanceAmount) || 0);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || adv <= 0) continue;
+        const cur = dayMap.get(d) ?? { taken: 0, repaid: 0 };
+        cur.taken = roundToTwoDecimals(cur.taken + adv);
+        dayMap.set(d, cur);
+      }
+
+      for (const rep of allRepays) {
+        if (rep.userId !== emp.userId) continue;
+        const d = normalizeIsoDate(rep.date || "");
+        const amt = roundToTwoDecimals(Number(rep.amount) || 0);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || amt <= 0) continue;
+        const cur = dayMap.get(d) ?? { taken: 0, repaid: 0 };
+        cur.repaid = roundToTwoDecimals(cur.repaid + amt);
+        dayMap.set(d, cur);
+      }
+
+      const datesList =
+        expPeriod === "today" || expDaysMode === "recorded_only"
+          ? Array.from(dayMap.keys())
+              .filter((d) => d >= expBounds.from && d <= expBounds.to)
+              .sort()
+          : rangeDates;
+
+      let runTaken = 0;
+      let runRepaid = 0;
+
+      for (const dStr of datesList) {
+        const mv = dayMap.get(dStr);
+        const taken = isZeroed ? 0 : roundToTwoDecimals(mv?.taken ?? 0);
+        const repaid = isZeroed ? 0 : roundToTwoDecimals(mv?.repaid ?? 0);
+        if (expPeriod !== "today" && expDaysMode === "recorded_only" && taken === 0 && repaid === 0) {
+          continue;
+        }
+        runTaken = roundToTwoDecimals(runTaken + taken);
+        runRepaid = roundToTwoDecimals(runRepaid + repaid);
+        const bal = roundToTwoDecimals(runTaken - runRepaid);
+
+        sumTaken = roundToTwoDecimals(sumTaken + taken);
+        sumRepaid = roundToTwoDecimals(sumRepaid + repaid);
+
+        outRows.push([
+          formatWeekdayArabic(dStr) || "—",
+          dStr,
+          nameById.get(emp.userId) || emp.userId,
+          formatExactDecimal(taken),
+          formatExactDecimal(repaid),
+          formatExactDecimal(bal),
+        ]);
+      }
+    }
+
+    const totalBal = roundToTwoDecimals(sumTaken - sumRepaid);
+    const empLabel =
+      selectedEmployeeId === "all"
+        ? "كل الموظفين"
+        : nameById.get(selectedEmployeeId) || selectedEmployeeId;
+    const daysModeLabel =
+      expPeriod === "today"
+        ? ""
+        : expDaysMode === "all_days"
+          ? " — كل الأيام"
+          : " — الأيام المسجلة فعلياً";
+
+    const subtitle = `الموظف: ${empLabel} | الفترة: ${expBounds.label}${daysModeLabel}`;
+    const summaryRow = [
+      "الإجمالي",
+      "",
+      empLabel,
+      formatExactDecimal(sumTaken),
+      formatExactDecimal(sumRepaid),
+      `الباقي: ${formatExactDecimal(totalBal)}`,
+    ];
+
+    return {
+      title,
+      subtitle,
+      headers,
+      rows: outRows,
+      summaryRow,
+    };
+  };
+
+  const triggerExport = (format: ExportFormatKind) => {
+    setExportDropdownOpen(false);
+    const snap = buildSnapshotForExport(
+      exportPeriodChoice,
+      exportCustomFrom,
+      exportCustomTo,
+      exportDaysMode,
+    );
+    if (format === "image") {
+      const ok = exportAdvanceHighResImage(snap);
+      if (ok) toast.success("تم تصدير صورة الجدول عالية الجودة بنجاح");
+      else toast.error("تعذر تصدير الصورة");
+      return;
+    }
+    if (format === "excel") {
+      downloadExcelAdvanceReport(snap);
+      toast.success("تم تصدير ملف Excel بنجاح");
+      return;
+    }
+    exportAdvancePdfDirect(snap);
+    toast.success("تم تجهيز ملف PDF للتصدير المباشر");
+  };
+
+  const executeCustomReset = () => {
+    const rb = getPeriodBounds(resetPeriodChoice, resetCustomFrom, resetCustomTo);
+    const empName =
+      resetTargetEmployeeId === "all"
+        ? "كل الموظفين"
+        : registeredEmployees.find((e) => e.userId === resetTargetEmployeeId)?.displayName ||
+          resetTargetEmployeeId;
+    onResetCustomPeriod(resetTargetEmployeeId, rb.from, rb.to, `${empName} — ${rb.label}`);
+    setResetMode("none");
+  };
+
+  return (
+    <div className="flex flex-col gap-4" dir="rtl">
+      {/* Settlement completion notification prompts */}
+      {pendingSettlementAlerts.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          {pendingSettlementAlerts.map((item) => (
+            <div
+              key={item.userId}
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-emerald-600/40 bg-emerald-500/10 p-3.5 text-sm"
+            >
+              <div className="font-bold text-emerald-900 dark:text-emerald-200">
+                تم تسوية السلف للموظف: <span className="underline">{item.employeeName}</span>
+                {item.lastPaymentDate ? (
+                  <span className="mr-2 text-xs font-semibold">
+                    (آخر سداد بتاريخ <bdi dir="ltr">{item.lastPaymentDate}</bdi>)
+                  </span>
+                ) : null}{" "}
+                — هل تريد تصفير السجل أم لا؟
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onZeroEmployeeAdvance(
+                      item.userId,
+                      item.employeeName,
+                      item.lastPaymentDate || today,
+                      item.totalAdvances,
+                      item.totalRepaid,
+                    )
+                  }
+                  className="rounded-control bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                >
+                  نعم، تصفير السجل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDismissSettlement(item.userId)}
+                  className="rounded-control border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:bg-surface-2"
+                >
+                  لا، إبقاء السجل
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Top filter bar: Period, From/To Dates, Days mode, Employee selector, Reset button, Export dropdown */}
+      <div className="rounded-card border border-line bg-surface p-3.5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Period dropdown */}
+            <label className="flex items-center gap-1.5 text-xs font-bold text-ink">
+              <span>الفترة:</span>
+              <select
+                aria-label="اختيار الفترة الزمنية"
+                value={periodFilter}
+                onChange={(e) => setPeriodFilter(e.target.value as PeriodFilterType)}
+                className="min-h-10 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-sm font-semibold text-ink"
+              >
+                <option value="today">هذا اليوم</option>
+                <option value="week">هذا الأسبوع</option>
+                <option value="month">هذا الشهر</option>
+                <option value="year">هذه السنة</option>
+                <option value="custom">فترة مخصصة</option>
+              </select>
+            </label>
+
+            {/* From / To date inputs */}
+            <label className="flex items-center gap-1.5 text-xs font-bold text-ink">
+              <span>من:</span>
+              <input
+                type="date"
+                dir="ltr"
+                value={periodFilter === "today" ? today : customFrom}
+                disabled={periodFilter !== "custom"}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="min-h-10 rounded-control border border-line bg-surface-2 px-2.5 py-1.5 text-xs font-semibold text-ink disabled:opacity-60"
+              />
+            </label>
+
+            <label className="flex items-center gap-1.5 text-xs font-bold text-ink">
+              <span>إلى:</span>
+              <input
+                type="date"
+                dir="ltr"
+                value={periodFilter === "today" ? today : customTo}
+                disabled={periodFilter !== "custom"}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="min-h-10 rounded-control border border-line bg-surface-2 px-2.5 py-1.5 text-xs font-semibold text-ink disabled:opacity-60"
+              />
+            </label>
+
+            {/* Two options for periods other than today: recorded days only vs all days */}
+            {periodFilter !== "today" ? (
+              <div className="flex items-center gap-1 rounded-control border border-line bg-surface-2 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setDaysDisplayMode("recorded_only")}
+                  className={`rounded px-2.5 py-1.5 transition ${
+                    daysDisplayMode === "recorded_only"
+                      ? "bg-brand text-white"
+                      : "text-ink hover:bg-surface"
+                  }`}
+                >
+                  الأيام المسجلة فعلياً
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDaysDisplayMode("all_days")}
+                  className={`rounded px-2.5 py-1.5 transition ${
+                    daysDisplayMode === "all_days"
+                      ? "bg-brand text-white"
+                      : "text-ink hover:bg-surface"
+                  }`}
+                >
+                  كل الأيام
+                </button>
+              </div>
+            ) : null}
+
+            {/* Employees selector */}
+            <label className="flex items-center gap-1.5 text-xs font-bold text-ink">
+              <span>الموظف:</span>
+              <select
+                aria-label="اختيار الموظف"
+                value={selectedEmployeeId}
+                onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                className="min-h-10 min-w-44 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-sm font-semibold text-ink"
+              >
+                <option value="all">كل الموظفين</option>
+                {registeredEmployees.map((emp) => (
+                  <option key={emp.userId} value={emp.userId}>
+                    {emp.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {/* Right actions: Reset button & Export dropdown */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setResetMode(resetMode === "none" ? "global" : "none");
+                setResetTargetEmployeeId(
+                  selectedEmployeeId === "all" ? registeredEmployees[0]?.userId ?? "all" : selectedEmployeeId,
+                );
+              }}
+              className="inline-flex min-h-10 items-center gap-2 rounded-control border border-danger/50 bg-danger/10 px-3.5 py-1.5 text-sm font-bold text-danger hover:bg-danger/20"
+            >
+              <span>تصفير</span>
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setExportDropdownOpen((prev) => !prev)}
+                className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface-2 px-3.5 py-1.5 text-sm font-bold text-ink hover:bg-surface"
+              >
+                <span>تصدير</span>
+                <span>▾</span>
+              </button>
+
+              {exportDropdownOpen ? (
+                <div
+                  role="menu"
+                  className="absolute start-0 top-full z-40 mt-1.5 w-80 rounded-card border border-line bg-surface p-3 shadow-xl"
+                >
+                  <div className="mb-2.5 flex flex-col gap-2 border-b border-line pb-2.5 text-xs">
+                    <label className="flex flex-col gap-1 font-bold text-ink">
+                      <span>فترة التصدير:</span>
+                      <select
+                        value={exportPeriodChoice}
+                        onChange={(e) => setExportPeriodChoice(e.target.value as PeriodFilterType)}
+                        className="rounded-control border border-line bg-surface-2 px-2.5 py-1.5 text-xs font-semibold text-ink"
+                      >
+                        <option value="today">هذا اليوم</option>
+                        <option value="week">هذا الأسبوع</option>
+                        <option value="month">هذا الشهر</option>
+                        <option value="year">هذه السنة</option>
+                        <option value="custom">فترة مخصصة</option>
+                      </select>
+                    </label>
+
+                    {exportPeriodChoice === "custom" ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-1 font-semibold text-ink-2">
+                          <span>من</span>
+                          <input
+                            type="date"
+                            dir="ltr"
+                            value={exportCustomFrom}
+                            onChange={(e) => setExportCustomFrom(e.target.value)}
+                            className="rounded-control border border-line bg-surface-2 px-2 py-1 text-xs text-ink"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 font-semibold text-ink-2">
+                          <span>إلى</span>
+                          <input
+                            type="date"
+                            dir="ltr"
+                            value={exportCustomTo}
+                            onChange={(e) => setExportCustomTo(e.target.value)}
+                            className="rounded-control border border-line bg-surface-2 px-2 py-1 text-xs text-ink"
+                          />
+                        </label>
+                      </div>
+                    ) : null}
+
+                    {exportPeriodChoice !== "today" ? (
+                      <label className="flex flex-col gap-1 font-bold text-ink">
+                        <span>نمط الأيام في الفترة:</span>
+                        <select
+                          value={exportDaysMode}
+                          onChange={(e) => setExportDaysMode(e.target.value as DaysDisplayMode)}
+                          className="rounded-control border border-line bg-surface-2 px-2.5 py-1.5 text-xs font-semibold text-ink"
+                        >
+                          <option value="recorded_only">الأيام الفعلية المسجلة فقط</option>
+                          <option value="all_days">كل الأيام (حتى الفارغة)</option>
+                        </select>
+                      </label>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => triggerExport("image")}
+                      className="flex w-full items-center justify-between rounded-control px-3 py-2 text-start text-xs font-bold text-ink hover:bg-surface-2"
+                    >
+                      <span>تصدير صورة (عالية الجودة)</span>
+                      <span className="text-[11px] text-ink-2">PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerExport("excel")}
+                      className="flex w-full items-center justify-between rounded-control px-3 py-2 text-start text-xs font-bold text-ink hover:bg-surface-2"
+                    >
+                      <span>تصدير Excel</span>
+                      <span className="text-[11px] text-ink-2">XLSX</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerExport("pdf")}
+                      className="flex w-full items-center justify-between rounded-control px-3 py-2 text-start text-xs font-bold text-ink hover:bg-surface-2"
+                    >
+                      <span>تصدير PDF</span>
+                      <span className="text-[11px] text-ink-2">مباشر</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* Reset options panel (Global reset vs Custom reset) */}
+        {resetMode !== "none" ? (
+          <div className="mt-3.5 rounded-control border border-danger/30 bg-surface-2 p-3.5 text-xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-ink">خيارات التصفير:</span>
+                <button
+                  type="button"
+                  onClick={() => setResetMode("global")}
+                  className={`rounded-control px-3 py-1.5 font-bold ${
+                    resetMode === "global"
+                      ? "bg-danger text-white"
+                      : "border border-line bg-surface text-ink"
+                  }`}
+                >
+                  تصفير عام (كل الموظفين والفترات)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetMode("custom_select_employee")}
+                  className={`rounded-control px-3 py-1.5 font-bold ${
+                    resetMode !== "global"
+                      ? "bg-brand text-white"
+                      : "border border-line bg-surface text-ink"
+                  }`}
+                >
+                  تصفير مخصص (اختيار موظف وفترة)
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetMode("none")}
+                className="rounded px-2 py-1 font-bold text-ink-2 hover:bg-surface"
+              >
+                إغلاق ✕
+              </button>
+            </div>
+
+            {resetMode === "global" ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="font-semibold text-ink-2">
+                  سيتم تصفير سجل السلف بالكامل لكل الموظفين عبر كل الأيام والشهور والسنين.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetAllAdvances();
+                    setResetMode("none");
+                  }}
+                  className="rounded-control bg-danger px-4 py-2 text-xs font-bold text-white hover:opacity-90"
+                >
+                  تأكيد التصفير العام
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 font-bold text-ink">
+                    <span>اختر الموظف:</span>
+                    <select
+                      value={resetTargetEmployeeId}
+                      onChange={(e) => {
+                        setResetTargetEmployeeId(e.target.value);
+                        setResetMode("custom_select_period");
+                      }}
+                      className="min-h-9 rounded-control border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-ink"
+                    >
+                      <option value="all">كل الموظفين</option>
+                      {registeredEmployees.map((emp) => (
+                        <option key={emp.userId} value={emp.userId}>
+                          {emp.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex items-center gap-1.5 font-bold text-ink">
+                    <span>اختر فترة التصفير:</span>
+                    <select
+                      value={resetPeriodChoice}
+                      onChange={(e) => setResetPeriodChoice(e.target.value as PeriodFilterType)}
+                      className="min-h-9 rounded-control border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-ink"
+                    >
+                      <option value="today">تصفير هذا اليوم</option>
+                      <option value="week">تصفير هذا الأسبوع</option>
+                      <option value="month">تصفير هذا الشهر</option>
+                      <option value="year">تصفير هذه السنة</option>
+                      <option value="custom">فترة مخصصة</option>
+                    </select>
+                  </label>
+
+                  {resetPeriodChoice === "custom" ? (
+                    <>
+                      <label className="flex items-center gap-1 font-semibold text-ink">
+                        <span>من</span>
+                        <input
+                          type="date"
+                          dir="ltr"
+                          value={resetCustomFrom}
+                          onChange={(e) => setResetCustomFrom(e.target.value)}
+                          className="min-h-9 rounded-control border border-line bg-surface px-2 py-1 text-xs"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 font-semibold text-ink">
+                        <span>إلى</span>
+                        <input
+                          type="date"
+                          dir="ltr"
+                          value={resetCustomTo}
+                          onChange={(e) => setResetCustomTo(e.target.value)}
+                          className="min-h-9 rounded-control border border-line bg-surface px-2 py-1 text-xs"
+                        />
+                      </label>
+                    </>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={executeCustomReset}
+                    className="rounded-control bg-danger px-4 py-2 text-xs font-bold text-white hover:opacity-90"
+                  >
+                    تنفيذ التصفير المخصص
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Main advances table with required columns:
+          اليوم | التاريخ | اسم الموظف | السلف المصروفة | السلف المسددة | الإجمالي أو الباقي */}
+      <div className="overflow-x-auto rounded-card border border-line bg-surface shadow-sm">
+        <table className="w-full border-collapse text-sm">
+          <thead className="bg-surface-2 text-ink">
+            <tr className="h-11 border-b border-line">
+              <th scope="col" className="border-e border-line px-3 text-center font-bold">
+                اليوم
+              </th>
+              <th scope="col" className="border-e border-line px-3 text-center font-bold">
+                التاريخ
+              </th>
+              <th scope="col" className="border-e border-line px-3 text-center font-bold">
+                اسم الموظف
+              </th>
+              <th scope="col" className="border-e border-line px-3 text-center font-bold">
+                السلف المصروفة
+              </th>
+              <th scope="col" className="border-e border-line px-3 text-center font-bold">
+                السلف المسددة
+              </th>
+              <th scope="col" className="px-3 text-center font-bold">
+                الإجمالي أو الباقي
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {activeTableRows.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="p-6 text-center text-ink-2">
+                  لا توجد بيانات سلف مسجلة للفترة المختارة ({periodBounds.label}).
+                </td>
+              </tr>
+            ) : (
+              activeTableRows.map((row) => (
+                <tr
+                  key={row.key}
+                  onClick={() => setSelectedEmployeeId(row.userId)}
+                  className="h-11 cursor-pointer border-b border-line even:bg-surface-2/60 hover:bg-brand-soft/40"
+                >
+                  <td className="border-e border-line px-3 text-center font-semibold">
+                    {row.weekday}
+                  </td>
+                  <td className="border-e border-line px-3 text-center tabular-nums">
+                    <bdi dir="ltr">{row.date}</bdi>
+                  </td>
+                  <td className="border-e border-line px-3 text-center font-bold text-ink">
+                    {row.employeeName}
+                  </td>
+                  <td className="border-e border-line px-3 text-center font-semibold tabular-nums">
+                    <bdi dir="ltr">{formatExactDecimal(row.advancesTaken)}</bdi>
+                  </td>
+                  <td className="border-e border-line px-3 text-center font-semibold tabular-nums text-emerald-700">
+                    <bdi dir="ltr">{formatExactDecimal(row.advancesRepaid)}</bdi>
+                  </td>
+                  <td className="px-3 text-center font-bold tabular-nums">
+                    <bdi dir="ltr">{formatExactDecimal(row.remainingBalance)}</bdi>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+          <tfoot className="bg-surface-2 font-bold text-ink">
+            <tr className="h-11">
+              <td colSpan={3} className="border-e border-line px-3 text-center">
+                الإجمالي
+              </td>
+              <td className="border-e border-line px-3 text-center tabular-nums">
+                <bdi dir="ltr">{formatExactDecimal(activeTotals.totalAdvances)}</bdi>
+              </td>
+              <td className="border-e border-line px-3 text-center tabular-nums text-emerald-700">
+                <bdi dir="ltr">{formatExactDecimal(activeTotals.totalRepaid)}</bdi>
+              </td>
+              <td className="px-3 text-center tabular-nums">
+                <bdi dir="ltr">{formatExactDecimal(activeTotals.remaining)}</bdi>
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      {/* Individual employee detailed view when a specific employee is selected */}
+      {selectedSingleProfile ? (
+        <div className="rounded-card border border-line bg-surface p-4 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+            <div className="text-base font-bold text-ink">
+              تفاصيل سلف الموظف: {selectedSingleProfile.employeeName}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedEmployeeId("all")}
+              className="rounded-control border border-line bg-surface-2 px-3 py-1 text-xs font-bold text-ink hover:bg-surface"
+            >
+              عرض كل الموظفين
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead className="bg-surface-2 text-ink-2">
+                <tr className="h-10 border-b border-line">
+                  <th className="border-e border-line px-3 text-center">اليوم</th>
+                  <th className="border-e border-line px-3 text-center">التاريخ</th>
+                  <th className="border-e border-line px-3 text-center">السلف المصروفة</th>
+                  <th className="px-3 text-center">السلف المسددة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {selectedSingleProfile.dayRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="p-4 text-center text-ink-2">
+                      لا توجد حركات مسجلة لهذا الموظف في النطاق الحالي.
+                    </td>
+                  </tr>
+                ) : (
+                  selectedSingleProfile.dayRows.map((dr) => (
+                    <tr key={dr.key} className="h-10 border-b border-line even:bg-surface-2/50">
+                      <td className="border-e border-line px-3 text-center">{dr.weekday}</td>
+                      <td className="border-e border-line px-3 text-center tabular-nums">
+                        <bdi dir="ltr">{dr.date}</bdi>
+                      </td>
+                      <td className="border-e border-line px-3 text-center font-semibold tabular-nums">
+                        <bdi dir="ltr">{formatExactDecimal(dr.advancesTaken)}</bdi>
+                      </td>
+                      <td className="px-3 text-center font-semibold tabular-nums text-emerald-700">
+                        <bdi dir="ltr">{formatExactDecimal(dr.advancesRepaid)}</bdi>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="rounded-control border border-line bg-surface-2 p-3">
+              <div className="text-xs text-ink-2">إجمالي السلف</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-ink">
+                <bdi dir="ltr">{formatExactDecimal(selectedSingleProfile.totalAdvances)}</bdi>
+              </div>
+            </div>
+            <div className="rounded-control border border-line bg-surface-2 p-3">
+              <div className="text-xs text-ink-2">إجمالي المسدد</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-emerald-700">
+                <bdi dir="ltr">{formatExactDecimal(selectedSingleProfile.totalRepaid)}</bdi>
+              </div>
+            </div>
+            <div className="rounded-control border border-line bg-surface-2 p-3">
+              <div className="text-xs text-ink-2">المبلغ المستحق عليه</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-ink">
+                {selectedSingleProfile.remaining <= 0 && selectedSingleProfile.totalAdvances > 0 ? (
+                  <span className="text-emerald-700">تم تسوية السلف</span>
+                ) : (
+                  <bdi dir="ltr">{formatExactDecimal(selectedSingleProfile.remaining)}</bdi>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Auxiliary list of actually registered employees below the table */}
+      <div className="rounded-card border border-line bg-surface p-3.5 shadow-sm">
+        <div className="mb-2 text-xs font-bold text-ink-2">
+          الموظفون المضافون الفعليون ({registeredEmployees.length}):
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedEmployeeId("all")}
+            className={`rounded-control px-3 py-1.5 text-xs font-bold transition ${
+              selectedEmployeeId === "all"
+                ? "bg-brand text-white"
+                : "border border-line bg-surface-2 text-ink hover:bg-surface"
+            }`}
+          >
+            كل الموظفين
+          </button>
+          {registeredEmployees.map((emp) => {
+            const active = selectedEmployeeId === emp.userId;
+            return (
+              <button
+                key={emp.userId}
+                type="button"
+                onClick={() => setSelectedEmployeeId(emp.userId)}
+                className={`rounded-control px-3 py-1.5 text-xs font-bold transition ${
+                  active
+                    ? "bg-brand text-white"
+                    : "border border-line bg-surface-2 text-ink hover:bg-surface"
+                }`}
+              >
+                {emp.displayName}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LegacyGenericReportBody({
+  view,
+  request,
+  title,
 }: {
   view: View;
   request: ReportRequest;
-  filters: FilterState;
   title: string;
-  staffList: ReadonlyArray<{ userId: string; displayName?: string | null }>;
-  isAdvanceReport: boolean;
-  settlementSummaries: AdvanceSettlementSummary[];
-  onZeroAdvance: (summary: AdvanceSettlementSummary) => void;
 }) {
   const { t } = useTranslation();
   const lang = useLang();
   const chart = chartOf(view, lang);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  const baseCriteria = useMemo(() => parseFilterCriteria(filters, request), [filters, request]);
-  const defaultMonthPrefix = useMemo(() => {
-    const anchor = baseCriteria.from || baseCriteria.to || todayDateString();
-    return anchor.slice(0, 7);
-  }, [baseCriteria.from, baseCriteria.to]);
-
-  const [exportScope, setExportScope] = useState<ExportScopeMode>("actual_days");
-  const [customFrom, setCustomFrom] = useState<string>(() => baseCriteria.from || `${defaultMonthPrefix}-01`);
-  const [customTo, setCustomTo] = useState<string>(() => baseCriteria.to || todayDateString());
-
-  useEffect(() => {
-    if (baseCriteria.from) setCustomFrom(baseCriteria.from);
-    if (baseCriteria.to) setCustomTo(baseCriteria.to);
-  }, [baseCriteria.from, baseCriteria.to]);
-
-  const settledTodayItems = useMemo(
-    () => settlementSummaries.filter((s) => s.isSettledOnLastPaymentDay || s.isZeroed),
-    [settlementSummaries],
-  );
-
-  const resolveScopedSnapshot = (): {
-    scopeLabel: string;
-    headers: string[];
-    rows: string[][];
-    summaryRow?: string[];
-  } => {
-    const headers = view.report.table.columns.map((c, idx) => view.labels?.[idx] ?? c.key);
-
-    if (exportScope === "full_month") {
-      const monthPrefix =
-        (customFrom && /^\d{4}-\d{2}-\d{2}$/.test(customFrom) ? customFrom.slice(0, 7) : "") ||
-        defaultMonthPrefix;
-      const monthCriteria: ParsedFilterCriteria = {
-        from: `${monthPrefix}-01`,
-        to: `${monthPrefix}-31`,
-        userFilter: baseCriteria.userFilter,
-      };
-      const built = buildTableRowsFromStaffSheet({
-        columns: view.report.table.columns,
-        labels: view.labels ?? [],
-        criteria: monthCriteria,
-        includeZeroMovementDays: false,
-        staffList,
-      });
-      const formattedRows = built.rows.map((row) =>
-        row.map((cell, cIdx) => {
-          const col = view.report.table.columns[cIdx];
-          if (!col) return String(cell ?? "");
-          return formatCell(
-            col.kind,
-            typeof cell === "boolean" ? (cell ? "true" : "false") : ((cell as string | number | null) ?? null),
-            lang,
-            col.tag ?? null,
-            view.tagLabels,
-          );
-        }),
-      );
-      return {
-        scopeLabel: `الشهر بالكامل (${monthPrefix})`,
-        headers,
-        rows: formattedRows,
-      };
-    }
-
-    if (exportScope === "custom_range") {
-      const startD = normalizeIsoDate(customFrom) || todayDateString();
-      const endD = normalizeIsoDate(customTo) || startD;
-      const fromD = startD <= endD ? startD : endD;
-      const toD = startD <= endD ? endD : startD;
-      const rangeCriteria: ParsedFilterCriteria = {
-        from: fromD,
-        to: toD,
-        userFilter: baseCriteria.userFilter,
-      };
-      const built = buildTableRowsFromStaffSheet({
-        columns: view.report.table.columns,
-        labels: view.labels ?? [],
-        criteria: rangeCriteria,
-        includeZeroMovementDays: false,
-        staffList,
-      });
-      const formattedRows = built.rows.map((row) =>
-        row.map((cell, cIdx) => {
-          const col = view.report.table.columns[cIdx];
-          if (!col) return String(cell ?? "");
-          return formatCell(
-            col.kind,
-            typeof cell === "boolean" ? (cell ? "true" : "false") : ((cell as string | number | null) ?? null),
-            lang,
-            col.tag ?? null,
-            view.tagLabels,
-          );
-        }),
-      );
-      return {
-        scopeLabel: `فترة محددة (${fromD} إلى ${toD})`,
-        headers,
-        rows: formattedRows,
-      };
-    }
-
-    const domTable = containerRef.current?.querySelector("table");
-    if (domTable) {
-      const ths = Array.from(domTable.querySelectorAll("thead th")).map((th) =>
-        (th.textContent ?? "").trim(),
-      );
-      const trs = Array.from(domTable.querySelectorAll("tbody tr")).map((tr) =>
-        Array.from(tr.querySelectorAll("td")).map((td) => (td.textContent ?? "").trim()),
-      );
-      const tfootCells = Array.from(domTable.querySelectorAll("tfoot tr:first-child td")).map((td) =>
-        (td.textContent ?? "").trim(),
-      );
-      if (ths.length > 0) {
-        return {
-          scopeLabel: "الأيام الفعلية للسلف والتسديد",
-          headers: ths,
-          rows: trs.filter((r) => r.length > 0),
-          summaryRow: tfootCells.length > 0 ? tfootCells : undefined,
-        };
-      }
-    }
-
-    const fallbackRows = view.report.table.rows.map((row) =>
-      row.map((cell, cIdx) => {
-        const col = view.report.table.columns[cIdx];
-        if (!col) return String(cell ?? "");
-        return formatCell(
-          col.kind,
-          typeof cell === "boolean" ? (cell ? "true" : "false") : ((cell as string | number | null) ?? null),
-          lang,
-          col.tag ?? null,
-          view.tagLabels,
-        );
-      }),
-    );
-
-    return {
-      scopeLabel: "الأيام الفعلية للسلف والتسديد",
-      headers,
-      rows: fallbackRows,
-    };
-  };
-
-  const handleExportPng = () => {
-    const snap = resolveScopedSnapshot();
-    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
-    const ok = exportTableSnapshotAsPng({
-      title,
-      subtitle: fullSubtitle,
-      headers: snap.headers,
-      rows: snap.rows,
-      summaryRow: snap.summaryRow,
-    });
-    if (ok) {
-      toast.success("تم حفظ الصورة بنجاح");
-    } else {
-      toast.error("تعذر حفظ الصورة");
-    }
-  };
-
-  const handleExportExcel = () => {
-    const snap = resolveScopedSnapshot();
-    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
-    downloadExcelTable({
-      title,
-      subtitle: fullSubtitle,
-      headers: snap.headers,
-      rows: snap.rows,
-      summaryRow: snap.summaryRow,
-    });
-    toast.success("تم تصدير ملف Excel بنجاح");
-  };
-
-  const handleExportCsv = () => {
-    const snap = resolveScopedSnapshot();
-    downloadCsvTable({
-      title,
-      headers: snap.headers,
-      rows: snap.rows,
-      summaryRow: snap.summaryRow,
-    });
-    toast.success("تم تصدير ملف CSV بنجاح");
-  };
-
-  const handleExportPdf = () => {
-    const snap = resolveScopedSnapshot();
-    const fullSubtitle = [view.subtitle, snap.scopeLabel].filter(Boolean).join(" — ");
-    exportTableSnapshotAsPdf({
-      title,
-      subtitle: fullSubtitle,
-      headers: snap.headers,
-      rows: snap.rows,
-      summaryRow: snap.summaryRow,
-    });
-    toast.success("تم تجهيز ملف PDF بنجاح");
-  };
-
-  const exportMenuProps = {
-    target: { kind: "report", request },
-    onExcel: handleExportExcel,
-    onCsv: handleExportCsv,
-    onPdf: handleExportPdf,
-  } as Record<string, unknown>;
+  void request;
+  void title;
 
   return (
-    <div ref={containerRef} className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
       {chart ? (
         <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
           <BarChart
@@ -1563,114 +1989,10 @@ function ReportBody({
           ) : null}
         </div>
       ) : null}
-      {view.report.truncated ? (
-        <p role="status" className="rounded-control border border-warn bg-warn-soft p-3 text-warn">
-          {t("reports:truncated", { rows: formatNumber(view.report.table.rows.length, lang) })}
-        </p>
-      ) : null}
-
-      {isAdvanceReport && settledTodayItems.length > 0 ? (
-        <div
-          dir="rtl"
-          className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3"
-        >
-          <div className="text-xs font-bold text-ink-2">
-            إغلاق وتصفير السلف المكتملة في يوم آخر سداد:
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {settledTodayItems.map((item) => (
-              <div
-                key={item.userId}
-                className="inline-flex items-center gap-2 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-xs"
-              >
-                <span className="font-bold text-ink">{item.employeeName}</span>
-                <span className="font-semibold text-emerald-700">تم سداد السلفة</span>
-                {item.lastPaymentDate ? (
-                  <span className="text-ink-2" dir="ltr">
-                    ({item.lastPaymentDate})
-                  </span>
-                ) : null}
-                {item.isZeroed ? (
-                  <span className="rounded bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
-                    تم تصفير السلفة
-                  </span>
-                ) : item.canZeroAdvance ? (
-                  <button
-                    type="button"
-                    onClick={() => onZeroAdvance(item)}
-                    className="rounded bg-emerald-700 px-2.5 py-1 font-bold text-white hover:bg-emerald-800"
-                  >
-                    تصفير السلفة
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface p-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-          <span className="text-ink-2">نطاق التصدير:</span>
-          <select
-            aria-label="نطاق التصدير"
-            value={exportScope}
-            onChange={(e) => setExportScope(e.target.value as ExportScopeMode)}
-            className="min-h-10 rounded-control border border-line bg-surface-2 px-2.5 py-1.5 text-sm font-semibold text-ink"
-          >
-            <option value="actual_days">الأيام الفعلية (السجل الفعلي للسلف/التسديد)</option>
-            <option value="full_month">الشهر بالكامل</option>
-            <option value="custom_range">فترة محددة (من - إلى)</option>
-          </select>
-
-          {exportScope === "custom_range" ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1 text-xs text-ink-2">
-                <span>من</span>
-                <input
-                  type="date"
-                  dir="ltr"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="min-h-10 rounded-control border border-line bg-surface-2 px-2 py-1 text-xs text-ink"
-                />
-              </label>
-              <label className="flex items-center gap-1 text-xs text-ink-2">
-                <span>إلى</span>
-                <input
-                  type="date"
-                  dir="ltr"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="min-h-10 rounded-control border border-line bg-surface-2 px-2 py-1 text-xs text-ink"
-                />
-              </label>
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportPng}
-            className="inline-flex min-h-10 items-center gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-sm font-semibold text-ink hover:bg-surface-2"
-          >
-            <span>تصدير صورة PNG</span>
-          </button>
-          <ExportMenu {...(exportMenuProps as React.ComponentProps<typeof ExportMenu>)} />
-        </div>
-      </div>
-
-      <ReportTable view={view} />
-      <p className="text-xs text-ink-2">
-        إجمالي السلف المعروضة: <bdi dir="ltr">{formatExactDecimal(view.report.table.rows.length)}</bdi> سجل
-      </p>
     </div>
   );
 }
 
-/** The backend's chart hint read from the table: its label and value columns (formatted like the
- * table cells), ranked names cut to {@link CHART_ROWS}. */
 function chartOf(view: View, lang: Lang) {
   const chart = view.report.chart;
   if (!chart) return null;
