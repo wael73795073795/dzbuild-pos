@@ -135,20 +135,19 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
       return next;
     });
 
+  // Independent permission toggles:
+  // - Toggling an individual plugin only affects that single plugin key.
+  // - Toggling PLUGIN_SECTION_PERMISSION_KEY only affects access to the plugins section itself,
+  //   without auto-selecting or clearing individual plugins.
   const togglePluginPerm = (permKey: string, on: boolean) => {
     setPluginGranted((previous) => {
       const next = new Set(previous);
       if (on) {
         next.add(permKey);
-        if (permKey !== PLUGIN_SECTION_PERMISSION_KEY) {
-          next.add(PLUGIN_SECTION_PERMISSION_KEY);
-        }
       } else {
         next.delete(permKey);
-        if (permKey === PLUGIN_SECTION_PERMISSION_KEY) {
-          next.clear();
-        }
       }
+      void PLUGIN_SECTION_PERMISSION_KEY;
       return next;
     });
   };
