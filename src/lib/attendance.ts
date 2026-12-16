@@ -804,7 +804,6 @@ export function filterMonthDatesByPeriod(
     return allMonthDates.filter((dt) => dt >= start && dt <= end);
   }
 
-  // Default: "worked_only" -> أيام الحضور الفعلي أو السلف/الخصومات/الإجازات المسجلة فعلياً فقط
   const uniqueRecorded = Array.from(new Set(recordedDates.filter((dt) => dt.startsWith(`${monthKey}-`)))).sort();
   return uniqueRecorded;
 }
@@ -984,7 +983,6 @@ export async function exportAttendanceToExcelCsv(params: {
       ? `صافي ليه: ${formatExactDecimal(summary.finalBalance)}`
       : `صافي عليه: ${formatExactDecimal(Math.abs(summary.finalBalance))}`;
 
-  // Widened columns so Arabic labels and currency values never clip
   const colWidths = [14, 15, 14, 17, 18, 18, 11, 11, 11, 11, 15, 13, 13, 20, 26];
 
   type CellSpec = {
@@ -1012,7 +1010,6 @@ export async function exportAttendanceToExcelCsv(params: {
     merges.push(`${colLetter(c1)}${r1}:${colLetter(c2)}${r2}`);
   };
 
-  // Row 1: Title Banner A1:O1
   addCell(
     0,
     1,
@@ -1022,7 +1019,6 @@ export async function exportAttendanceToExcelCsv(params: {
   );
   addMerge(0, 1, 14, 1);
 
-  // Row 2: Employee & Month
   addCell(0, 2, "اسم الموظف", "s", 2);
   addMerge(0, 2, 2, 2);
   addCell(3, 2, employeeName, "s", 3);
@@ -1032,7 +1028,6 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(10, 2, `${r.monthKey} — ${r.daysInMonth} يوم${deltaNote}`, "s", 3);
   addMerge(10, 2, 14, 2);
 
-  // Row 3: Base salary, month salary, daily hours
   addCell(0, 3, "المرتب الأساسي (30 يوم)", "s", 2);
   addMerge(0, 3, 2, 3);
   addCell(3, 3, roundToTwoDecimals(r.baseMonthlySalary), "n", 4);
@@ -1045,7 +1040,6 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(12, 3, `${r.expectedDailyHours} ساعة`, "s", 3);
   addMerge(12, 3, 14, 3);
 
-  // Row 4: Daily rate, hourly rate, net result (wider merge for netStatusText so "صافي عليه:" never clips)
   addCell(0, 4, "أجر اليوم (المرتب ÷ 30)", "s", 2);
   addMerge(0, 4, 2, 4);
   addCell(3, 4, roundToTwoDecimals(r.dailyRate), "n", 4);
@@ -1058,10 +1052,8 @@ export async function exportAttendanceToExcelCsv(params: {
   addCell(12, 4, netStatusText, "s", summary.finalBalance >= 0 ? 10 : 11);
   addMerge(12, 4, 14, 4);
 
-  // Row 5: Blank separator
   addMerge(0, 5, 14, 5);
 
-  // Rows 6 & 7: Dual-row table header
   const singleCols: Array<{ col: number; label: string }> = [
     { col: 0, label: "اليوم" },
     { col: 1, label: "التاريخ" },
@@ -1440,7 +1432,6 @@ export function exportAdvancesOnlyReport(params: {
     periodFilter,
   );
 
-  // For advance-only report in default mode, show only days that actually have an advance > 0
   const effectiveDates =
     !periodFilter || periodFilter.mode === "worked_only"
       ? dates.filter((dt) => roundToTwoDecimals(byDate.get(dt)?.advanceAmount ?? 0) > 0)
