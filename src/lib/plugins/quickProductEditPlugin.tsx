@@ -49,23 +49,43 @@ function parseWholeOrDecimalPrice(raw: unknown): number | null {
   return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : null;
 }
 
-function formatPriceForInput(raw: unknown): string {
+function normalizeMinorToMajor(num: number, raw: unknown, fallbackUnitPrice?: number): number {
+  const rawStr = typeof raw === "string" ? normalizeDigitsAndDecimal(raw) : "";
+  const hasDecimalPoint = rawStr.includes(".");
+
+  if (
+    typeof fallbackUnitPrice === "number" &&
+    Number.isFinite(fallbackUnitPrice) &&
+    fallbackUnitPrice > 0
+  ) {
+    const minorRatio = Math.abs(num / 100 - fallbackUnitPrice);
+    const directRatio = Math.abs(num - fallbackUnitPrice);
+    if (minorRatio < directRatio && Math.abs(num) >= 100) {
+      return Number((num / 100).toFixed(2));
+    }
+  }
+
+  if (Number.isInteger(num) && Math.abs(num) >= 100 && !hasDecimalPoint) {
+    return Number((num / 100).toFixed(2));
+  }
+
+  return Number(num.toFixed(2));
+}
+
+function formatPriceForInput(raw: unknown, fallbackUnitPrice?: number): string {
   if (raw === null || raw === undefined || String(raw).trim() === "") return "";
   const num = parseWholeOrDecimalPrice(raw);
   if (num !== null) {
-    // If stored as centimes/piastres with trailing .00 or scaled by 100 when integer input was entered
-    if (Number.isInteger(num) && Math.abs(num) >= 100 && String(raw).includes(".")) {
-      return String(Math.round(num));
-    }
-    return String(num);
+    const normalized = normalizeMinorToMajor(num, raw, fallbackUnitPrice);
+    return normalized.toFixed(2);
   }
   return normalizeDigitsAndDecimal(String(raw));
 }
 
-function getSellPriceValue(p: Product): string {
+function getSellPriceValue(p: Product, fallbackUnitPrice?: number): string {
   const rec = p as unknown as Record<string, unknown>;
   const val = rec.sellPrice ?? rec.sell_price ?? rec.price ?? "";
-  return formatPriceForInput(val);
+  return formatPriceForInput(val, fallbackUnitPrice);
 }
 
 function getCostPriceValue(p: Product): string {
@@ -128,10 +148,15 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
   }, []);
 
   const applyLoadedProduct = useCallback(
-    (full: Product, linkedCartIndex: number | null, focusTarget: "barcode" | "sell" = "sell") => {
+    (
+      full: Product,
+      linkedCartIndex: number | null,
+      focusTarget: "barcode" | "sell" = "sell",
+      fallbackUnitPrice?: number,
+    ) => {
       setProduct(full);
       setCartIndex(linkedCartIndex);
-      setSell(getSellPriceValue(full));
+      setSell(getSellPriceValue(full, fallbackUnitPrice));
       setCost(getCostPriceValue(full));
       setConfirmOpen(false);
       setPickerOpen(false);
@@ -149,11 +174,12 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
       productId: string,
       linkedCartIndex: number | null,
       focusTarget: "barcode" | "sell" = "sell",
+      fallbackUnitPrice?: number,
     ) => {
       setLoading(true);
       try {
         const full = await commands.productsGet(productId);
-        applyLoadedProduct(full, linkedCartIndex, focusTarget);
+        applyLoadedProduct(full, linkedCartIndex, focusTarget, fallbackUnitPrice);
       } catch (err) {
         host.notify(err instanceof Error ? err.message : "تعذر جلب بيانات المنتج", "error");
         focusBarcodeSoon();
@@ -179,20 +205,21 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     focusBarcodeSoon();
 
     if (line?.line.productId) {
-      void loadProductById(line.line.productId, idx, "barcode");
+      const unitPrice =
+        typeof line.line.unitPrice === "number" && Number.isFinite(line.line.unitPrice)
+          ? line.line.unitPrice
+          : undefined;
+      void loadProductById(line.line.productId, idx, "barcode", unitPrice);
     }
   }, [focusBarcodeSoon, lines, loadProductById, selected]);
 
-  // Global shortcut: Ctrl+E opens the dialog when not typing inside an editable field
+  // Global physical shortcut: Ctrl+E (e.code === "KeyE") opens the dialog regardless of keyboard layout
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const isCtrlE =
-        e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        (e.code === "KeyE" || e.key.toLowerCase() === "e");
-      if (!isCtrlE) return;
+      const isPhysicalCtrlE =
+        e.ctrlKey && !e.altKey && !e.metaKey && e.code === "KeyE";
+      if (!isPhysicalCtrlE) return;
 
       if (open) return;
       if (isEditableTarget(e.target)) return;
@@ -276,14 +303,17 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
       return;
     }
 
+    const formattedSell = Number(newSell.toFixed(2));
+    const formattedCost = Number(newCost.toFixed(2));
+
     setSaving(true);
     try {
       const rec = product as unknown as Record<string, unknown>;
       const input = {
         ...(product as unknown as ProductInput),
-        sellPrice: newSell,
-        costPrice: newCost,
-        ...(typeof rec.purchasePrice === "number" ? { purchasePrice: newCost } : {}),
+        sellPrice: formattedSell,
+        costPrice: formattedCost,
+        ...(typeof rec.purchasePrice === "number" ? { purchasePrice: formattedCost } : {}),
       } as ProductInput;
 
       await commands.productsUpdate(product.id, input);
@@ -291,11 +321,11 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
       const currentLines = useCart.getState().lines;
       if (cartIndex !== null && currentLines[cartIndex]?.line.productId === product.id) {
-        useCart.getState().setUnitPrice(cartIndex, newSell);
+        useCart.getState().setUnitPrice(cartIndex, formattedSell);
       } else {
         currentLines.forEach((item, idx) => {
           if (item.line.productId === product.id) {
-            useCart.getState().setUnitPrice(idx, newSell);
+            useCart.getState().setUnitPrice(idx, formattedSell);
           }
         });
       }
@@ -496,7 +526,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                       handleSaveTrigger();
                     }
                   }}
-                  placeholder="0"
+                  placeholder="0.00"
                   className={cn(
                     "h-10 rounded-lg border border-line bg-surface-2 px-3 text-sm font-bold text-ink focus:border-brand focus:outline-none",
                     !product && "opacity-60",
@@ -527,7 +557,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
                       handleSaveTrigger();
                     }
                   }}
-                  placeholder="0"
+                  placeholder="0.00"
                   className={cn(
                     "h-10 rounded-lg border border-line bg-surface-2 px-3 text-sm font-bold text-ink focus:border-brand focus:outline-none",
                     !product && "opacity-60",
