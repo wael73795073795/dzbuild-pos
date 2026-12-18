@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/Avatar";
 import { LanguageToggle } from "@/components/language-toggle";
 import { PinPad } from "@/components/pin-pad";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,6 @@ import { localizedName } from "@/lib/names";
 import { useErrorText } from "@/lib/use-error-text";
 import { useApplyLanguage, useLang } from "@/lib/use-language";
 
-/** User tiles, then a 64 px PIN pad; language toggles at the bottom (spec §10.5). */
 export function LoginScreen() {
   const { t } = useTranslation();
   const lang = useLang();
@@ -114,17 +113,15 @@ export function LoginScreen() {
   );
 }
 
-/** Stand for the PINs while the sentence is split around them; never rendered. */
-const OWNER_SLOT = "\uE000";
-const CASHIER_SLOT = "\uE001";
+const OWNER_SLOT = "";
+const CASHIER_SLOT = "";
 
-/** ONB-002: the demo's PINs under the tiles, each in its own left-to-right island. */
 function DemoPins() {
   const { t } = useTranslation();
   const demo = useDemoStatus().data;
   if (!demo?.active || demo.ownerPin === null || demo.cashierPin === null) return null;
   const pinOf = { [OWNER_SLOT]: demo.ownerPin, [CASHIER_SLOT]: demo.cashierPin };
-  const parts = t("common:demo.pins", { owner: OWNER_SLOT, cashier: CASHIER_SLOT }).split(/(\uE000|\uE001)/u);
+  const parts = t("common:demo.pins", { owner: OWNER_SLOT, cashier: CASHIER_SLOT }).split(/(|)/u);
   return (
     <p className="rounded-control bg-warn-soft px-4 py-2 text-lg">
       {parts.map((part) =>
