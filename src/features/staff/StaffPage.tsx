@@ -1,10 +1,10 @@
 import { ArrowLeft, Calendar, Palmtree, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
-import { Avatar, readUserAvatarsMap } from "@/components/Avatar";
+import { Avatar } from "@/components/Avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Route, Routes, useNavigate, useParams } from "react-router";
 import { Amount } from "@/components/amount";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/Avatar";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { dayToMs } from "@/lib/dates";
