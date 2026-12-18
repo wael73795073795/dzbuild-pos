@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/Avatar";
 import { PinPad } from "@/components/pin-pad";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -16,8 +16,6 @@ import { useErrorText } from "@/lib/use-error-text";
 
 export { isApprovalCancelled } from "@/lib/approval";
 
-/** What the manager is about to lift, in the backend's figures: a credit sale above the
- * customer's limit shows his balance, his limit and the balance the sale would leave (CRD-002). */
 function Refusal({ error }: { error: unknown }) {
   const { t } = useTranslation();
   const e = toAppError(error);
@@ -49,8 +47,6 @@ function Refusal({ error }: { error: unknown }) {
   );
 }
 
-/** A manager chooses their tile and types their PIN (spec §4.5); the grant is kept in Rust.
- * `refusal` is the backend's answer that asked for it, shown when it carries figures. */
 export function ManagerApprovalDialog({
   permission,
   refusal,
@@ -150,8 +146,6 @@ interface Pending {
   reject: () => void;
 }
 
-/** Runs a till action; when the backend refuses something a manager can lift, beeps, asks for the
- * manager's PIN and retries (at most twice: a discount then a price override). */
 export function useApproval(): {
   run: <T>(action: () => Promise<T>) => Promise<T>;
   dialog: ReactNode;
