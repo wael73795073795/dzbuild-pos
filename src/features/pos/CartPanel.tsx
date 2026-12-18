@@ -12,8 +12,6 @@ import { cn } from "@/lib/utils";
 import { type DraftLine } from "./cart-store";
 import type { PricedCartLine } from "./use-cart-preview";
 
-/** End column (spec §10.5): lines, totals, the amount-due band, the pay button and the POS
- * buttons. Every figure comes from the backend's preview; before it answers, a line shows "…". */
 export function CartPanel({
   lines,
   selected,
@@ -33,9 +31,7 @@ export function CartPanel({
   lines: DraftLine[];
   selected: number | null;
   preview: PaymentPreview | undefined;
-  /** The backend's figures of each of `lines` (`usePricedLines`), none for a line not priced yet. */
   priced: readonly (PricedCartLine | undefined)[];
-  /** `preview` is the previous cart's while this one is priced: its totals are about to change. */
   stale?: boolean;
   error: unknown;
   onSelect: (index: number) => void;
@@ -44,9 +40,7 @@ export function CartPanel({
   payButton?: ReactNode;
   actions: ReactNode;
   banner?: ReactNode;
-  /** The ticket's customer (F3), under the title. */
   customer?: ReactNode;
-  /** M8 pharmacy: what is said under a product's line (a cheaper generic, the Chifa price). */
   notices?: (index: number, productId: string) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -55,7 +49,6 @@ export function CartPanel({
   const totals = preview?.cart.totals;
   const ht = preview?.cart.priceMode === "ht";
   const settlement = preview?.settlement;
-  // a slow answer dims the figures about to change; a quick one never shows the dimming
   const pending = stale ? "opacity-60 transition-opacity delay-300" : "transition-opacity";
   return (
     <aside className="flex w-[440px] shrink-0 flex-col border-s border-line bg-surface max-[1100px]:w-[400px]">
@@ -73,8 +66,6 @@ export function CartPanel({
               <button
                 type="button"
                 aria-current={index === selected ? "true" : undefined}
-                // Spec §10.5 "tap to edit": a first tap selects the line, a tap on the selected
-                // line opens it (double-click still does, for the mouse)
                 onClick={() => (index === selected ? onEdit(index) : onSelect(index))}
                 onDoubleClick={() => onEdit(index)}
                 className={cn(
@@ -91,7 +82,6 @@ export function CartPanel({
                   </span>
                   {figures && figures.amounts.discountAmount !== 0 ? (
                     <span className="text-sm text-ok">
-                      {/* PRM-005/006, PRC-003: an automatic discount says where it comes from */}
                       <span>
                         {figures.autoDiscount
                           ? (figures.autoDiscount.label ?? t("pos:cart.customerDiscount"))
@@ -103,8 +93,6 @@ export function CartPanel({
                   {figures?.priceChanged ? (
                     <span className="text-sm text-warn">{t("pos:cart.priceChanged")}</span>
                   ) : null}
-                  {/* M8: a regulated staple's ceiling (SAL-030), the customer's agreed price, a
-                      wholesale minimum not reached */}
                   {figures?.regulated ? (
                     <span
                       className={cn(
@@ -151,8 +139,6 @@ export function CartPanel({
           ) : null}
         </div>
       ) : null}
-      {/* Spec §10.5: subtotal (before discount, in the price mode: TTC, or HT with the TVA added
-          under it), discount, TVA under the réel regime, stamp duty. All backend figures. */}
       <dl
         role="group"
         aria-label={t("pos:cart.totals")}
