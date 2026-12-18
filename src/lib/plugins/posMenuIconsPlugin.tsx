@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PluginDefinition, PluginSettingsProps } from "./types";
@@ -27,8 +27,10 @@ function PosMenuIconsSettingsComponent({
       ? s.viewMode
       : "grid_md",
   );
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
+    if (dirtyRef.current) return;
     const curr = plugin.state.settings ?? {};
     setDefaultShape(
       curr.defaultShape === "square" || curr.defaultShape === "circle"
@@ -48,18 +50,22 @@ function PosMenuIconsSettingsComponent({
   }, [plugin.state.settings]);
 
   const handleSave = () => {
+    const base = plugin.state.settings ?? {};
     host.updatePluginSettings(plugin.definition.id, {
+      ...base,
       defaultShape,
       defaultScalePercent: Math.max(60, Math.min(220, Math.round(defaultScalePercent || 100))),
       viewMode,
       pinned: true,
     });
+    dirtyRef.current = false;
     onSaved();
     host.notify("تم حفظ إعدادات تخصيص أيقونات وكروت البوص منيو.", "success");
   };
 
   const handleReset = () => {
     host.resetPluginSettings(plugin.definition.id);
+    dirtyRef.current = false;
     setDefaultShape("auto");
     setDefaultScalePercent(100);
     setViewMode("grid_md");
@@ -86,7 +92,10 @@ function PosMenuIconsSettingsComponent({
           <span>الشكل العام للكروت والأيقونات</span>
           <select
             value={defaultShape}
-            onChange={(e) => setDefaultShape(e.target.value as "auto" | "square" | "circle")}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setDefaultShape(e.target.value as "auto" | "square" | "circle");
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="auto">تلقائي</option>
@@ -99,7 +108,10 @@ function PosMenuIconsSettingsComponent({
           <span>وضع العرض الافتراضي</span>
           <select
             value={viewMode}
-            onChange={(e) => setViewMode(e.target.value as PosMenuViewMode)}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setViewMode(e.target.value as PosMenuViewMode);
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="grid_md">متوسط (شبكة)</option>
@@ -116,7 +128,10 @@ function PosMenuIconsSettingsComponent({
             min={60}
             max={220}
             value={defaultScalePercent}
-            onChange={(e) => setDefaultScalePercent(Number(e.target.value) || 100)}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setDefaultScalePercent(Number(e.target.value) || 100);
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
         </label>

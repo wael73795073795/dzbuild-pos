@@ -226,12 +226,14 @@ function readRuntimeStateMap(): Record<string, PluginRuntimeState> {
   }
 }
 
-function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): void {
+function writeRuntimeStateMap(map: Record<string, PluginRuntimeState>): boolean {
   try {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined") return false;
     window.localStorage.setItem(RUNTIME_STATE_KEY, JSON.stringify(map));
-  } catch {
-    // تجاهل
+    return true;
+  } catch (err) {
+    console.warn("[plugins:host] Failed to write runtime state:", err);
+    return false;
   }
 }
 
@@ -422,7 +424,10 @@ export function updatePluginSettings(
     lastError: current.lastError ?? null,
     updatedAt: Date.now(),
   };
-  writeRuntimeStateMap(map);
+  const ok = writeRuntimeStateMap(map);
+  if (!ok) {
+    throw new Error("STORAGE_QUOTA_EXCEEDED");
+  }
   emitPluginsChanged();
   return getAllRegisteredPlugins();
 }

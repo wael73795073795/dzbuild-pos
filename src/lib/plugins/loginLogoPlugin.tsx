@@ -134,6 +134,49 @@ function getPresetDimensions(preset: LoginLogoPluginSettings["sizePreset"]): { w
   }
 }
 
+async function compressImageDataUrl(
+  file: File,
+  rawDataUrl: string,
+  maxDim = 1280,
+): Promise<string> {
+  if (file.type === "image/svg+xml" || rawDataUrl.startsWith("data:image/svg+xml")) {
+    return rawDataUrl;
+  }
+  if (typeof document === "undefined") return rawDataUrl;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const outMime = file.type === "image/png" || file.type === "image/webp" ? file.type : "image/jpeg";
+      const compressed =
+        outMime === "image/jpeg"
+          ? canvas.toDataURL("image/jpeg", 0.84)
+          : canvas.toDataURL(outMime);
+      resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
 function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const cfg = normalizeLoginLogoSettings(plugin.state.settings);
   const [dragOffset, setDragOffset] = useState<LoginLogoOffset>(cfg.offset);
@@ -232,8 +275,12 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     }
     const finalOffset = { ...dragOffset };
     dragStateRef.current = null;
+    if (finalOffset.xPercent === cfg.offset.xPercent && finalOffset.yPercent === cfg.offset.yPercent) {
+      return;
+    }
+    const currentSettings = normalizeLoginLogoSettings(plugin.state.settings);
     host.updatePluginSettings(plugin.definition.id, {
-      ...cfg,
+      ...currentSettings,
       offset: finalOffset,
     });
   };
@@ -295,8 +342,10 @@ function LoginLogoSettingsComponent({
     normalizeLoginLogoSettings(plugin.state.settings),
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
+    if (dirtyRef.current) return;
     setForm(normalizeLoginLogoSettings(plugin.state.settings));
   }, [plugin.state.settings]);
 
@@ -306,13 +355,15 @@ function LoginLogoSettingsComponent({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === "string") {
-        const dataUrl =
+        const rawUrl =
           file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
             ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}`
             : reader.result;
-        setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
+        const compressed = await compressImageDataUrl(file, rawUrl);
+        dirtyRef.current = true;
+        setForm((prev) => ({ ...prev, logoDataUrl: compressed }));
         host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
       } else {
         host.notify("تعذر قراءة ملف الصورة المختار.", "error");
@@ -325,6 +376,7 @@ function LoginLogoSettingsComponent({
   };
 
   const handlePresetChange = (preset: LoginLogoPluginSettings["sizePreset"]) => {
+    dirtyRef.current = true;
     if (preset === "custom") {
       setForm((prev) => ({ ...prev, sizePreset: "custom" }));
       return;
@@ -339,21 +391,34 @@ function LoginLogoSettingsComponent({
   };
 
   const handleSave = () => {
-    const normalized = normalizeLoginLogoSettings(form as unknown as Record<string, unknown>);
-    host.updatePluginSettings(plugin.definition.id, {
-      ...normalized,
-    });
-    setForm(normalized);
-    onSaved();
-    host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
+    const base = normalizeLoginLogoSettings(plugin.state.settings);
+    const normalized = normalizeLoginLogoSettings({
+      ...base,
+      ...form,
+      offset: form.offset ?? base.offset,
+    } as unknown as Record<string, unknown>);
+    try {
+      host.updatePluginSettings(plugin.definition.id, {
+        ...normalized,
+      });
+      dirtyRef.current = false;
+      setForm(normalized);
+      onSaved();
+      host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
+    } catch {
+      host.notify("تعذر حفظ الصورة — قد يكون حجمها كبيراً على مساحة التخزين.", "error");
+    }
   };
 
   const handleClearImage = () => {
+    const base = normalizeLoginLogoSettings(plugin.state.settings);
     const next: LoginLogoPluginSettings = normalizeLoginLogoSettings({
+      ...base,
       ...form,
       logoDataUrl: null,
       offset: { xPercent: 0, yPercent: 0 },
     } as unknown as Record<string, unknown>);
+    dirtyRef.current = false;
     setForm(next);
     host.updatePluginSettings(plugin.definition.id, { ...next });
     onSaved();
@@ -364,6 +429,7 @@ function LoginLogoSettingsComponent({
     const defaults = normalizeLoginLogoSettings(
       DEFAULT_LOGIN_LOGO_SETTINGS as unknown as Record<string, unknown>,
     );
+    dirtyRef.current = false;
     setForm(defaults);
     host.resetPluginSettings(plugin.definition.id);
     onSaved();
@@ -444,7 +510,10 @@ function LoginLogoSettingsComponent({
           <span>الشكل / وضع العرض</span>
           <select
             value={form.shape}
-            onChange={(e) => setForm((prev) => ({ ...prev, shape: e.target.value as LoginLogoShape }))}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setForm((prev) => ({ ...prev, shape: e.target.value as LoginLogoShape }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="auto">تلقائي</option>
@@ -476,7 +545,10 @@ function LoginLogoSettingsComponent({
           <span>طريقة احتواء الصورة</span>
           <select
             value={form.fitMode}
-            onChange={(e) => setForm((prev) => ({ ...prev, fitMode: e.target.value as LogoFitMode }))}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setForm((prev) => ({ ...prev, fitMode: e.target.value as LogoFitMode }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="contain">احتواء كامل (بدون قص)</option>
@@ -493,13 +565,14 @@ function LoginLogoSettingsComponent({
             max={2400}
             value={form.widthPx}
             disabled={form.shape === "fullscreen"}
-            onChange={(e) =>
+            onChange={(e) => {
+              dirtyRef.current = true;
               setForm((prev) => ({
                 ...prev,
                 sizePreset: "custom",
                 widthPx: Number(e.target.value) || 140,
-              }))
-            }
+              }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink disabled:opacity-50"
           />
         </label>
@@ -512,13 +585,14 @@ function LoginLogoSettingsComponent({
             max={1600}
             value={form.heightPx}
             disabled={form.shape === "fullscreen"}
-            onChange={(e) =>
+            onChange={(e) => {
+              dirtyRef.current = true;
               setForm((prev) => ({
                 ...prev,
                 sizePreset: "custom",
                 heightPx: Number(e.target.value) || 140,
-              }))
-            }
+              }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink disabled:opacity-50"
           />
         </label>
@@ -530,12 +604,13 @@ function LoginLogoSettingsComponent({
             min={20}
             max={300}
             value={form.scalePercent}
-            onChange={(e) =>
+            onChange={(e) => {
+              dirtyRef.current = true;
               setForm((prev) => ({
                 ...prev,
                 scalePercent: Number(e.target.value) || 100,
-              }))
-            }
+              }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
         </label>
@@ -547,12 +622,13 @@ function LoginLogoSettingsComponent({
             min={5}
             max={100}
             value={form.opacityPercent}
-            onChange={(e) =>
+            onChange={(e) => {
+              dirtyRef.current = true;
               setForm((prev) => ({
                 ...prev,
                 opacityPercent: Number(e.target.value) || 100,
-              }))
-            }
+              }));
+            }}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
         </label>
@@ -562,7 +638,10 @@ function LoginLogoSettingsComponent({
           <input
             type="text"
             value={form.customTitle}
-            onChange={(e) => setForm((prev) => ({ ...prev, customTitle: e.target.value }))}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setForm((prev) => ({ ...prev, customTitle: e.target.value }));
+            }}
             placeholder="اختياري"
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
@@ -572,7 +651,10 @@ function LoginLogoSettingsComponent({
           <input
             type="checkbox"
             checked={form.showTitle}
-            onChange={(e) => setForm((prev) => ({ ...prev, showTitle: e.target.checked }))}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setForm((prev) => ({ ...prev, showTitle: e.target.checked }));
+            }}
           />
           <span>إظهار النص أسفل اللوجو</span>
         </label>
