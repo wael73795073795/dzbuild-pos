@@ -156,6 +156,21 @@ export function writeAllAttendanceRecords(records: AttendanceRecord[]): void {
   }
 }
 
+export function computeLiveAdvancesForEmployee(userId: string): number {
+  const records = readAllAttendanceRecords();
+  let total = 0;
+  for (const r of records) {
+    if (r.userId === userId) {
+      total = roundToTwoDecimals(total + (Number(r.advanceAmount) || 0));
+    }
+  }
+  return total;
+}
+
+export function computeUsedAdvancesForEmployee(userId: string): number {
+  return computeLiveAdvancesForEmployee(userId);
+}
+
 export function upsertAttendanceRecord(
   input: Omit<AttendanceRecord, "id"> & { id?: string },
 ): AttendanceRecord[] {
