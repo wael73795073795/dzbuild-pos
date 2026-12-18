@@ -1,7 +1,7 @@
 import { FolderOpen } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/Avatar";
 import { PIN_MIN, PinInput } from "@/components/pin-pad";
 import { Splash } from "@/components/splash";
 import { Button } from "@/components/ui/button";
@@ -21,13 +21,10 @@ import { useErrorText } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { cn } from "@/lib/utils";
 
-/** A date or a path inside a sentence, isolated left-to-right (the text form of
- * `<bdi dir="ltr">`, for a value interpolated into a translation). */
 function ltr(text: string): string {
-  return `\u2066${text}\u2069`;
+  return `⁦${text}⁩`;
 }
 
-/** Where the damaged files went, for support: shown once the app is about to restart. */
 export function DamagedFolder({ path }: { path: string }) {
   const { t } = useTranslation();
   if (!path) return null;
@@ -41,8 +38,6 @@ export function DamagedFolder({ path }: { path: string }) {
   );
 }
 
-/** A keyboard-operable radio group (WAI-ARIA): one tab stop on the checked row, the arrows move
- * and choose (left and right follow the reading direction), Home and End jump; 56 px rows. */
 function RadioRows<T extends { id: string }>({
   labelledBy,
   items,
@@ -110,9 +105,7 @@ function Footer({ children }: { children: ReactNode }) {
 
 interface State {
   step: "choose" | "check" | "owner" | "done";
-  /** The backup chosen; `null` until the owner moves off the newest one. */
   id: string | null;
-  /** When the backup being restored was made (the restart message names it). */
   at: number;
   ownerId: string | null;
   pin: string;
@@ -147,8 +140,6 @@ function reducer(state: State, action: Action): State {
   }
 }
 
-/** Step 1: every backup found (this PC, the second copy, the USB sticks), newest first and
- * preselected; the list follows a stick plugged in or pulled out. */
 function Choose({
   chosen,
   onPick,
@@ -221,8 +212,6 @@ function Choose({
   );
 }
 
-/** Step 2: what the backup holds, read without changing it; only a sound backup of this version
- * or an older one goes further. */
 function Check({ id, onBack, onContinue }: { id: string; onBack: () => void; onContinue: () => void }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -261,18 +250,11 @@ function Check({ id, onBack, onContinue }: { id: string; onBack: () => void; onC
   );
 }
 
-/**
- * The fatal screen's guided restore (DAT-010 when the database cannot open): choose a backup,
- * check what it holds, then its owner's PIN — checked against the backup's own users, since the
- * live database cannot be read — moves the damaged files aside (never deleted), schedules the
- * restore and restarts the app on it.
- */
 export function GuidedRestore({
   onCancel,
   allowFresh = false,
 }: {
   onCancel: () => void;
-  /** The database is gone (not damaged): the owner may start an empty shop anyway. */
   allowFresh?: boolean;
 }) {
   const { t } = useTranslation();
@@ -292,7 +274,6 @@ export function GuidedRestore({
   const [confirmFresh, setConfirmFresh] = useState(false);
   const [freshDone, setFreshDone] = useState(false);
   const section = useRef<HTMLElement>(null);
-  // Each step replaces the buttons that led to it: keyboard and screen-reader users land on it.
   useEffect(() => section.current?.focus(), [state.step]);
 
   const owners = preview.data?.owners ?? [];
@@ -375,7 +356,7 @@ export function GuidedRestore({
             <Button
               variant="outline"
               onClick={() => {
-                restore.reset(); // the refusal was about this backup or this PIN
+                restore.reset();
                 dispatch({ type: "choose" });
               }}
               disabled={restore.isPending}
