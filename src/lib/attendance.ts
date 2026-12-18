@@ -507,3 +507,61 @@ export function exportAdvancesOnlyReport(params: {
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export type EmployeeShiftType = "morning" | "evening" | "between_shifts";
+export const EMPLOYEE_SHIFT_STORAGE_KEY = "dzbuild_employee_shifts_v1";
+export const EMPLOYEE_SHIFT_EVENT_NAME = "dzbuild:employee-shift-changed";
+
+export function getEmployeeShiftLabel(shift: EmployeeShiftType): string {
+  if (shift === "evening") return "وردية مسائية";
+  if (shift === "between_shifts") return "بين الصباح والمساء";
+  return "وردية صباحية";
+}
+
+export function getShiftDefaultMeridiems(shift: EmployeeShiftType): {
+  checkIn: Meridiem;
+  checkOut: Meridiem;
+} {
+  if (shift === "evening") return { checkIn: "PM", checkOut: "AM" };
+  if (shift === "between_shifts") return { checkIn: "PM", checkOut: "PM" };
+  return { checkIn: "AM", checkOut: "PM" };
+}
+
+export function getEmployeeShift(userId: string): EmployeeShiftType {
+  if (typeof window === "undefined") return "morning";
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    if (!raw) return "morning";
+    const map = JSON.parse(raw) as Record<string, EmployeeShiftType>;
+    const v = map[userId];
+    return v === "evening" || v === "between_shifts" || v === "morning" ? v : "morning";
+  } catch {
+    return "morning";
+  }
+}
+
+export function setEmployeeShift(userId: string, shift: EmployeeShiftType): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, EmployeeShiftType>) : {};
+    map[userId] = shift;
+    window.localStorage.setItem(EMPLOYEE_SHIFT_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(
+      new CustomEvent(EMPLOYEE_SHIFT_EVENT_NAME, { detail: { userId, shift } }),
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveRecordShift(rec: AttendanceRecord): EmployeeShiftType {
+  if (rec.shift === "evening" || rec.shift === "between_shifts" || rec.shift === "morning") {
+    return rec.shift;
+  }
+  const match = String(rec.note ?? "").match(/\[shift:(morning|evening|between_shifts)\]/);
+  if (match && (match[1] === "evening" || match[1] === "between_shifts" || match[1] === "morning")) {
+    return match[1];
+  }
+  return getEmployeeShift(rec.userId);
+}
