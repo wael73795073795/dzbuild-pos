@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarCheck, ChevronDown, Clock, Palmtree, ShieldAlert, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useStaff } from "@/lib/ipc/staff";
@@ -273,7 +273,7 @@ export function CashierAttendanceDropdown({
         shift,
         isLeave: false,
         checkIn24: t24,
-        checkOut24: existing?.checkOut24,
+        checkOut24: existing?.checkOut24 ?? null,
         advanceAmount: currentAdvance,
         deductionAmount: currentDeduction,
         note: composeNoteWithShift(stripShiftTagFromNote(existing?.note), shift, false),
@@ -298,7 +298,7 @@ export function CashierAttendanceDropdown({
         dateConfirmed: true,
         shift,
         isLeave: false,
-        checkIn24: existing?.checkIn24,
+        checkIn24: existing?.checkIn24 ?? null,
         checkOut24: t24,
         advanceAmount: currentAdvance,
         deductionAmount: currentDeduction,
@@ -326,8 +326,8 @@ export function CashierAttendanceDropdown({
         dateConfirmed: true,
         shift,
         isLeave: existingLeave,
-        checkIn24: existingLeave ? null : existing?.checkIn24,
-        checkOut24: existingLeave ? null : existing?.checkOut24,
+        checkIn24: existingLeave ? null : (existing?.checkIn24 ?? null),
+        checkOut24: existingLeave ? null : (existing?.checkOut24 ?? null),
         advanceAmount: nextAdvance,
         deductionAmount: currentDeduction,
         note: existing?.note ?? "",
@@ -355,8 +355,8 @@ export function CashierAttendanceDropdown({
       dateConfirmed: true,
       shift,
       isLeave: existingLeave,
-      checkIn24: existingLeave ? null : existing?.checkIn24,
-      checkOut24: existingLeave ? null : existing?.checkOut24,
+      checkIn24: existingLeave ? null : (existing?.checkIn24 ?? null),
+      checkOut24: existingLeave ? null : (existing?.checkOut24 ?? null),
       advanceAmount: currentAdvance,
       deductionAmount: nextDeduction,
       note: existing?.note ?? "",
@@ -387,8 +387,8 @@ export function CashierAttendanceDropdown({
       dateConfirmed: true,
       shift,
       isLeave: leaveFlag,
-      checkIn24: leaveFlag ? null : existing?.checkIn24,
-      checkOut24: leaveFlag ? null : existing?.checkOut24,
+      checkIn24: leaveFlag ? null : (existing?.checkIn24 ?? null),
+      checkOut24: leaveFlag ? null : (existing?.checkOut24 ?? null),
       advanceAmount: nextAdvance,
       deductionAmount: nextDeduction,
       note: existing?.note ?? "",
@@ -522,7 +522,7 @@ export function CashierAttendanceDropdown({
                   onChange={(e) => handleDateChange(e.target.value)}
                   className={cn(
                     "h-8 rounded-lg border bg-surface-2 px-2 text-xs font-bold text-ink focus:outline-none",
-                    !dateCheck.validFormat || dateCheck.isFuture
+                    !dateCheck.validFormat
                       ? "border-red-500"
                       : !dateCheck.isToday
                         ? "border-amber-400"
