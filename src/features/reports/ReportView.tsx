@@ -9,7 +9,7 @@ import { ExportMenu } from "@/components/data-table/export-menu";
 import { ReportTable } from "@/components/data-table/report-table";
 import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
-import { Avatar } from "@/components/Avatar";
+import { Avatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
@@ -132,10 +132,6 @@ function getPeriodBounds(period: PeriodFilterType, customFrom: string, customTo:
   return { from: f <= t ? f : t, to: f <= t ? t : f, label: `فترة مخصصة (${f} إلى ${t})` };
 }
 
-/**
- * `/reports/:kind` — Original ReportView preserved completely,
- * with a clean toggle button to open the Updated Advances Report section.
- */
 export function ReportView() {
   const { t } = useTranslation();
   const lang = useLang();
