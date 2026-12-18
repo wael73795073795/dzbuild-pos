@@ -9,6 +9,7 @@ import { ExportMenu } from "@/components/data-table/export-menu";
 import { ReportTable } from "@/components/data-table/report-table";
 import { EmptyState } from "@/components/empty-state";
 import { Splash } from "@/components/splash";
+import { Avatar, readUserAvatarsMap } from "@/components/Avatar";
 import { Button } from "@/components/ui/button";
 import {
   ATTENDANCE_DATA_CHANGED_EVENT,
@@ -171,7 +172,7 @@ export function ReportView() {
           <span>
             {showUpdatedAdvances
               ? "العودة للتقرير الأصلي"
-              : "الذهاب إلى تقرير السلف المحدث"}
+              : "الدخول إلى تقارير السلف المحدث"}
           </span>
         </Button>
       </div>
@@ -382,6 +383,7 @@ function UpdatedAdvancesSection({ title }: { title: string }) {
       sumRepaid = roundToTwoDecimals(sumRepaid + item.repaid);
       return {
         key: `${item.userId}__${item.date}`,
+        userId: item.userId,
         weekday: formatWeekdayArabic(item.date) || "—",
         date: item.date,
         employeeName: nameMap.get(item.userId) ?? item.userId,
@@ -494,7 +496,12 @@ function UpdatedAdvancesSection({ title }: { title: string }) {
                   <td className="border-e border-line px-3 text-center">
                     <bdi dir="ltr">{toWesternDigits(r.date)}</bdi>
                   </td>
-                  <td className="border-e border-line px-3 text-center font-bold">{r.employeeName}</td>
+                  <td className="border-e border-line px-3 text-center font-bold">
+                    <div className="inline-flex items-center justify-center gap-2">
+                      <Avatar name={r.employeeName} userId={r.userId} />
+                      <span>{r.employeeName}</span>
+                    </div>
+                  </td>
                   <td className="border-e border-line px-3 text-center">{formatExactDecimal(r.taken)}</td>
                   <td className="border-e border-line px-3 text-center text-emerald-700">{formatExactDecimal(r.repaid)}</td>
                   <td className="px-3 text-center font-bold">{formatExactDecimal(r.remaining)}</td>
