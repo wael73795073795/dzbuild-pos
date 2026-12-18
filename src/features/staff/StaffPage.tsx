@@ -1,9 +1,10 @@
-import { ArrowLeft, Calendar, Check, Palmtree, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { ArrowLeft, Calendar, Palmtree, Plus, Trash2 } from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
+import { Avatar, readUserAvatarsMap } from "@/components/Avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";
@@ -41,10 +42,11 @@ import { AdvanceDialog, DeductDialog, RepayDialog } from "./AdvanceDialog";
 type Open = "advance" | "repay" | "deduct" | null;
 type EmployeeShiftType = "morning" | "evening" | "between_shifts";
 
+/** The highest commission a profile takes (pos-core `staff::COMMISSION_MAX_BP`, 50 %). */
 const COMMISSION_MAX_BP = 5_000;
 
-/** `/staff/:userId` — Original StaffPage preserved completely,
- * with a clean toggle button to open the Attendance & Payroll section. */
+/** `/staff/:userId` (EMP lite): the employee's file, what they owe on their advances with its
+ * ledger, the advance, repayment and deduction, and their shifts of a period. */
 export function StaffPage({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -69,6 +71,7 @@ export function StaffPage({ userId }: { userId: string }) {
       </div>
     );
   }
+  // the actions depend on the user: the page waits for the session too
   if (!staff.data || !session.data) {
     return (
       <div className="flex flex-col gap-4">
@@ -113,7 +116,6 @@ function EmployeeFile({
   const [open, setOpen] = useState<Open>(null);
   const [showAttendanceSection, setShowAttendanceSection] = useState(false);
   const owes = employee.owed > 0;
-
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -127,18 +129,19 @@ function EmployeeFile({
           <Calendar aria-hidden className="size-4" />
           <span>
             {showAttendanceSection
-              ? "العودة لملف الموظف الأصلي"
-              : "الذهاب إلى قسم الحضور والانصراف"}
+              ? "العودة إلى ملف الموظف الأصلي"
+              : "الدخول إلى قسم الحضور والانصراف"}
           </span>
         </Button>
       </div>
-
       {showAttendanceSection ? (
         <AttendanceSection employee={employee} />
       ) : (
         <>
           <header className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-3">
+              <Avatar name={employee.displayName} userId={employee.userId} size="lg" />
+              <div className="flex flex-col gap-1">
               <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
                 {employee.displayName}
                 {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
@@ -147,6 +150,7 @@ function EmployeeFile({
               <p className="text-xl font-bold" role="status">
                 {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
               </p>
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               {can("cash.paid_in_out") ? (
@@ -262,6 +266,10 @@ function AttendanceSection({ employee }: { employee: StaffProfile }) {
         />
       </div>
 
+      <div className="mt-3 flex items-center gap-3 rounded-card border border-line bg-surface-2 p-3">
+        <Avatar name={employee.displayName} userId={employee.userId} size="md" />
+        <span className="text-sm font-semibold">{employee.displayName}</span>
+      </div>
       <form onSubmit={handleSave} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <Field id="att-date" label="التاريخ">
           <Input id="att-date" type="date" dir="ltr" value={activeDate} onChange={(e) => setActiveDate(e.target.value)} />
@@ -362,6 +370,7 @@ function AttendanceSection({ employee }: { employee: StaffProfile }) {
 
 const text = (value: string) => (value.trim() === "" ? null : value.trim());
 
+/** Phone, hire date, salary, commission rate and note (`staff_profile_set`). */
 function ProfileCard({ employee }: { employee: StaffProfile }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -465,6 +474,7 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
   );
 }
 
+/** The advances ledger, newest first, each amount signed as it moves what is owed. */
 function Ledger({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -540,6 +550,7 @@ function Ledger({ userId }: { userId: string }) {
   );
 }
 
+/** The cash sessions of the period (`staff_shifts`), of `userId` or of everyone (`null`). */
 export function Shifts({ userId }: { userId: string | null }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<DateRange>(() => rangeOf("this_month", today()));
