@@ -2,7 +2,7 @@ import { Copy, KeyRound, Pencil, Plus, UserCheck, UserX } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Avatar } from "@/components/avatar";
+import { Avatar } from "@/components/Avatar";
 import { PinInput } from "@/components/pin-pad";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,10 +45,8 @@ export function UsersSettings({ session }: { session: Session }) {
   const [editingUser, setEditingUser] = useState<User | "new" | null>(null);
   const [pinUser, setPinUser] = useState<User | null>(null);
   const [editingRole, setEditingRole] = useState<Role | "new" | null>(null);
-  // USR-015: a new user or role on the model of another
   const [copyingUser, setCopyingUser] = useState<User | null>(null);
   const [copyingRole, setCopyingRole] = useState<Role | null>(null);
-  // Only the owner creates, edits and removes roles (spec §4.5); the commands refuse anyone else.
   const canEditRoles = session.isOwner;
   const failure = update.error ?? deactivate.error ?? removeRole.error;
 
@@ -108,9 +106,6 @@ export function UsersSettings({ session }: { session: Session }) {
                     )}
                   </td>
                   <td>
-                    {/* Icon buttons, named by aria-label and title, and no language column below
-                        xl: labelled buttons pushed the actions out of view below ~1300 px (the
-                        reference PC is 1024×768). */}
                     <div className="flex justify-end gap-1">
                       <Button
                         variant="ghost"
@@ -130,7 +125,6 @@ export function UsersSettings({ session }: { session: Session }) {
                       >
                         <KeyRound aria-hidden />
                       </Button>
-                      {/* the owner is never a model: there is one owner */}
                       {u.isOwner ? null : (
                         <Button
                           variant="ghost"
@@ -400,8 +394,6 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
   );
 }
 
-/** USR-015: a new user with the role, language and discount limit of `user`, their own name and
- * PIN (hashed by the backend like any PIN). */
 function DuplicateUserDialog({ user, onClose }: { user: User; onClose: () => void }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -578,5 +570,4 @@ function AutoLockCard() {
       </div>
     </Card>
   );
-         
 }
