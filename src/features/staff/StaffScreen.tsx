@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Route, Routes, useNavigate, useParams } from "react-router";
 import { Amount } from "@/components/amount";
-import { Avatar } from "@/components/Avatar";
+import { Avatar } from "@/components/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { dayToMs } from "@/lib/dates";
@@ -15,10 +15,6 @@ import { useLang } from "@/lib/use-language";
 import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "@/lib/attendance";
 import { StaffPage } from "./StaffPage";
 
-/**
- * Normalizes minor-unit (cent/piaster) values when an amount looks accidentally scaled by 100
- * relative to the backend/server owed figure, while preserving normal whole or decimal amounts.
- */
 function normalizeAdvanceAmount(rawValue: unknown, backendOwed: number): number {
   const numeric = typeof rawValue === "number" ? rawValue : Number(rawValue);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
@@ -35,7 +31,6 @@ function normalizeAdvanceAmount(rawValue: unknown, backendOwed: number): number 
   return numeric;
 }
 
-/** `/staff/*` (EMP lite): the staff list, and `/staff/:userId` the employee's file. */
 export function StaffScreen({ session }: { session: Session }) {
   return (
     <Routes>
@@ -50,8 +45,6 @@ function StaffRoute() {
   return <StaffPage userId={userId} />;
 }
 
-/** The users with their profile and what they owe (`settings.users`: the salary is theirs to
- * see), the staff reports, and everyone's shifts of a period (`reports.cash`). */
 function StaffList({ session }: { session: Session }) {
   const { t } = useTranslation();
   const can = (p: Permission) => session.permissions.includes(p);
@@ -85,7 +78,6 @@ function StaffList({ session }: { session: Session }) {
           </div>
         </Card>
       ) : null}
-      {/* Shifts component is handled separately if needed */}
     </div>
   );
 }

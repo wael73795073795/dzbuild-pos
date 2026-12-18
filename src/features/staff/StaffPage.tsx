@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
-import { Avatar } from "@/components/Avatar";
+import { Avatar } from "@/components/avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";
@@ -41,12 +41,8 @@ import { AdvanceDialog, DeductDialog, RepayDialog } from "./AdvanceDialog";
 
 type Open = "advance" | "repay" | "deduct" | null;
 type EmployeeShiftType = "morning" | "evening" | "between_shifts";
-
-/** The highest commission a profile takes (pos-core `staff::COMMISSION_MAX_BP`, 50 %). */
 const COMMISSION_MAX_BP = 5_000;
 
-/** `/staff/:userId` (EMP lite): the employee's file, what they owe on their advances with its
- * ledger, the advance, repayment and deduction, and their shifts of a period. */
 export function StaffPage({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const errorText = useErrorText();
@@ -71,7 +67,6 @@ export function StaffPage({ userId }: { userId: string }) {
       </div>
     );
   }
-  // the actions depend on the user: the page waits for the session too
   if (!staff.data || !session.data) {
     return (
       <div className="flex flex-col gap-4">
@@ -142,14 +137,14 @@ function EmployeeFile({
             <div className="flex items-center gap-3">
               <Avatar name={employee.displayName} userId={employee.userId} size="lg" />
               <div className="flex flex-col gap-1">
-              <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
-                {employee.displayName}
-                {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
-              </h1>
-              <p className="text-ink-2">{employee.roleName}</p>
-              <p className="text-xl font-bold" role="status">
-                {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
-              </p>
+                <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
+                  {employee.displayName}
+                  {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
+                </h1>
+                <p className="text-ink-2">{employee.roleName}</p>
+                <p className="text-xl font-bold" role="status">
+                  {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
+                </p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -370,7 +365,6 @@ function AttendanceSection({ employee }: { employee: StaffProfile }) {
 
 const text = (value: string) => (value.trim() === "" ? null : value.trim());
 
-/** Phone, hire date, salary, commission rate and note (`staff_profile_set`). */
 function ProfileCard({ employee }: { employee: StaffProfile }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -474,7 +468,6 @@ function ProfileCard({ employee }: { employee: StaffProfile }) {
   );
 }
 
-/** The advances ledger, newest first, each amount signed as it moves what is owed. */
 function Ledger({ userId }: { userId: string }) {
   const { t } = useTranslation();
   const lang = useLang();
@@ -550,7 +543,6 @@ function Ledger({ userId }: { userId: string }) {
   );
 }
 
-/** The cash sessions of the period (`staff_shifts`), of `userId` or of everyone (`null`). */
 export function Shifts({ userId }: { userId: string | null }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<DateRange>(() => rangeOf("this_month", today()));
