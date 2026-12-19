@@ -1,4 +1,4 @@
-import { CalendarCheck, Check, ChevronDown, LayoutGrid, List, Puzzle, RotateCcw } from "lucide-react";
+import { CalendarCheck, Check, ChevronDown, LayoutGrid, Puzzle, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
