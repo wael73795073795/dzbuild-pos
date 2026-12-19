@@ -216,3 +216,29 @@ export function resolveRecordShift(rec: AttendanceRecord): EmployeeShiftType {
   }
   return getEmployeeShift(rec.userId);
 }
+
+
+export interface EmployeeAdvancesSummary {
+  userId: string;
+  totalAdvances: number;
+  totalDeductions: number;
+  netAdvances: number;
+  recordCount: number;
+}
+
+export function computeAdvancesForEmployee(userId: string): EmployeeAdvancesSummary {
+  const records = readAllAttendanceRecords().filter((r) => r.userId === userId);
+  let totalAdvances = 0;
+  let totalDeductions = 0;
+  for (const r of records) {
+    totalAdvances = roundToTwoDecimals(totalAdvances + (Number(r.advanceAmount) || 0));
+    totalDeductions = roundToTwoDecimals(totalDeductions + (Number(r.deductionAmount) || 0));
+  }
+  return {
+    userId,
+    totalAdvances,
+    totalDeductions,
+    netAdvances: roundToTwoDecimals(totalAdvances - totalDeductions),
+    recordCount: records.length,
+  };
+}
