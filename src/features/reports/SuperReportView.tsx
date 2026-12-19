@@ -19,7 +19,6 @@ import {
   todayDateString,
   toWesternDigits,
 } from "@/lib/attendance";
-import { formatNumber } from "@/lib/format";
 import type { Lang } from "@/lib/i18n";
 import { useReport, useReportCatalog } from "@/lib/ipc/reports";
 import { useStaff } from "@/lib/ipc/staff";
@@ -34,7 +33,6 @@ const STAFF_ZEROED_ADVANCES_KEY = "dzbuild_staff_zeroed_advances_v1";
 
 type PeriodFilterType = "today" | "week" | "month" | "year" | "custom";
 type DaysDisplayMode = "recorded_only" | "all_days";
-type ExportFormatKind = "image" | "excel" | "pdf";
 type ResetModeKind = "none" | "global" | "custom_select_employee" | "custom_select_period";
 
 interface RepayLedgerEntry {
@@ -568,11 +566,12 @@ function AdvancesRebuildScreen({
 
       const rawRemAll = roundToTwoDecimals(overallTaken - overallRepaid);
       const remAll = isZeroed ? 0 : Math.max(0, rawRemAll);
-      const isFullySettled = overallTaken > 0 && overallRepaid >= overallTaken && rawRemAll <= 0;
+      const isFullySettled = overallTaken > 0 && Number(overallRepaid) >= Number(overallTaken) && rawRemAll <= 0;
+      const lastRepayStr: string = lastRepayDate ?? "";
       const isSettledOnLastPaymentDay =
         isFullySettled &&
-        lastRepayDate !== null &&
-        (lastRepayDate === today || (lastRepayDate >= bounds.from && lastRepayDate <= bounds.to));
+        lastRepayStr !== "" &&
+        (lastRepayStr === today || (lastRepayStr >= bounds.from && lastRepayStr <= bounds.to));
 
       const datesToRender =
         periodFilter === "today" || daysDisplayMode === "recorded_only"
