@@ -1,9 +1,10 @@
-import { ArrowLeft } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { ArrowLeft, Camera, Trash2 } from "lucide-react";
+import { type ChangeEvent, type FormEvent, type ReactNode, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Amount } from "@/components/amount";
+import { Avatar, writeUserAvatar } from "@/components/avatar";
 import { DateRangePicker } from "@/components/date-range";
 import { NumericInput } from "@/components/numeric-input";
 import { Badge } from "@/components/ui/badge";
@@ -95,20 +96,70 @@ function EmployeeFile({
   const lang = useLang();
   const can = (p: Permission) => permissions.includes(p);
   const [open, setOpen] = useState<Open>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarTick, setAvatarTick] = useState(0);
   const owes = employee.owed > 0;
+
+  const handleAvatarUpload = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") return;
+      const dataUrl =
+        file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
+          ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}`
+          : reader.result;
+      writeUserAvatar(employee.userId, dataUrl);
+      setAvatarTick((n) => n + 1);
+      toast.success(`تم تحديث صورة ${employee.displayName}`);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAvatarRemove = () => {
+    writeUserAvatar(employee.userId, null);
+    setAvatarTick((n) => n + 1);
+    toast.success(`تم إزالة صورة ${employee.displayName}`);
+  };
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-6" data-avatar-tick={avatarTick}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleAvatarUpload}
+      />
       {back}
       <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
-            {employee.displayName}
-            {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
-          </h1>
-          <p className="text-ink-2">{employee.roleName}</p>
-          <p className="text-xl font-bold" role="status">
-            {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
-          </p>
+        <div className="flex items-start gap-4">
+          <Avatar name={employee.displayName} userId={employee.userId} size="lg" />
+          <div className="flex flex-col gap-1">
+            <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
+              {employee.displayName}
+              {employee.active ? null : <Badge>{t("staff:inactive")}</Badge>}
+            </h1>
+            <p className="text-ink-2">{employee.roleName}</p>
+            <p className="text-xl font-bold" role="status">
+              {t("staff:ledger.owed", { amount: formatDZD(employee.owed, lang) })}
+            </p>
+            {can("settings.users") ? (
+              <div className="mt-1 flex flex-wrap gap-2">
+                <Button type="button" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                  <Camera aria-hidden className="size-4" />
+                  <span>تغيير الصورة</span>
+                </Button>
+                <Button type="button" variant="ghost" onClick={handleAvatarRemove}>
+                  <Trash2 aria-hidden className="size-4" />
+                  <span>إزالة الصورة</span>
+                </Button>
+              </div>
+            ) : null}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {can("cash.paid_in_out") ? (
