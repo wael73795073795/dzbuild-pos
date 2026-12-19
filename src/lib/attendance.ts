@@ -242,3 +242,8 @@ export function computeAdvancesForEmployee(userId: string): EmployeeAdvancesSumm
     recordCount: records.length,
   };
 }
+
+
+export function computeLiveAdvancesForEmployee(userId: string): EmployeeAdvancesSummary {
+  return computeAdvancesForEmployee(userId);
+}
