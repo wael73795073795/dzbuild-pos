@@ -217,33 +217,33 @@ function getPresetDimensions(preset: LoginLogoPluginSettings["sizePreset"]): { w
 
 function guessMimeFromName(fileName: string): string {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
-  const map: Record<string, string> = {
-    png: "image/png",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    jpe: "image/jpeg",
-    jfif: "image/jpeg",
-    webp: "image/webp",
-    gif: "image/gif",
-    bmp: "image/bmp",
-    dib: "image/bmp",
-    svg: "image/svg+xml",
-    ico: "image/x-icon",
-    cur: "image/x-icon",
-    tif: "image/tiff",
-    tiff: "image/tiff",
-    avif: "image/avif",
-    heic: "image/heic",
-    heif: "image/heif",
-  };
-  return map[ext] ?? "application/octet-stream";
+  const map = new Map<string, string>([
+    ["png", "image/png"],
+    ["jpg", "image/jpeg"],
+    ["jpeg", "image/jpeg"],
+    ["jpe", "image/jpeg"],
+    ["jfif", "image/jpeg"],
+    ["webp", "image/webp"],
+    ["gif", "image/gif"],
+    ["bmp", "image/bmp"],
+    ["dib", "image/bmp"],
+    ["svg", "image/svg+xml"],
+    ["ico", "image/x-icon"],
+    ["cur", "image/x-icon"],
+    ["tif", "image/tiff"],
+    ["tiff", "image/tiff"],
+    ["avif", "image/avif"],
+    ["heic", "image/heic"],
+    ["heif", "image/heif"],
+  ]);
+  return map.get(ext) ?? "application/octet-stream";
 }
 
 function encodeUtf8Base64(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let bin = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    bin += String.fromCharCode(bytes[i]);
+  for (const b of bytes) {
+    bin += String.fromCharCode(b);
   }
   return btoa(bin);
 }
