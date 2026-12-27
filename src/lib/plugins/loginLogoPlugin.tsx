@@ -1,6 +1,11 @@
 import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { Move, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  removeCustomMedia,
+  resolveCustomMediaSrc,
+  saveCustomMedia,
+} from "./customMedia";
 import type {
   LogoFitMode,
   PluginDefinition,
@@ -132,9 +137,29 @@ function getPresetDimensions(preset: LoginLogoPluginSettings["sizePreset"]): { w
   }
 }
 
+function useResolvedMediaUrl(value: string | null | undefined, version: number): string | null {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (!value) {
+      setSrc(null);
+      return;
+    }
+    void resolveCustomMediaSrc(value, version).then((url) => {
+      if (!cancelled) setSrc(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [value, version]);
+  return src;
+}
+
 function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const cfg = normalizeLoginLogoSettings(plugin.state.settings);
   const [dragOffset, setDragOffset] = useState<LoginLogoOffset>(cfg.offset);
+  const [version, setVersion] = useState(0);
+  const resolvedSrc = useResolvedMediaUrl(cfg.logoDataUrl, version);
   const dragStateRef = useRef<{
     startX: number;
     startY: number;
@@ -146,7 +171,11 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     setDragOffset(cfg.offset);
   }, [cfg.offset.xPercent, cfg.offset.yPercent]);
 
-  if (!cfg.logoDataUrl) {
+  useEffect(() => {
+    setVersion((v) => v + 1);
+  }, [cfg.logoDataUrl]);
+
+  if (!cfg.logoDataUrl || !resolvedSrc) {
     return null;
   }
 
@@ -162,7 +191,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         className="pointer-events-none fixed inset-0 z-0 h-screen w-screen overflow-hidden"
       >
         <img
-          src={cfg.logoDataUrl}
+          src={resolvedSrc}
           alt={cfg.customTitle || plugin.definition.name}
           style={{
             objectFit: cfg.fitMode === "contain" ? "contain" : "cover",
@@ -252,7 +281,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       className="group relative z-20 mb-2 flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
     >
       <img
-        src={cfg.logoDataUrl}
+        src={resolvedSrc}
         alt={cfg.customTitle || plugin.definition.name}
         draggable={false}
         style={{
@@ -283,34 +312,33 @@ function LoginLogoSettingsComponent({
   const [form, setForm] = useState<LoginLogoPluginSettings>(() =>
     normalizeLoginLogoSettings(plugin.state.settings),
   );
+  const [version, setVersion] = useState(0);
+  const previewSrc = useResolvedMediaUrl(form.logoDataUrl, version);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setForm(normalizeLoginLogoSettings(plugin.state.settings));
   }, [plugin.state.settings]);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        const dataUrl =
-          file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
-            ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}`
-            : reader.result;
-        setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
-        host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
-      } else {
-        host.notify("تعذر قراءة ملف الصورة المختار.", "error");
-      }
-    };
-    reader.onerror = () => {
-      host.notify("حدث خطأ أثناء قراءة الصورة.", "error");
-    };
-    reader.readAsDataURL(file);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const relPath = await saveCustomMedia("login_logo", bytes);
+      const next = normalizeLoginLogoSettings({
+        ...(form as unknown as Record<string, unknown>),
+        logoDataUrl: relPath,
+      });
+      setForm(next);
+      setVersion((v) => v + 1);
+      host.updatePluginSettings(plugin.definition.id, { ...next });
+      onSaved();
+      host.notify("تم حفظ صورة اللوجو مباشرة في مجلد media.", "success");
+    } catch {
+      host.notify("تعذر حفظ صورة اللوجو في مجلد media.", "error");
+    }
   };
 
   const handlePresetChange = (preset: LoginLogoPluginSettings["sizePreset"]) => {
@@ -337,23 +365,37 @@ function LoginLogoSettingsComponent({
     host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
   };
 
-  const handleClearImage = () => {
+  const handleClearImage = async () => {
+    const previous = form.logoDataUrl;
+    try {
+      await removeCustomMedia(previous);
+    } catch {
+      host.notify("تعذر حذف ملف الصورة من القرص، تم تفريغ الإعداد.", "error");
+    }
     const next: LoginLogoPluginSettings = normalizeLoginLogoSettings({
       ...form,
       logoDataUrl: null,
       offset: { xPercent: 0, yPercent: 0 },
     } as unknown as Record<string, unknown>);
     setForm(next);
+    setVersion((v) => v + 1);
     host.updatePluginSettings(plugin.definition.id, { ...next });
     onSaved();
-    host.notify("تمت إزالة الصورة وأصبحت شاشة الدخول بدون لوجو.", "info");
+    host.notify("تمت إزالة الصورة وحذفها من media.", "info");
   };
 
-  const handleResetDefault = () => {
+  const handleResetDefault = async () => {
+    const previous = form.logoDataUrl;
+    try {
+      await removeCustomMedia(previous);
+    } catch {
+      // Ignore cleanup errors on reset
+    }
     const defaults = normalizeLoginLogoSettings(
       DEFAULT_LOGIN_LOGO_SETTINGS as unknown as Record<string, unknown>,
     );
     setForm(defaults);
+    setVersion((v) => v + 1);
     host.resetPluginSettings(plugin.definition.id);
     onSaved();
     host.notify("تمت إعادة الإضافة للوضع الافتراضي.", "success");
@@ -403,10 +445,10 @@ function LoginLogoSettingsComponent({
         </Button>
       </div>
 
-      {form.logoDataUrl ? (
+      {form.logoDataUrl && previewSrc ? (
         <div className="flex items-center gap-4 rounded border border-line bg-surface p-3">
           <img
-            src={form.logoDataUrl}
+            src={previewSrc}
             alt="معاينة اللوجو"
             style={{
               width: "72px",
