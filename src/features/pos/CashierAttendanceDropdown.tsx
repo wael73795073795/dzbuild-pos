@@ -25,10 +25,6 @@ import {
 } from "@/lib/attendance";
 import { cn } from "@/lib/utils";
 
-/**
- * Parses an amount as-is (without multiplying by 100).
- * Supports Arabic/Eastern digits, Arabic decimal comma (،), and comma separators.
- */
 function parseExactNumber(raw: string): number | null {
   const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
   const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
@@ -60,11 +56,6 @@ function parseExactNumber(raw: string): number | null {
   return roundToTwoDecimals(parsed);
 }
 
-/**
- * Quick POS attendance/leave/advance/deduction dropdown:
- * Stays accessible on SaleScreen without permission gating so cashiers can
- * record daily attendance, leave ("إجازة"), advances, and deductions smoothly.
- */
 export function CashierAttendanceDropdown({
   onSaved,
 }: {
@@ -99,6 +90,15 @@ export function CashierAttendanceDropdown({
 
   const getExistingDayRecord = (userId: string, date: string) =>
     readAllAttendanceRecords().find((r) => r.userId === userId && r.date === date);
+
+  const notifyStaffPage2Sync = () => {
+    try {
+      window.dispatchEvent(new Event("dzbuild:attendance-updated"));
+      window.dispatchEvent(new Event("dzbuild:staff-page-2-sync"));
+    } catch {
+      // ignore event dispatch errors
+    }
+  };
 
   const syncShiftAndFields = (userId: string, targetDate: string) => {
     if (!userId) return;
@@ -243,6 +243,7 @@ export function CashierAttendanceDropdown({
     setCheckOutDec("");
     setLastConvertedInfo(`تم تسجيل «إجازة» لـ ${activeEmployee.displayName} بتاريخ ${entryDate} (بدون أجر)`);
     toast.success(`تم تسجيل يوم ${entryDate} كـ «إجازة» لـ ${activeEmployee.displayName}`);
+    notifyStaffPage2Sync();
     onSaved?.();
   };
 
@@ -281,6 +282,7 @@ export function CashierAttendanceDropdown({
       setLastConvertedInfo(`حضور ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل حضور ${activeEmployee.displayName} (${t24})`);
       setCheckInDec("");
+      notifyStaffPage2Sync();
       onSaved?.();
       return true;
     }
@@ -307,6 +309,7 @@ export function CashierAttendanceDropdown({
       setLastConvertedInfo(`انصراف ${activeEmployee.displayName} بتاريخ ${entryDate}: ${t24}`);
       toast.success(`تم تسجيل انصراف ${activeEmployee.displayName} (${t24})`);
       setCheckOutDec("");
+      notifyStaffPage2Sync();
       onSaved?.();
       return true;
     }
@@ -337,6 +340,7 @@ export function CashierAttendanceDropdown({
       );
       toast.success(`تم إضافة سلفة (${amt}) لـ ${activeEmployee.displayName}`);
       setAdvanceText("");
+      notifyStaffPage2Sync();
       onSaved?.();
       return true;
     }
@@ -366,6 +370,7 @@ export function CashierAttendanceDropdown({
     );
     toast.success(`تم إضافة خصم (${ded}) على ${activeEmployee.displayName}`);
     setDeductionText("");
+    notifyStaffPage2Sync();
     onSaved?.();
     return true;
   };
@@ -451,6 +456,7 @@ export function CashierAttendanceDropdown({
     setAdvanceText("");
     setDeductionText("");
     toast.success(`تم حفظ بيانات يوم ${entryDate} لـ ${activeEmployee.displayName}`);
+    notifyStaffPage2Sync();
     onSaved?.();
   };
 
