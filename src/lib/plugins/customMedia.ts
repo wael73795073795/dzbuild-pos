@@ -1,6 +1,5 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { commands } from "@/bindings";
 
 export type CustomMediaKind = "login_logo" | "staff_avatar" | "pos_menu_card";
 
@@ -9,12 +8,16 @@ export async function saveCustomMedia(
   bytes: Uint8Array,
   id?: string,
 ): Promise<string> {
-  return commands.customMediaSave(kind, id ?? null, Array.from(bytes));
+  return invoke<string>("custom_media_save", {
+    kind,
+    id: id ?? null,
+    bytes: Array.from(bytes),
+  });
 }
 
 export async function removeCustomMedia(relPath: string | null | undefined): Promise<void> {
   if (!relPath || isInlineImageSrc(relPath)) return;
-  await commands.customMediaRemove(relPath);
+  await invoke("custom_media_remove", { relPath });
 }
 
 export function isInlineImageSrc(value: string): boolean {
