@@ -752,7 +752,7 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
       } else {
         setPendingAvatarBytes(bytes);
         setAvatarRemoved(false);
-        setAvatarDraft(URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })));
+        setAvatarDraft(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/jpeg" })));
       }
     } catch {
       toast.error("تعذر حفظ صورة المستخدم في media");
