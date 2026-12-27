@@ -203,7 +203,9 @@ const StaffScreen = lazy(() =>
   withTexts(import("@/features/staff/StaffScreen")).then((m) => ({ default: m.StaffScreen })),
 );
 const StaffPage2 = lazy(() =>
-  withTexts(import("@/features/staff/StaffPage2")).then((m) => ({ default: m.StaffPage2 })),
+  withTexts(import("@/features/staff/StaffPage2")).then((m) => ({
+    default: m.StaffPage2 ?? (m as unknown as { default: typeof m.StaffPage2 }).default,
+  })),
 );
 const ZakatScreen = lazy(() =>
   withTexts(import("@/features/zakat/ZakatScreen")).then((m) => ({ default: m.ZakatScreen })),
