@@ -3845,3 +3845,5 @@ function Shifts({ userId }: { userId: string }) {
     </Card>
   );
 }
+
+export { StaffPage as StaffPage2 };
