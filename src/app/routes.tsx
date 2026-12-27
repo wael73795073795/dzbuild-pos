@@ -202,11 +202,6 @@ const RegulatorySettings = lazy(() =>
 const StaffScreen = lazy(() =>
   withTexts(import("@/features/staff/StaffScreen")).then((m) => ({ default: m.StaffScreen })),
 );
-const StaffPage2 = lazy(() =>
-  withTexts(import("@/features/staff/StaffPage2")).then((m) => ({
-    default: m.StaffPage2 ?? (m as unknown as { default: typeof m.StaffPage2 }).default,
-  })),
-);
 const ZakatScreen = lazy(() =>
   withTexts(import("@/features/zakat/ZakatScreen")).then((m) => ({ default: m.ZakatScreen })),
 );
@@ -343,10 +338,6 @@ export function AppRoutes({ session }: { session: Session }) {
           <Route path="loyalty/*" element={pack("loyalty", <LoyaltyScreen session={session} />)} />
           <Route path="jewellery/*" element={pack("jewellery", <JewelleryScreen session={session} />)} />
           <Route path="staff/*" element={pack("staff", <StaffScreen session={session} />)} />
-          <Route
-            path="staff-attendance"
-            element={allow(["settings.users"], <StaffPage2 userId={session.userId} />)}
-          />
           <Route path="zakat/*" element={pack("zakat", <ZakatScreen />)} />
           <Route path="help" element={<HelpCentre />} />
           <Route path="help/:topic" element={<HelpRoute />} />
