@@ -8,12 +8,15 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Trash2,
   UserCheck,
   UserX,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { invoke } from "@tauri-apps/api/core";
+import { useQueryClient } from "@tanstack/react-query";
 import { Avatar, readUserAvatarsMap, writeUserAvatar } from "@/components/avatar";
 import { PinInput } from "@/components/pin-pad";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +42,7 @@ import {
 } from "@/lib/ipc/users";
 import { localizedName } from "@/lib/names";
 import { pinErrors } from "@/lib/pin";
+import { isInlineImageSrc, removeCustomMedia, saveCustomMedia } from "@/lib/plugins/customMedia";
 import { useErrorText, useFieldError } from "@/lib/use-error-text";
 import { useLang } from "@/lib/use-language";
 import { DuplicateRoleDialog, RoleDialog } from "./RoleDialog";
@@ -360,19 +364,7 @@ function getSavedAvatar(userId: string): string | null {
   }
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("Invalid data URL"));
-    };
-    reader.onerror = () => reject(new Error("Failed to read file"));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
+async function fileToAvatarBytes(file: File, maxSize = 256): Promise<Uint8Array> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -385,7 +377,7 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
     const width = img.naturalWidth || img.width;
     const height = img.naturalHeight || img.height;
     if (!width || !height) {
-      return await readFileAsDataUrl(file);
+      return new Uint8Array(await file.arrayBuffer());
     }
 
     const side = Math.min(width, height);
@@ -397,17 +389,19 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
     canvas.height = maxSize;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      return await readFileAsDataUrl(file);
+      return new Uint8Array(await file.arrayBuffer());
     }
 
     ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
-    try {
-      return canvas.toDataURL("image/jpeg", 0.85);
-    } catch {
-      return await readFileAsDataUrl(file);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85),
+    );
+    if (!blob) {
+      return new Uint8Array(await file.arrayBuffer());
     }
+    return new Uint8Array(await blob.arrayBuffer());
   } catch {
-    return await readFileAsDataUrl(file);
+    return new Uint8Array(await file.arrayBuffer());
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -417,6 +411,7 @@ export function UsersSettings({ session }: { session: Session }) {
   const { t } = useTranslation();
   const lang = useLang();
   const errorText = useErrorText();
+  const queryClient = useQueryClient();
   const users = useUsers();
   const roles = useRoles();
   const update = useUpdateUser();
@@ -424,11 +419,38 @@ export function UsersSettings({ session }: { session: Session }) {
   const removeRole = useDeleteRole();
   const [editingUser, setEditingUser] = useState<User | "new" | null>(null);
   const [pinUser, setPinUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | "new" | null>(null);
   const [copyingUser, setCopyingUser] = useState<User | null>(null);
   const [copyingRole, setCopyingRole] = useState<Role | null>(null);
   const canEditRoles = session.isOwner;
   const failure = update.error ?? deactivate.error ?? removeRole.error;
+
+  const confirmDeleteUser = async () => {
+    if (!deletingUser) return;
+    const target = deletingUser;
+    setDeletingBusy(true);
+    try {
+      await invoke("delete_user", { id: target.id });
+      const savedAvatar = getSavedAvatar(target.id);
+      if (savedAvatar && !isInlineImageSrc(savedAvatar)) {
+        try {
+          await removeCustomMedia(savedAvatar);
+        } catch {
+          // Ignore avatar file cleanup errors
+        }
+      }
+      writeUserAvatar(target.id, null);
+      await queryClient.invalidateQueries({ queryKey: ["users"] });
+      toast.success("تم حذف المستخدم نهائياً");
+      setDeletingUser(null);
+    } catch {
+      toast.error("تعذر حذف المستخدم — تأكد من تسجيل أمر delete_user في الباك إند");
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -549,6 +571,17 @@ export function UsersSettings({ session }: { session: Session }) {
                           <UserCheck aria-hidden />
                         </Button>
                       )}
+                      {u.isOwner || u.id === session.userId ? null : (
+                        <Button
+                          variant="danger"
+                          size="icon"
+                          aria-label="حذف نهائي"
+                          title="حذف نهائي"
+                          onClick={() => setDeletingUser(u)}
+                        >
+                          <Trash2 aria-hidden />
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -618,6 +651,30 @@ export function UsersSettings({ session }: { session: Session }) {
           {errorText(failure)}
         </p>
       ) : null}
+      {deletingUser ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !deletingBusy) setDeletingUser(null);
+          }}
+          title="حذف المستخدم نهائياً"
+          description={`هل أنت متأكد من حذف «${deletingUser.displayName}» نهائياً؟ لا يمكن التراجع عن هذا الإجراء.`}
+          footer={
+            <>
+              <Button variant="outline" disabled={deletingBusy} onClick={() => setDeletingUser(null)}>
+                {t("common:actions.cancel")}
+              </Button>
+              <Button variant="danger" disabled={deletingBusy} onClick={() => void confirmDeleteUser()}>
+                حذف نهائي
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-ink-2">
+            سيتم حذف حساب المستخدم من النظام مع إزالة صورته المخصصة إن وجدت.
+          </p>
+        </Dialog>
+      ) : null}
       {editingUser ? (
         <UserDialog
           key={editingUser === "new" ? "new" : editingUser.id}
@@ -663,6 +720,8 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
   const [avatarDraft, setAvatarDraft] = useState<string | null>(() =>
     user ? getSavedAvatar(user.id) : null,
   );
+  const [pendingAvatarBytes, setPendingAvatarBytes] = useState<Uint8Array | null>(null);
+  const [avatarRemoved, setAvatarRemoved] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const mutation = user ? update : create;
   const errorOf = useFieldError(errors);
@@ -676,21 +735,42 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
     setPin("");
     setPinConfirm("");
     setAvatarDraft(user ? getSavedAvatar(user.id) : null);
+    setPendingAvatarBytes(null);
+    setAvatarRemoved(false);
     setErrors({});
   }, [user, roles, lang]);
 
   const handleAvatarPick = async (file?: File) => {
     if (!file) return;
     try {
-      const dataUrl = await fileToAvatarDataUrl(file);
-      setAvatarDraft(dataUrl);
+      const bytes = await fileToAvatarBytes(file);
+      if (user) {
+        const relPath = await saveCustomMedia("staff_avatar", bytes, user.id);
+        setAvatarDraft(relPath);
+        setPendingAvatarBytes(null);
+        setAvatarRemoved(false);
+      } else {
+        setPendingAvatarBytes(bytes);
+        setAvatarRemoved(false);
+        setAvatarDraft(URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })));
+      }
     } catch {
-      toast.error("تعذر تحميل الصورة");
+      toast.error("تعذر حفظ صورة المستخدم في media");
     }
   };
 
-  const handleAvatarRemove = () => {
+  const handleAvatarRemove = async () => {
+    const prev = avatarDraft;
     setAvatarDraft(null);
+    setPendingAvatarBytes(null);
+    setAvatarRemoved(true);
+    if (user && prev && !isInlineImageSrc(prev)) {
+      try {
+        await removeCustomMedia(prev);
+      } catch {
+        toast.error("تعذر حذف ملف الصورة من القرص");
+      }
+    }
   };
 
   const save = () => {
@@ -705,8 +785,20 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
       update.mutate(
         { id: user.id, input: { ...base, active: user.active } },
         {
-          onSuccess: () => {
-            writeUserAvatar(user.id, avatarDraft);
+          onSuccess: async () => {
+            if (avatarRemoved) {
+              const saved = getSavedAvatar(user.id);
+              if (saved && !isInlineImageSrc(saved)) {
+                try {
+                  await removeCustomMedia(saved);
+                } catch {
+                  // Ignore cleanup error
+                }
+              }
+              writeUserAvatar(user.id, null);
+            } else {
+              writeUserAvatar(user.id, avatarDraft);
+            }
             toast.success(t("settings:users.updated"));
             onClose();
           },
@@ -716,13 +808,18 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
       create.mutate(
         { ...base, username: username.trim() === "" ? null : username.trim(), pin },
         {
-          onSuccess: (created) => {
+          onSuccess: async (created) => {
             const createdId =
               created && typeof created === "object" && "id" in created && typeof created.id === "string"
                 ? created.id
                 : null;
-            if (createdId && avatarDraft) {
-              writeUserAvatar(createdId, avatarDraft);
+            if (createdId && pendingAvatarBytes) {
+              try {
+                const relPath = await saveCustomMedia("staff_avatar", pendingAvatarBytes, createdId);
+                writeUserAvatar(createdId, relPath);
+              } catch {
+                toast.error("تم إنشاء المستخدم لكن تعذر حفظ الصورة في media");
+              }
             }
             toast.success(t("settings:users.created"));
             onClose();
