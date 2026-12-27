@@ -839,6 +839,18 @@ export function PosMenu({
 
           <button
             type="button"
+            onClick={() => go("/staff-attendance")}
+            title="حضور وانصراف الموظفين"
+            className="group relative flex min-h-32 flex-col items-center justify-center gap-3 rounded-control border border-emerald-400/40 bg-surface p-4 text-center shadow-sm transition-transform hover:scale-[1.03]"
+          >
+            <span className="flex size-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 transition-transform group-hover:scale-110">
+              <Puzzle aria-hidden className="size-8" />
+            </span>
+            <span className="text-sm font-bold leading-snug text-ink">حضور وانصراف الموظفين</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => go("/plugins")}
             title={pluginsLabel}
             style={{
