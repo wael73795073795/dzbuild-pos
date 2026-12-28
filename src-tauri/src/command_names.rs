@@ -562,4 +562,6 @@ pub const COMMANDS: &[&str] = &[
     "yield_runs",
     "waste_record",
     "waste_day",
+    "custom_media_save",
+    "custom_media_remove",
 ];
