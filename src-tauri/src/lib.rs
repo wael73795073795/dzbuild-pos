@@ -546,10 +546,6 @@ macro_rules! app_commands {
             commands::privacy::datapack_installed,
             commands::privacy::datapack_install,
             // M9 licensing: the licence of this PC
-            "license_status",
-            "license_activate",
-            "license_import_file",
-            "license_remove",
             // M8 packs
             commands::packs::packs_templates,
             commands::packs::packs_state,
