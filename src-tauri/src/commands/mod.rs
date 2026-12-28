@@ -13,6 +13,7 @@ pub mod cloud_orders;
 pub mod company;
 pub mod completion;
 pub mod credit;
+pub mod custom_media;
 pub mod customers;
 pub mod data_files;
 pub mod demo;

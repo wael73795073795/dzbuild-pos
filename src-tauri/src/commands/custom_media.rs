@@ -3,6 +3,8 @@ use pos_core::error::AppError;
 use std::path::{Component, Path, PathBuf};
 use tauri::State;
 
+const MAX_RAW_MEDIA_BYTES: usize = 25 * 1024 * 1024;
+
 fn io(e: std::io::Error) -> AppError {
     AppError::Internal(format!("custom_media: {e}"))
 }
@@ -75,15 +77,17 @@ pub async fn custom_media_save(
 ) -> Result<String, AppError> {
     let st = state.inner().clone();
     super::blocking(move || {
-        if bytes.len() > pos_docs::media::MAX_IMAGE_BYTES {
+        if bytes.is_empty() {
+            return Err(AppError::validation("image", "empty_image"));
+        }
+        if bytes.len() > MAX_RAW_MEDIA_BYTES {
             return Err(AppError::validation("image", "image_too_large"));
         }
-        let pictures = pos_docs::media::product_images(&bytes)?;
         let rel = resolve_media_rel(&kind, id.as_deref())?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         let root = Path::new(&st.paths.media);
         let full = safe_target_path(root, &rel_str)?;
-        std::fs::write(&full, pictures.full).map_err(io)?;
+        std::fs::write(&full, &bytes).map_err(io)?;
         Ok(rel_str)
     })
     .await
