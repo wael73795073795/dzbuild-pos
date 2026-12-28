@@ -364,49 +364,6 @@ function getSavedAvatar(userId: string): string | null {
   }
 }
 
-async function fileToAvatarBytes(file: File, maxSize = 256): Promise<Uint8Array> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Image decode not supported"));
-      el.src = objectUrl;
-    });
-
-    const width = img.naturalWidth || img.width;
-    const height = img.naturalHeight || img.height;
-    if (!width || !height) {
-      return new Uint8Array(await file.arrayBuffer());
-    }
-
-    const side = Math.min(width, height);
-    const sx = (width - side) / 2;
-    const sy = (height - side) / 2;
-
-    const canvas = document.createElement("canvas");
-    canvas.width = maxSize;
-    canvas.height = maxSize;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return new Uint8Array(await file.arrayBuffer());
-    }
-
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85),
-    );
-    if (!blob) {
-      return new Uint8Array(await file.arrayBuffer());
-    }
-    return new Uint8Array(await blob.arrayBuffer());
-  } catch {
-    return new Uint8Array(await file.arrayBuffer());
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
 export function UsersSettings({ session }: { session: Session }) {
   const { t } = useTranslation();
   const lang = useLang();
