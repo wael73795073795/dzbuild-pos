@@ -325,8 +325,7 @@ function LoginLogoSettingsComponent({
     e.target.value = "";
     if (!file) return;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const relPath = await saveCustomMedia("login_logo", bytes);
+      const relPath = await saveCustomMedia("login_logo", file);
       const next = normalizeLoginLogoSettings({
         ...(form as unknown as Record<string, unknown>),
         logoDataUrl: relPath,
@@ -337,7 +336,7 @@ function LoginLogoSettingsComponent({
       onSaved();
       host.notify("تم حفظ صورة اللوجو مباشرة في مجلد media.", "success");
     } catch {
-      host.notify("تعذر حفظ صورة اللوجو في مجلد media.", "error");
+      host.notify("تعذر قراءة أو حفظ صورة اللوجو. جرّب صورة بصيغة JPG أو PNG.", "error");
     }
   };
 
