@@ -743,9 +743,14 @@ function UserDialog({ user, roles, onClose }: { user: User | null; roles: Role[]
   const handleAvatarPick = async (file?: File) => {
     if (!file) return;
     try {
-      const bytes = await fileToAvatarBytes(file);
+      const bytes = new Uint8Array(await file.arrayBuffer());
       if (user) {
-        const relPath = await saveCustomMedia("staff_avatar", bytes, user.id);
+        let relPath: string;
+        try {
+          relPath = await saveCustomMedia("staff_avatar", bytes, user.id);
+        } catch {
+          relPath = await saveCustomMedia("staff_avatar", file, user.id);
+        }
         setAvatarDraft(relPath);
         setPendingAvatarBytes(null);
         setAvatarRemoved(false);
