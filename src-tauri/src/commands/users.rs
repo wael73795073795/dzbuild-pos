@@ -156,22 +156,33 @@ pub(crate) fn deactivate(st: &AppState, id: String) -> Result<(), AppError> {
 
 pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
     let session = st.require(Permission::SettingsUsers)?;
-    if session.user_id == id {
+    let trimmed = id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(AppError::validation("id", "required"));
+    }
+    if session.user_id == trimmed {
         return Err(AppError::validation("id", "cannot_delete_self"));
     }
     let actor = session.actor();
-    let target_id = id.clone();
+    let target_id = trimmed.clone();
     st.db.write(move |tx| {
         let existing = users::list(tx)?;
-        if let Some(target) = existing.iter().find(|u| u.id == target_id) {
-            if target.is_owner {
-                return Err(AppError::auth("owner_only"));
-            }
+        let Some(target) = existing.into_iter().find(|u| u.id == target_id) else {
+            return Err(AppError::validation("id", "not_found"));
+        };
+        if target.is_owner {
+            return Err(AppError::auth("owner_only"));
         }
-        // Delete the user record directly inside the write transaction; if foreign-key
-        // history blocks hard deletion, deactivate as a safe fallback.
+
+        // Clean optional non-history references if SQLite foreign keys block hard delete.
+        // Never touch sales/shifts/audit history; if FK constraints still reject deletion,
+        // deactivate the account cleanly as a safe fallback.
+        let _ = tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&target_id]);
+        let _ = tx.execute("DELETE FROM sessions WHERE user_id = ?1", [&target_id]);
+
         match tx.execute("DELETE FROM users WHERE id = ?1", [&target_id]) {
-            Ok(_) => Ok(()),
+            Ok(affected) if affected > 0 => Ok(()),
+            Ok(_) => Err(AppError::validation("id", "not_found")),
             Err(_) => users::deactivate(tx, &actor, &target_id),
         }
     })?;
