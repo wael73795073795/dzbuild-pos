@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Trash2,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import {
   useCreateUser,
   useDeactivateUser,
   useDeleteRole,
+  useDeleteUser,
   useRoles,
   useSetUserPin,
   useUpdateUser,
@@ -421,14 +423,35 @@ export function UsersSettings({ session }: { session: Session }) {
   const roles = useRoles();
   const update = useUpdateUser();
   const deactivate = useDeactivateUser();
+  const deleteUser = useDeleteUser();
   const removeRole = useDeleteRole();
   const [editingUser, setEditingUser] = useState<User | "new" | null>(null);
   const [pinUser, setPinUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
   const [editingRole, setEditingRole] = useState<Role | "new" | null>(null);
   const [copyingUser, setCopyingUser] = useState<User | null>(null);
   const [copyingRole, setCopyingRole] = useState<Role | null>(null);
   const canEditRoles = session.isOwner;
-  const failure = update.error ?? deactivate.error ?? removeRole.error;
+  const failure = update.error ?? deactivate.error ?? deleteUser.error ?? removeRole.error;
+
+  const confirmDeleteUser = () => {
+    if (!deletingUser) return;
+    const target = deletingUser;
+    deleteUser.mutate(target.id, {
+      onSuccess: () => {
+        toast.success(
+          t("settings:users.deleted", {
+            defaultValue: "تم حذف المستخدم {{name}}",
+            name: target.displayName,
+          }),
+        );
+        setDeletingUser(null);
+      },
+      onError: (err) => {
+        toast.error(errorText(err));
+      },
+    });
+  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -549,6 +572,18 @@ export function UsersSettings({ session }: { session: Session }) {
                           <UserCheck aria-hidden />
                         </Button>
                       )}
+                      {u.isOwner || u.id === session.userId ? null : (
+                        <Button
+                          variant="danger"
+                          size="icon"
+                          aria-label={t("common:actions.delete", { defaultValue: "حذف المستخدم" })}
+                          title={t("common:actions.delete", { defaultValue: "حذف المستخدم" })}
+                          disabled={deleteUser.isPending}
+                          onClick={() => setDeletingUser(u)}
+                        >
+                          <Trash2 aria-hidden />
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -617,6 +652,43 @@ export function UsersSettings({ session }: { session: Session }) {
         <p role="alert" className="rounded-control bg-danger-soft p-3 text-danger">
           {errorText(failure)}
         </p>
+      ) : null}
+      {deletingUser ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !deleteUser.isPending) setDeletingUser(null);
+          }}
+          title={t("settings:users.deleteTitle", { defaultValue: "تأكيد حذف المستخدم" })}
+          description={t("settings:users.deleteConfirm", {
+            defaultValue: "هل أنت متأكد من حذف المستخدم «{{name}}» نهائياً؟",
+            name: deletingUser.displayName,
+          })}
+          footer={
+            <>
+              <Button
+                variant="outline"
+                disabled={deleteUser.isPending}
+                onClick={() => setDeletingUser(null)}
+              >
+                {t("common:actions.cancel")}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={deleteUser.isPending}
+                onClick={confirmDeleteUser}
+              >
+                {t("common:actions.delete", { defaultValue: "حذف نهائي" })}
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-ink-2">
+            {t("settings:users.deleteHint", {
+              defaultValue: "سيتم حذف الحساب من قائمة المستخدمين وتحديث الجلسة تلقائياً.",
+            })}
+          </p>
+        </Dialog>
       ) : null}
       {editingUser ? (
         <UserDialog
