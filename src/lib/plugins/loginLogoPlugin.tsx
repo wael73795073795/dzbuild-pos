@@ -84,21 +84,6 @@ function openLogoDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function saveLogoToIndexedDb(dataUrl: string): Promise<boolean> {
-  const db = await openLogoDb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(dataUrl, IDB_KEY);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
 async function loadLogoFromIndexedDb(): Promise<string | null> {
   const db = await openLogoDb();
   if (!db) return null;
@@ -560,7 +545,7 @@ function LoginLogoSettingsComponent({
           : reader.result;
       const compressed = await compressImageDataUrl(file, rawUrl);
       dirtyRef.current = true;
-      setForm((prev) => ({ ...prev, logoDataUrl: compressed, logoAssetId: IDB_KEY }));
+      setForm((prev) => ({ ...prev, logoDataUrl: compressed, logoAssetId: null }));
       host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
     };
     reader.onerror = () => {
@@ -639,7 +624,7 @@ function LoginLogoSettingsComponent({
     try {
       host.updatePluginSettings(plugin.definition.id, payload, { replace: true });
       dirtyRef.current = false;
-      setForm(normalized);
+      setForm(normalizeLoginLogoSettings(payload));
       onSaved();
       host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
     } catch {
