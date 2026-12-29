@@ -12,25 +12,38 @@ export function normalizeDigits(input: string): string {
 
 /** A typed amount → integer centimes, or null. */
 export function parseAmount(input: string): number | null {
-  return parseDZD(normalizeDigits(input));
+  const normalized = normalizeDigits(input).replace(/[\s\u00A0\u202F]/g, "").trim();
+  if (!normalized) return null;
+  const direct = parseDZD(normalized);
+  if (direct !== null) return direct;
+
+  const dotNormalized = normalized.replace(/,/g, ".");
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(dotNormalized);
+  if (!match) return null;
+  const whole = match[1] ?? "0";
+  const frac = match[2] ?? "";
+  // Scale to integer centimes (x100) without truncating user input precision.
+  const scaled = Number(`${whole}.${frac}`) * 100;
+  return Number.isFinite(scaled) ? Math.round(scaled) : null;
 }
 
-/** A typed quantity → milli-units (> 0) within `decimals` (0 pieces, 3 kg/m), or null. */
-export function parseQty(input: string, decimals: number): number | null {
+/** A typed quantity → milli-units (> 0) with open decimal precision, or null. */
+export function parseQty(input: string, _decimals?: number): number | null {
   // U+00A0 NO-BREAK SPACE and U+202F NARROW NO-BREAK SPACE (thousands separators) are dropped.
   const text = normalizeDigits(input)
     .replace(/[\s\u00A0\u202F]/g, "")
-    .replace(",", ".");
-  if (!/^\d+(\.\d{0,3})?$/.test(text)) return null;
+    .replace(/,/g, ".")
+    .trim();
+  if (!/^\d+(\.\d+)?$/.test(text)) return null;
   const [whole = "0", fraction = ""] = text.split(".");
-  if (fraction.length > decimals) return null;
-  const milli = Number(whole) * 1_000 + Number(fraction.padEnd(3, "0"));
+  const frac3 = fraction.slice(0, 3).padEnd(3, "0");
+  const milli = Number(whole) * 1_000 + Number(frac3);
   return Number.isSafeInteger(milli) && milli > 0 ? milli : null;
 }
 
 /** [`parseQty`] where zero is a quantity too (a count that found nothing, no minimum). */
-export function parseQtyOrZero(input: string, decimals: number): number | null {
-  const text = normalizeDigits(input).replace(/[\s\u00A0\u202F]/g, "");
+export function parseQtyOrZero(input: string, decimals?: number): number | null {
+  const text = normalizeDigits(input).replace(/[\s\u00A0\u202F]/g, "").trim();
   return /^0+([.,]0*)?$/.test(text) ? 0 : parseQty(input, decimals);
 }
 
