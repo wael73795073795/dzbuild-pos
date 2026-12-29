@@ -177,11 +177,11 @@ export function normalizeLoginLogoSettings(
     s.offset && typeof s.offset === "object" ? (s.offset as Record<string, unknown>) : {};
   const xPercent =
     typeof rawOffset.xPercent === "number" && Number.isFinite(rawOffset.xPercent)
-      ? Math.max(-48, Math.min(48, Math.round(rawOffset.xPercent)))
+      ? Math.max(-95, Math.min(95, Math.round(rawOffset.xPercent)))
       : 0;
   const yPercent =
     typeof rawOffset.yPercent === "number" && Number.isFinite(rawOffset.yPercent)
-      ? Math.max(-48, Math.min(48, Math.round(rawOffset.yPercent)))
+      ? Math.max(-95, Math.min(95, Math.round(rawOffset.yPercent)))
       : 0;
 
   return {
@@ -345,24 +345,37 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
 
   const opacity = Math.max(0.05, Math.min(1, cfg.opacityPercent / 100));
   const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
+  const isCustomizeActive =
+    Boolean(host.customizeMode?.active) && host.customizeMode?.pluginId === plugin.definition.id;
 
+  // Fullscreen background mode: spans 100% of the viewport behind all login form controls.
   if (cfg.shape === "fullscreen") {
     return (
       <div
         aria-hidden="true"
         data-plugin-id={plugin.definition.id}
         data-login-logo-mode="fullscreen"
-        style={{ opacity }}
-        className="pointer-events-none fixed inset-0 z-0 h-screen w-screen overflow-hidden"
+        style={{
+          opacity,
+          position: "fixed",
+          inset: 0,
+          width: "100vw",
+          height: "100vh",
+          zIndex: 0,
+          pointerEvents: "none",
+        }}
+        className="overflow-hidden"
       >
         <img
           src={resolvedSrc}
           alt={cfg.customTitle || plugin.definition.name}
           style={{
+            width: "100%",
+            height: "100%",
             objectFit: cfg.fitMode === "contain" ? "contain" : "cover",
             transform: cfg.scalePercent !== 100 ? `scale(${cfg.scalePercent / 100})` : undefined,
           }}
-          className="h-full w-full max-w-none"
+          className="max-w-none"
         />
       </div>
     );
@@ -396,6 +409,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!canDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsDragging(true);
     dragStateRef.current = {
@@ -412,9 +426,10 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     if (!st) return;
     const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
     const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
+    // Allow full-screen dragging across all four quadrants without locking to the right quadrant.
     const nextOffset: LoginLogoOffset = {
-      xPercent: Math.max(-48, Math.min(48, Math.round(st.origX + dxPct))),
-      yPercent: Math.max(-48, Math.min(48, Math.round(st.origY + dyPct))),
+      xPercent: Math.max(-95, Math.min(95, Math.round(st.origX + dxPct))),
+      yPercent: Math.max(-95, Math.min(95, Math.round(st.origY + dyPct))),
     };
     latestOffsetRef.current = nextOffset;
     setDragOffset(nextOffset);
@@ -445,6 +460,10 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const translateX = (dragOffset.xPercent / 100) * viewportW;
   const translateY = (dragOffset.yPercent / 100) * viewportH;
 
+  // Keep the logo behind login form controls by default (z-index: 0),
+  // and only lift it when explicitly in customize/drag mode.
+  const layerZIndex = isCustomizeActive || isDragging ? 40 : 0;
+
   return (
     <div
       data-plugin-id={plugin.definition.id}
@@ -455,13 +474,18 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       onPointerCancel={finishDrag}
       title={canDrag ? "اسحب وأفلت اللوجو في أي مكان على الشاشة" : undefined}
       style={{
+        position: "fixed",
+        top: "50%",
+        left: "50%",
+        zIndex: layerZIndex,
         transform: `translate3d(calc(-50% + ${Math.round(translateX)}px), calc(-50% + ${Math.round(translateY)}px), 0)`,
         touchAction: canDrag ? "none" : undefined,
+        pointerEvents: canDrag ? "auto" : "none",
       }}
       className={
         canDrag
-          ? "group fixed top-1/2 left-1/2 z-30 flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
-          : "pointer-events-none fixed top-1/2 left-1/2 z-30 flex flex-col items-center justify-center gap-2 select-none"
+          ? "group flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
+          : "flex flex-col items-center justify-center gap-2 select-none"
       }
     >
       <img
