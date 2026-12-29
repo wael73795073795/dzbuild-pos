@@ -1,52 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  removeCustomMedia,
-  resolveCustomMediaSrc,
-  saveCustomMedia,
-} from "./customMedia";
 import type { PluginDefinition, PluginSettingsProps } from "./types";
 
 export const POS_MENU_ICONS_PLUGIN_ID = "internal.pos.menu.icons";
 
 export type PosMenuViewMode = "grid_md" | "grid_lg" | "grid_xl" | "list";
-
-export interface PosMenuCardOverride {
-  iconPath?: string | null;
-  label?: string;
-  shape?: "auto" | "square" | "circle";
-}
-
-export async function savePosMenuCardImage(cardId: string, file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  return saveCustomMedia("pos_menu_card", bytes, cardId);
-}
-
-export async function removePosMenuCardImage(relPath: string | null | undefined): Promise<void> {
-  await removeCustomMedia(relPath);
-}
-
-export function useResolvedPosMenuCardSrc(
-  relPath: string | null | undefined,
-  version = 0,
-): string | null {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    if (!relPath) {
-      setSrc(null);
-      return;
-    }
-    void resolveCustomMediaSrc(relPath, version).then((url) => {
-      if (!cancelled) setSrc(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [relPath, version]);
-  return src;
-}
 
 function PosMenuIconsSettingsComponent({
   plugin,
@@ -104,21 +63,7 @@ function PosMenuIconsSettingsComponent({
     host.notify("تم حفظ إعدادات تخصيص أيقونات وكروت البوص منيو.", "success");
   };
 
-  const handleReset = async () => {
-    const base = plugin.state.settings ?? {};
-    const overrides =
-      base.cardOverrides && typeof base.cardOverrides === "object"
-        ? (base.cardOverrides as Record<string, PosMenuCardOverride>)
-        : {};
-    for (const entry of Object.values(overrides)) {
-      if (entry?.iconPath) {
-        try {
-          await removePosMenuCardImage(entry.iconPath);
-        } catch {
-          // Ignore cleanup errors during reset
-        }
-      }
-    }
+  const handleReset = () => {
     host.resetPluginSettings(plugin.definition.id);
     dirtyRef.current = false;
     setDefaultShape("auto");
