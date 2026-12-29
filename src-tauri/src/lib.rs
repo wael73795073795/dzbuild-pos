@@ -84,8 +84,6 @@ macro_rules! app_commands {
             commands::users::roles_create,
             commands::users::roles_update,
             commands::users::roles_delete,
-            commands::custom_media::custom_media_save,
-            commands::custom_media::custom_media_remove,
             commands::audit::audit_list,
             commands::audit::audit_verify_chain,
             commands::audit::audit_history,
@@ -546,6 +544,10 @@ macro_rules! app_commands {
             commands::privacy::datapack_installed,
             commands::privacy::datapack_install,
             // M9 licensing: the licence of this PC
+            commands::license::license_status,
+            commands::license::license_activate,
+            commands::license::license_import_file,
+            commands::license::license_remove,
             // M8 packs
             commands::packs::packs_templates,
             commands::packs::packs_state,
