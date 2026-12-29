@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { cn, initials } from "@/lib/utils";
-import { resolveCustomMediaSrc } from "@/lib/plugins/customMedia";
 
 const AVATAR_STORAGE_KEY = "dzbuild.userAvatars.v1";
 const AVATAR_CHANGE_EVENT = "dzbuild:user-avatar-changed";
@@ -16,10 +15,10 @@ export function readUserAvatarsMap(): Record<string, string> {
   }
 }
 
-export function writeUserAvatar(userId: string, refOrDataUrl: string | null): void {
+export function writeUserAvatar(userId: string, dataUrl: string | null): void {
   const next = readUserAvatarsMap();
-  if (refOrDataUrl) {
-    next[userId] = refOrDataUrl;
+  if (dataUrl) {
+    next[userId] = dataUrl;
   } else {
     delete next[userId];
   }
@@ -27,45 +26,17 @@ export function writeUserAvatar(userId: string, refOrDataUrl: string | null): vo
   window.dispatchEvent(new Event(AVATAR_CHANGE_EVENT));
 }
 
-function useResolvedAvatarSrc(
-  rawSrc: string | null | undefined,
-  version: number,
-): string | null {
-  const [resolved, setResolved] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!rawSrc) {
-      setResolved(null);
-      return;
-    }
-    void resolveCustomMediaSrc(rawSrc, version).then((url) => {
-      if (!cancelled) setResolved(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [rawSrc, version]);
-
-  return resolved;
-}
-
-function useStoredUserAvatar(userId?: string | null): { value: string | null; version: number } {
-  const [state, setState] = useState<{ value: string | null; version: number }>(() => ({
-    value: userId ? (readUserAvatarsMap()[userId] ?? null) : null,
-    version: 0,
-  }));
+function useStoredUserAvatar(userId?: string | null): string | null {
+  const [avatar, setAvatar] = useState<string | null>(() =>
+    userId ? (readUserAvatarsMap()[userId] ?? null) : null,
+  );
 
   useEffect(() => {
     if (!userId) {
-      setState((prev) => ({ value: null, version: prev.version + 1 }));
+      setAvatar(null);
       return;
     }
-    const sync = () =>
-      setState((prev) => ({
-        value: readUserAvatarsMap()[userId] ?? null,
-        version: prev.version + 1,
-      }));
+    const sync = () => setAvatar(readUserAvatarsMap()[userId] ?? null);
     sync();
     window.addEventListener(AVATAR_CHANGE_EVENT, sync);
     window.addEventListener("storage", sync);
@@ -75,7 +46,7 @@ function useStoredUserAvatar(userId?: string | null): { value: string | null; ve
     };
   }, [userId]);
 
-  return state;
+  return avatar;
 }
 
 export function Avatar({
@@ -89,9 +60,8 @@ export function Avatar({
   src?: string | null;
   size?: "md" | "lg";
 }) {
-  const stored = useStoredUserAvatar(userId);
-  const rawValue = src !== undefined ? src : stored.value;
-  const imageUrl = useResolvedAvatarSrc(rawValue, stored.version);
+  const storedAvatar = useStoredUserAvatar(userId);
+  const imageUrl = src !== undefined ? src : storedAvatar;
   const sizeClass = size === "lg" ? "size-16 text-2xl" : "size-11 text-lg";
 
   if (imageUrl) {
