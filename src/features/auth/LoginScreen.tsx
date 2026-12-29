@@ -46,8 +46,9 @@ export function LoginScreen() {
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-bg text-ink">
       <DemoRibbon />
       <LicenseBanner withLink={false} />
-      {/* Fullscreen logo layer sits behind login content (z-0) when active */}
-      <div className="pointer-events-none fixed inset-0 z-0">
+      {/* Login logo layer stays under login controls (z-0), while allowing pointer events
+          inside the plugin so drag-and-drop works without blocking buttons. */}
+      <div className="fixed inset-0 z-0">
         <PluginSlot slot="login.logo" />
       </div>
       <header className="relative z-20 flex items-center gap-3 px-6 py-4">
