@@ -65,15 +65,34 @@ function normalizeCostInput(raw: string): string {
   return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
 }
 
-function readExactCost(productId: string | undefined): string | null {
-  if (!productId) return null;
+function readExactCost(
+  productId: string | undefined,
+  barcodes?: readonly { barcode?: string | null }[],
+  reference?: string | null,
+): string | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
-    const val = (parsed as Record<string, unknown>)[productId];
-    return typeof val === "string" && val.trim() !== "" ? val.trim() : null;
+    const store = parsed as Record<string, unknown>;
+    const keys: string[] = [];
+    if (productId && productId.trim() !== "") keys.push(productId.trim());
+    if (Array.isArray(barcodes)) {
+      for (const b of barcodes) {
+        const code = b?.barcode?.trim();
+        if (code) keys.push(`barcode:${code}`);
+      }
+    }
+    if (reference && reference.trim() !== "") keys.push(`ref:${reference.trim()}`);
+    for (const k of keys) {
+      const val = store[k];
+      if (typeof val === "string" && val.trim() !== "") {
+        return normalizeCostInput(val.trim());
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -91,7 +110,7 @@ function syncExactCostLocal(productId: string, rawCost: string): void {
       }
     }
     const cleaned = normalizeCostInput(rawCost).trim();
-    if (cleaned === "") {
+    if (cleaned === "" || cleaned === ".") {
       delete next[productId];
     } else {
       next[productId] = cleaned;
@@ -187,10 +206,8 @@ function ProductEditor({
   const setScale = useSetScaleItem();
   const adjustStock = useAdjustStock();
   const stockLevels = useStockLevels(product?.id ?? null);
-  // the scale items are the main PC's: read-only on a till
   const till = useTillLink();
   const [tab, setTab] = useState<Tab>("product");
-  // the scale settings as typed; `null` until one is changed (the stored ones are shown)
   const [scale, setScaleEdit] = useState<ScaleDraft | null>(null);
   const [history, setHistory] = useState(false);
   const [matrix, setMatrix] = useState(false);
@@ -199,14 +216,12 @@ function ProductEditor({
   const seesCosts = can("reports.profit");
   const editable = can("products.edit");
   const canAdjustStock = can("stock.adjust");
-  // A new product's first prices need `products.edit` only; changing an existing product's prices
-  // needs `products.price` (the backend keeps the stored ones otherwise, spec §4.5).
   const pricesLocked = product !== null && !can("products.price");
   const defaultRate = rates.find((r) => r.rateBp === 1_900)?.id ?? rates[0]?.id ?? "";
   const initialValues: ProductForm = product
     ? (() => {
         const base = toForm(product, lang);
-        const exactCost = readExactCost(product.id);
+        const exactCost = readExactCost(product.id, product.barcodes, product.reference);
         return exactCost !== null ? { ...base, costPrice: exactCost } : base;
       })()
     : emptyForm(units[0]?.id ?? "", defaultRate);
@@ -218,10 +233,8 @@ function ProductEditor({
     control,
     name: ["sellPrice", "costPrice", "taxRateId", "plu"],
   });
-  // PRD-074: only a product with a PLU has scale settings
   const scaleItems = useScaleItems(product !== null && product.plu !== null);
   const scaleValue = scale ?? scaleDraft(scaleItems.data?.find((item) => item.productId === product?.id));
-  // The margin helper needs a cost: the typed one (full precision), else the stored CMUP.
   const helperCost =
     typedCost.trim() === "" ? (product?.costPrice ?? null) : parseExactDecimalForHelper(typedCost);
   const err = (name: keyof ProductForm) => {
@@ -239,10 +252,10 @@ function ProductEditor({
       update.mutate(
         { id: product.id, input },
         {
-          // the scale settings need the PLU this save stored
           onSuccess: () => {
             syncPosAvailabilityLocal(product.id, Boolean(values.availableAtTill));
             syncExactCostLocal(product.id, cleanedCost);
+            void queryClient.invalidateQueries({ queryKey: ["products"] });
             if (scale !== null && input.plu !== null) {
               setScale.mutate({ productId: product.id, input: scaleInput(scale) }, { onSuccess: onClose });
             } else onClose();
@@ -260,6 +273,7 @@ function ProductEditor({
             syncPosAvailabilityLocal(createdId, Boolean(values.availableAtTill));
             syncExactCostLocal(createdId, cleanedCost);
           }
+          void queryClient.invalidateQueries({ queryKey: ["products"] });
           onClose();
         },
       });

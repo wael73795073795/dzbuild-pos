@@ -36,10 +36,15 @@ export function PriceHelper({
   const id = useId();
   const [target, setTarget] = useState("");
   const targetBp = target.trim() === "" ? null : parsePercentBp(target);
-  // Built from its primitives so the debounced value only changes with them.
+  // Guard finite non-negative numbers so extreme decimals never crash the Rust IPC query.
+  const safeCost = cost !== null && Number.isFinite(cost) && cost >= 0 ? Math.round(cost) : null;
+  const safePrice = price !== null && Number.isFinite(price) && price >= 0 ? Math.round(price) : null;
   const input = useMemo<PriceHelpInput | null>(
-    () => (cost === null || taxRateId === "" ? null : { cost, price, targetMarginBp: targetBp, taxRateId }),
-    [cost, price, targetBp, taxRateId],
+    () =>
+      safeCost === null || taxRateId === ""
+        ? null
+        : { cost: safeCost, price: safePrice, targetMarginBp: targetBp, taxRateId },
+    [safeCost, safePrice, targetBp, taxRateId],
   );
   const help = usePriceHelp(useDebounced(input, 250));
   const data = help.data;
@@ -102,7 +107,7 @@ export function PriceHelper({
               <Amount value={suggested} className="font-bold" />
             </span>
             {onUsePrice ? (
-              <Button variant="outline" onClick={() => onUsePrice(suggested)}>
+              <Button type="button" variant="outline" onClick={() => onUsePrice(suggested)}>
                 {t("products:priceHelp.use")}
               </Button>
             ) : null}

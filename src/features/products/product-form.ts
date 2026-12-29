@@ -28,15 +28,36 @@ function normalizeCostString(raw: string): string {
   return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
 }
 
-function readExactCostForProduct(productId: string | undefined): string | null {
-  if (!productId || typeof window === "undefined") return null;
+function readExactCostForProduct(
+  productId: string | undefined,
+  barcodes?: readonly { barcode?: string | null }[],
+  reference?: string | null,
+): string | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
-    const val = (parsed as Record<string, unknown>)[productId];
-    return typeof val === "string" && val.trim() !== "" ? normalizeCostString(val.trim()) : null;
+    const store = parsed as Record<string, unknown>;
+
+    const keys: string[] = [];
+    if (productId && productId.trim() !== "") keys.push(productId.trim());
+    if (Array.isArray(barcodes)) {
+      for (const b of barcodes) {
+        const code = b?.barcode?.trim();
+        if (code) keys.push(`barcode:${code}`);
+      }
+    }
+    if (reference && reference.trim() !== "") keys.push(`ref:${reference.trim()}`);
+
+    for (const k of keys) {
+      const val = store[k];
+      if (typeof val === "string" && val.trim() !== "") {
+        return normalizeCostString(val.trim());
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -124,7 +145,7 @@ export function emptyForm(unitId: string, taxRateId: string): ProductForm {
 }
 
 export function toForm(p: Product, lang: Lang): ProductForm {
-  const exactCost = readExactCostForProduct(p.id);
+  const exactCost = readExactCostForProduct(p.id, p.barcodes, p.reference);
   return {
     nameAr: p.nameAr,
     nameFr: p.nameFr,
@@ -159,7 +180,16 @@ export function toInput(v: ProductForm, existing: Product | null): ProductInput 
   });
   const others = (existing?.barcodes ?? []).slice(1);
   const kind: ProductKind = existing && !canEditKind(existing) ? existing.kind : v.kind;
-  const parsedCost = v.costPrice.trim() === "" ? null : parseCostAmount(v.costPrice);
+  const parsedCost = v.costPrice.trim() === "" ? null : parseAmount(v.costPrice);
+  const fallbackCost =
+    parsedCost !== null
+      ? parsedCost
+      : v.costPrice.trim() !== ""
+        ? (() => {
+            const raw = parseCostAmount(v.costPrice);
+            return raw === null ? null : Math.round(raw * 100);
+          })()
+        : null;
   return {
     reference: v.reference.trim() === "" ? null : v.reference.trim(),
     nameAr: v.nameAr.trim(),
@@ -171,7 +201,7 @@ export function toInput(v: ProductForm, existing: Product | null): ProductInput 
     kind,
     parentId: existing?.parentId ?? null,
     sellPrice: parseAmount(v.sellPrice) ?? 0,
-    costPrice: parsedCost === null ? (existing?.costPrice ?? 0) : parsedCost,
+    costPrice: fallbackCost === null ? (existing?.costPrice ?? 0) : fallbackCost,
     minStock: v.minStock.trim() === "" ? 0 : (parseQty(v.minStock, 3) ?? 0),
     trackStock: kind === "service" ? false : v.trackStock,
     allowNegativeStock: v.allowNegativeStock,
