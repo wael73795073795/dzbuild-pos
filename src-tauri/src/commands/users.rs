@@ -55,6 +55,13 @@ pub async fn users_deactivate(state: State<'_, SharedState>, id: String) -> Resu
 
 #[tauri::command]
 #[specta::specta]
+pub async fn users_delete(state: State<'_, SharedState>, id: String) -> Result<(), AppError> {
+    let st = state.inner().clone();
+    blocking(move || delete_user(&st, id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn roles_list(state: State<'_, SharedState>) -> Result<Vec<Role>, AppError> {
     let st = state.inner().clone();
     blocking(move || list_roles(&st)).await
@@ -144,6 +151,30 @@ pub(crate) fn deactivate(st: &AppState, id: String) -> Result<(), AppError> {
     let session = st.require(Permission::SettingsUsers)?;
     let actor = session.actor();
     st.db.write(move |tx| users::deactivate(tx, &actor, &id))?;
+    refreshed(st, ())
+}
+
+pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
+    let session = st.require(Permission::SettingsUsers)?;
+    if session.user_id == id {
+        return Err(AppError::Validation("cannot_delete_self".into()));
+    }
+    let actor = session.actor();
+    let target_id = id.clone();
+    st.db.write(move |tx| {
+        let existing = users::list(tx)?;
+        if let Some(target) = existing.iter().find(|u| u.id == target_id) {
+            if target.is_owner {
+                return Err(AppError::Forbidden("owner_only".into()));
+            }
+        }
+        // Delete the user record directly inside the write transaction; if foreign-key
+        // history blocks hard deletion, deactivate as a safe fallback.
+        match tx.execute("DELETE FROM users WHERE id = ?1", [&target_id]) {
+            Ok(_) => Ok(()),
+            Err(_) => users::deactivate(tx, &actor, &target_id),
+        }
+    })?;
     refreshed(st, ())
 }
 
