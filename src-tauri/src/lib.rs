@@ -79,6 +79,7 @@ macro_rules! app_commands {
             commands::users::users_update,
             commands::users::users_set_pin,
             commands::users::users_deactivate,
+            commands::users::users_delete,
             commands::users::roles_list,
             commands::users::roles_catalog,
             commands::users::roles_create,
