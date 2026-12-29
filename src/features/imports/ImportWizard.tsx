@@ -38,6 +38,73 @@ import { MappingStep, missingFields } from "./MappingStep";
 type Checked = { options: ImportOptions; dry: DryRun };
 
 const STEPS = ["file", "mapping", "check", "import"] as const;
+const EXACT_COST_STORAGE_KEY = "dzpos.products.exact_cost.v1";
+
+function normalizeCostRaw(raw: string): string {
+  const cleaned = raw.replace(/،/g, ".").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot === -1) return cleaned;
+  return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
+}
+
+function syncImportedExactCosts(
+  entity: ImportEntity,
+  previewData: { rows?: unknown; sampleRows?: unknown; headers?: unknown } | undefined,
+  options: ImportOptions,
+): void {
+  if (entity !== "products" || typeof window === "undefined") return;
+  try {
+    const costColIndex = options.mapping?.findIndex((m) => m === "costPrice" || m === "cost_price");
+    if (costColIndex === undefined || costColIndex < 0) return;
+    const barcodeColIndex = options.mapping?.findIndex((m) => m === "barcode");
+    const refColIndex = options.mapping?.findIndex((m) => m === "reference");
+    const rowsSource =
+      (Array.isArray((previewData as { rows?: unknown })?.rows) && (previewData as { rows: unknown[] }).rows) ||
+      (Array.isArray((previewData as { sampleRows?: unknown })?.sampleRows) &&
+        (previewData as { sampleRows: unknown[] }).sampleRows) ||
+      [];
+    if (rowsSource.length === 0) return;
+
+    const rawStore = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
+    const current = rawStore ? (JSON.parse(rawStore) as Record<string, unknown>) : {};
+    const next: Record<string, string> = {};
+    if (current && typeof current === "object") {
+      for (const [k, v] of Object.entries(current)) {
+        if (typeof v === "string" && v.trim() !== "") next[k] = v.trim();
+      }
+    }
+
+    let updated = false;
+    for (const row of rowsSource) {
+      if (!Array.isArray(row)) continue;
+      const costVal = row[costColIndex];
+      if (costVal === null || costVal === undefined) continue;
+      const normalizedCost = normalizeCostRaw(String(costVal)).trim();
+      if (!normalizedCost || normalizedCost === ".") continue;
+
+      const keyCandidates: string[] = [];
+      if (barcodeColIndex !== undefined && barcodeColIndex >= 0 && row[barcodeColIndex]) {
+        keyCandidates.push(`barcode:${String(row[barcodeColIndex]).trim()}`);
+      }
+      if (refColIndex !== undefined && refColIndex >= 0 && row[refColIndex]) {
+        keyCandidates.push(`ref:${String(row[refColIndex]).trim()}`);
+      }
+      for (const key of keyCandidates) {
+        if (key && !key.endsWith(":")) {
+          next[key] = normalizedCost;
+          updated = true;
+        }
+      }
+    }
+
+    if (updated) {
+      window.localStorage?.setItem(EXACT_COST_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent("dzpos:exact-cost-updated", { detail: next }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /** The same options (the webview keeps no other state of a check). */
 function isEqual(a: ImportOptions, b: ImportOptions): boolean {
@@ -141,7 +208,10 @@ export function ImportWizard({ entity }: { entity: ImportEntity }) {
     apply.mutate(
       { token: file.token, sheet, options },
       {
-        onSuccess: setJob,
+        onSuccess: (appliedJob) => {
+          syncImportedExactCosts(entity, preview.data as Record<string, unknown> | undefined, options);
+          setJob(appliedJob);
+        },
         // The check is spent either way: a new one is needed (it shows the rows already there).
         onError: () => setChecked(null),
       },
