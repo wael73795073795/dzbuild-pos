@@ -1,11 +1,22 @@
 import {
   type ChangeEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { Move, RotateCcw, Save, Trash2, Upload } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Move,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { hasPluginPermission } from "./host";
 import type {
@@ -61,6 +72,10 @@ const LOGO_ACCEPT_ATTR =
 const IDB_NAME = "dzbuild_login_logo_assets_v1";
 const IDB_STORE = "logos";
 const IDB_KEY = "active_login_logo";
+
+function clampOffsetPct(v: number): number {
+  return Math.max(-95, Math.min(95, Math.round(v)));
+}
 
 function openLogoDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
@@ -162,11 +177,11 @@ export function normalizeLoginLogoSettings(
     s.offset && typeof s.offset === "object" ? (s.offset as Record<string, unknown>) : {};
   const xPercent =
     typeof rawOffset.xPercent === "number" && Number.isFinite(rawOffset.xPercent)
-      ? Math.max(-95, Math.min(95, Math.round(rawOffset.xPercent)))
+      ? clampOffsetPct(rawOffset.xPercent)
       : 0;
   const yPercent =
     typeof rawOffset.yPercent === "number" && Number.isFinite(rawOffset.yPercent)
-      ? Math.max(-95, Math.min(95, Math.round(rawOffset.yPercent)))
+      ? clampOffsetPct(rawOffset.yPercent)
       : 0;
 
   return {
@@ -324,14 +339,41 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     };
   }, [cfg.logoDataUrl, cfg.logoAssetId]);
 
-  const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
   const isCustomizeActive =
     Boolean(host.customizeMode?.active) && host.customizeMode?.pluginId === plugin.definition.id;
+  const canMove = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION) || isCustomizeActive;
 
-  // Global window drag listeners so dragging works smoothly even if the logo sits underneath
-  // login form controls or fullscreen background mode.
+  const commitOffset = useCallback(
+    (next: LoginLogoOffset) => {
+      const clamped: LoginLogoOffset = {
+        xPercent: clampOffsetPct(next.xPercent),
+        yPercent: clampOffsetPct(next.yPercent),
+      };
+      latestOffsetRef.current = clamped;
+      setDragOffset(clamped);
+      try {
+        host.updatePluginSettings(plugin.definition.id, { offset: clamped });
+      } catch {
+        // ignore
+      }
+    },
+    [host, plugin.definition.id],
+  );
+
+  const nudgeOffset = useCallback(
+    (dx: number, dy: number) => {
+      const current = latestOffsetRef.current;
+      commitOffset({
+        xPercent: current.xPercent + dx,
+        yPercent: current.yPercent + dy,
+      });
+    },
+    [commitOffset],
+  );
+
+  // Global window pointer listeners so dragging never stalls even when crossing controls.
   useEffect(() => {
-    if (!isDragging || !canDrag) return;
+    if (!isDragging || !canMove) return;
 
     const handleWindowMove = (e: PointerEvent) => {
       const st = dragStateRef.current;
@@ -339,8 +381,8 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
       const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
       const nextOffset: LoginLogoOffset = {
-        xPercent: Math.max(-95, Math.min(95, Math.round(st.origX + dxPct))),
-        yPercent: Math.max(-95, Math.min(95, Math.round(st.origY + dyPct))),
+        xPercent: clampOffsetPct(st.origX + dxPct),
+        yPercent: clampOffsetPct(st.origY + dyPct),
       };
       latestOffsetRef.current = nextOffset;
       setDragOffset(nextOffset);
@@ -357,13 +399,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       ) {
         return;
       }
-      try {
-        host.updatePluginSettings(plugin.definition.id, {
-          offset: finalOffset,
-        });
-      } catch {
-        // ignore
-      }
+      commitOffset(finalOffset);
     };
 
     window.addEventListener("pointermove", handleWindowMove);
@@ -374,32 +410,43 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       window.removeEventListener("pointerup", finishWindowDrag);
       window.removeEventListener("pointercancel", finishWindowDrag);
     };
-  }, [isDragging, canDrag, cfg.offset.xPercent, cfg.offset.yPercent, host, plugin.definition.id]);
+  }, [isDragging, canMove, cfg.offset.xPercent, cfg.offset.yPercent, commitOffset]);
+
+  // Arrow-key movement while in customize mode (Shift = 10%, normal = 3%).
+  useEffect(() => {
+    if (!isCustomizeActive || !canMove) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const step = e.shiftKey ? 10 : 3;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        nudgeOffset(-step, 0);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        nudgeOffset(step, 0);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        nudgeOffset(0, -step);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        nudgeOffset(0, step);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isCustomizeActive, canMove, nudgeOffset]);
 
   if (!resolvedSrc) {
     return null;
   }
 
   const opacity = Math.max(0.05, Math.min(1, cfg.opacityPercent / 100));
-
-  const startDragFromPointer = (clientX: number, clientY: number) => {
-    if (!canDrag) return;
-    setIsDragging(true);
-    dragStateRef.current = {
-      startX: clientX,
-      startY: clientY,
-      origX: latestOffsetRef.current.xPercent,
-      origY: latestOffsetRef.current.yPercent,
-    };
-  };
+  const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
+  const viewportH = typeof window !== "undefined" ? window.innerHeight : 700;
+  const translateX = (dragOffset.xPercent / 100) * viewportW;
+  const translateY = (dragOffset.yPercent / 100) * viewportH;
 
   // Fullscreen background mode: always under login controls (z-index: 0).
   if (cfg.shape === "fullscreen") {
-    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
-    const viewportH = typeof window !== "undefined" ? window.innerHeight : 700;
-    const translateX = (dragOffset.xPercent / 100) * viewportW;
-    const translateY = (dragOffset.yPercent / 100) * viewportH;
-
     return (
       <div
         aria-hidden="true"
@@ -457,68 +504,121 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
           : "scale-down";
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!canDrag) return;
+    if (!canMove) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.stopPropagation();
-    startDragFromPointer(e.clientX, e.clientY);
+    setIsDragging(true);
+    dragStateRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: latestOffsetRef.current.xPercent,
+      origY: latestOffsetRef.current.yPercent,
+    };
   };
 
-  const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
-  const viewportH = typeof window !== "undefined" ? window.innerHeight : 700;
-  const translateX = (dragOffset.xPercent / 100) * viewportW;
-  const translateY = (dragOffset.yPercent / 100) * viewportH;
-
-  // Always keep the logo under the login controls (z-index: 0), while allowing
-  // pointer events when customize mode is active or on the logo itself.
-  const layerZIndex = 0;
-
   return (
-    <div
-      data-plugin-id={plugin.definition.id}
-      data-login-logo-mode={cfg.shape}
-      onPointerDown={handlePointerDown}
-      title={canDrag ? "اسحب وأفلت اللوجو في أي مكان على الشاشة" : undefined}
-      style={{
-        position: "fixed",
-        top: "50%",
-        left: "50%",
-        zIndex: layerZIndex,
-        transform: `translate3d(calc(-50% + ${Math.round(translateX)}px), calc(-50% + ${Math.round(translateY)}px), 0)`,
-        touchAction: canDrag ? "none" : undefined,
-        pointerEvents: canDrag ? "auto" : "none",
-      }}
-      className={
-        canDrag
-          ? "group flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
-          : "flex flex-col items-center justify-center gap-2 select-none"
-      }
-    >
-      <img
-        src={resolvedSrc}
-        alt={cfg.customTitle || plugin.definition.name}
-        draggable={false}
+    <>
+      <div
+        data-plugin-id={plugin.definition.id}
+        data-login-logo-mode={cfg.shape}
+        onPointerDown={handlePointerDown}
+        title={canMove ? "اسحب اللوجو أو استخدم الأسهم في وضع التخصيص" : undefined}
         style={{
-          width: `${finalW}px`,
-          height: `${finalH}px`,
-          objectFit: objectFitStyle,
-          opacity,
+          position: "fixed",
+          top: "50%",
+          left: "50%",
+          zIndex: 0,
+          transform: `translate3d(calc(-50% + ${Math.round(translateX)}px), calc(-50% + ${Math.round(translateY)}px), 0)`,
+          touchAction: canMove ? "none" : undefined,
+          pointerEvents: canMove ? "auto" : "none",
         }}
-        className={shapeClass}
-      />
-      {canDrag ? (
-        <span
-          className={`pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/95 px-2 py-0.5 text-[11px] font-semibold text-ink-2 shadow transition-opacity ${
-            isDragging || isCustomizeActive ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-          }`}
+        className={
+          canMove
+            ? "group flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
+            : "flex flex-col items-center justify-center gap-2 select-none"
+        }
+      >
+        <img
+          src={resolvedSrc}
+          alt={cfg.customTitle || plugin.definition.name}
+          draggable={false}
+          style={{
+            width: `${finalW}px`,
+            height: `${finalH}px`,
+            objectFit: objectFitStyle,
+            opacity,
+          }}
+          className={shapeClass}
+        />
+        {canMove ? (
+          <span
+            className={`pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/95 px-2 py-0.5 text-[11px] font-semibold text-ink-2 shadow transition-opacity ${
+              isDragging || isCustomizeActive ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+            }`}
+          >
+            <Move className="size-3" />
+            سحب وإفلات ({dragOffset.xPercent}%, {dragOffset.yPercent}%)
+          </span>
+        ) : null}
+        {cfg.showTitle && cfg.customTitle.trim() ? (
+          <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
+        ) : null}
+      </div>
+
+      {/* Compact arrow-key / nudge pad shown only in customize mode so the logo stays under z-20 controls */}
+      {isCustomizeActive && canMove ? (
+        <div
+          dir="rtl"
+          className="fixed bottom-4 end-4 z-30 flex flex-col items-center gap-1 rounded-lg border border-line bg-surface/95 p-2 shadow-lg backdrop-blur-xs"
         >
-          <Move className="size-3" />
-          سحب وإفلات
-        </span>
+          <span className="text-[10px] font-bold text-ink-2">
+            تحريك اللوجو ({dragOffset.xPercent}%, {dragOffset.yPercent}%)
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => nudgeOffset(0, -5)}
+              title="لأعلى"
+              className="inline-flex size-7 items-center justify-center rounded border border-line bg-surface-2 hover:bg-surface"
+            >
+              <ArrowUp className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => nudgeOffset(0, 5)}
+              title="لأسفل"
+              className="inline-flex size-7 items-center justify-center rounded border border-line bg-surface-2 hover:bg-surface"
+            >
+              <ArrowDown className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => nudgeOffset(-5, 0)}
+              title="يسار"
+              className="inline-flex size-7 items-center justify-center rounded border border-line bg-surface-2 hover:bg-surface"
+            >
+              <ArrowLeft className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => nudgeOffset(5, 0)}
+              title="يمين"
+              className="inline-flex size-7 items-center justify-center rounded border border-line bg-surface-2 hover:bg-surface"
+            >
+              <ArrowRight className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => commitOffset({ xPercent: 0, yPercent: 0 })}
+              title="توسيط"
+              className="rounded border border-line bg-surface-2 px-1.5 py-1 text-[10px] font-bold hover:bg-surface"
+            >
+              توسيط
+            </button>
+          </div>
+        </div>
       ) : null}
-      {cfg.showTitle && cfg.customTitle.trim() ? (
-        <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
-      ) : null}
-    </div>
+    </>
   );
 }
 
@@ -693,7 +793,7 @@ function LoginLogoSettingsComponent({
         <div>
           <h4 className="font-bold text-ink">إعدادات شعار شاشة تسجيل الدخول</h4>
           <p className="text-xs text-ink-2">
-            تحكم في شكل وحجم ومكان اللوجو (سحب وإفلات حر على الشاشة كاملة بالماوس أو اللمس).
+            تحكم في شكل وحجم ومكان اللوجو (سحب وإفلات حر أو أسهم في وضع التخصيص).
           </p>
         </div>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -916,10 +1016,10 @@ function LoginLogoSettingsComponent({
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "لوجو شاشة تسجيل الدخول",
-  version: "1.2.1",
+  version: "1.3.0",
   author: "Internal POS Plugin",
   description:
-    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر على الشاشة ووضع ملء الشاشة في الخلفية.",
+    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر، تحريك بالأسهم، ووضع ملء الشاشة في الخلفية.",
   defaultEnabled: false,
   slots: ["login.logo"],
   defaultSettings: { ...DEFAULT_LOGIN_LOGO_SETTINGS },
