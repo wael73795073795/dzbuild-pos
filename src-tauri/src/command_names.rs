@@ -29,6 +29,7 @@ pub const COMMANDS: &[&str] = &[
     "users_update",
     "users_set_pin",
     "users_deactivate",
+    "users_delete",
     "roles_list",
     "roles_catalog",
     "roles_create",
