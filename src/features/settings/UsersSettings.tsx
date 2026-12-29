@@ -394,20 +394,29 @@ async function fileToAvatarDataUrl(file: File, maxSize = 256): Promise<string> {
     const sx = (width - side) / 2;
     const sy = (height - side) / 2;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = maxSize;
-    canvas.height = maxSize;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return await readFileAsDataUrl(file);
+    const candidates = [
+      { size: maxSize, quality: 0.84 },
+      { size: 192, quality: 0.76 },
+      { size: 144, quality: 0.68 },
+    ];
+    let best = "";
+    for (const c of candidates) {
+      const canvas = document.createElement("canvas");
+      canvas.width = c.size;
+      canvas.height = c.size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) break;
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, c.size, c.size);
+      try {
+        const url = canvas.toDataURL("image/jpeg", c.quality);
+        best = url;
+        if (url.length <= 90_000) return url;
+      } catch {
+        // try next candidate
+      }
     }
-
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
-    try {
-      return canvas.toDataURL("image/jpeg", 0.85);
-    } catch {
-      return await readFileAsDataUrl(file);
-    }
+    if (best) return best;
+    return await readFileAsDataUrl(file);
   } catch {
     return await readFileAsDataUrl(file);
   } finally {
