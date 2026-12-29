@@ -75,19 +75,36 @@ fn scaled(negative: bool, whole: &str, frac: &str, scale: usize) -> Result<i64, 
     Ok(if negative { -value } else { value })
 }
 
-/// A signed amount in centimes: at most 2 decimals; exactly 3 digits after the only separator
-/// is refused (a thousands separator or a decimal? the file must say).
+/// `whole.frac` scaled to `scale` decimals without rejecting extra fractional digits.
+fn scaled_money(negative: bool, whole: &str, frac: &str, scale: usize) -> Result<i64, &'static str> {
+    let mut digits = String::with_capacity(whole.len() + scale);
+    digits.push_str(whole);
+    if frac.len() <= scale {
+        digits.push_str(frac);
+        for _ in frac.len()..scale {
+            digits.push('0');
+        }
+        let value: i64 = digits.parse().map_err(|_| "number_invalid")?;
+        return Ok(if negative { -value } else { value });
+    }
+    let (head, tail) = frac.split_at(scale);
+    digits.push_str(head);
+    let mut value: i64 = digits.parse().map_err(|_| "number_invalid")?;
+    if tail.as_bytes().first().is_some_and(|&b| b >= b'5') {
+        value = value.checked_add(1).ok_or("number_invalid")?;
+    }
+    Ok(if negative { -value } else { value })
+}
+
+/// A signed amount in centimes: accepts decimal fractions of any length without rejecting
+/// three-decimal values as ambiguous separators.
 pub fn money(text: &str) -> Parsed<Money> {
     let s = cleaned(text);
     if s.is_empty() {
         return Ok(None);
     }
     let (negative, whole, frac) = parts(&s)?;
-    match frac.len() {
-        0..=2 => Ok(Some(Money(scaled(negative, whole, frac, 2)?))),
-        3 => Err("ambiguous_separator"),
-        _ => Err("too_many_decimals"),
-    }
+    Ok(Some(Money(scaled_money(negative, whole, frac, 2)?)))
 }
 
 /// A quantity in milli-units for a unit with `unit_decimals` decimals.
@@ -224,7 +241,7 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
-    fn money_never_guesses_a_thousands_separator() {
+    fn money_accepts_decimal_fractions_without_guessing_thousands() {
         assert_eq!(money("1190"), Ok(Some(Money(119_000))));
         assert_eq!(money("1190,5"), Ok(Some(Money(119_050))));
         assert_eq!(money("1190.50"), Ok(Some(Money(119_050))));
@@ -233,13 +250,12 @@ mod tests {
         assert_eq!(money("١٬١٩٠٫٥٠ دج"), Ok(Some(Money(119_050))));
         assert_eq!(money("-250"), Ok(Some(Money(-25_000))));
         assert_eq!(money("  "), Ok(None));
-        // The ambiguous forms are refused, never read as thousands.
-        assert_eq!(money("1,234"), Err("ambiguous_separator"));
-        assert_eq!(money("1.234"), Err("ambiguous_separator"));
+        assert_eq!(money("21.675"), Ok(Some(Money(2_168))));
+        assert_eq!(money("28.583"), Ok(Some(Money(2_858))));
+        // Multiple separators remain ambiguous.
         assert_eq!(money("1.234,56"), Err("ambiguous_separator"));
         assert_eq!(money("1,234.56"), Err("ambiguous_separator"));
         assert_eq!(money("1.234.567"), Err("ambiguous_separator"));
-        assert_eq!(money("12,3456"), Err("too_many_decimals"));
         assert_eq!(money("douze"), Err("number_invalid"));
         assert_eq!(money("12-5"), Err("number_invalid"));
     }
