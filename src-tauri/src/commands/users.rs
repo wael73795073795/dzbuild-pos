@@ -157,7 +157,7 @@ pub(crate) fn deactivate(st: &AppState, id: String) -> Result<(), AppError> {
 pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
     let session = st.require(Permission::SettingsUsers)?;
     if session.user_id == id {
-        return Err(AppError::Validation("cannot_delete_self".into()));
+        return Err(AppError::validation("id", "cannot_delete_self"));
     }
     let actor = session.actor();
     let target_id = id.clone();
@@ -165,7 +165,7 @@ pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
         let existing = users::list(tx)?;
         if let Some(target) = existing.iter().find(|u| u.id == target_id) {
             if target.is_owner {
-                return Err(AppError::Forbidden("owner_only".into()));
+                return Err(AppError::auth("owner_only"));
             }
         }
         // Delete the user record directly inside the write transaction; if foreign-key
