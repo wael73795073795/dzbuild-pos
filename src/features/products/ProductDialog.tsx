@@ -56,6 +56,52 @@ import { VariantsDialog, VariantsPanel } from "./VariantsDialog";
 type Tab = "product" | "stock" | "extras" | "breaks" | "variants" | "jewel" | "medicine" | "grid";
 
 const POS_AVAILABILITY_STORAGE_KEY = "dzpos.products.pos_availability.v1";
+const EXACT_COST_STORAGE_KEY = "dzpos.products.exact_cost.v1";
+
+function normalizeCostInput(raw: string): string {
+  const cleaned = raw.replace(/،/g, ".").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot === -1) return cleaned;
+  return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
+}
+
+function readExactCost(productId: string | undefined): string | null {
+  if (!productId) return null;
+  try {
+    const raw = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const val = (parsed as Record<string, unknown>)[productId];
+    return typeof val === "string" && val.trim() !== "" ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function syncExactCostLocal(productId: string, rawCost: string): void {
+  if (!productId) return;
+  try {
+    const raw = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
+    const current = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const next: Record<string, string> = {};
+    if (current && typeof current === "object") {
+      for (const [k, v] of Object.entries(current)) {
+        if (typeof v === "string" && v.trim() !== "") next[k] = v.trim();
+      }
+    }
+    const cleaned = normalizeCostInput(rawCost).trim();
+    if (cleaned === "") {
+      delete next[productId];
+    } else {
+      next[productId] = cleaned;
+    }
+    window.localStorage?.setItem(EXACT_COST_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent("dzpos:exact-cost-updated", { detail: next }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function syncPosAvailabilityLocal(productId: string, availableAtTill: boolean): void {
   if (!productId) return;
@@ -74,6 +120,13 @@ function syncPosAvailabilityLocal(productId: string, availableAtTill: boolean): 
   } catch {
     // ignore storage errors
   }
+}
+
+function parseExactDecimalForHelper(raw: string): number | null {
+  const cleaned = normalizeCostInput(raw).trim();
+  if (!cleaned || cleaned === ".") return null;
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : parseAmount(raw);
 }
 
 /** Loads the lists the form needs first, so its default unit and VAT rate are real ones. */
@@ -150,9 +203,16 @@ function ProductEditor({
   // needs `products.price` (the backend keeps the stored ones otherwise, spec §4.5).
   const pricesLocked = product !== null && !can("products.price");
   const defaultRate = rates.find((r) => r.rateBp === 1_900)?.id ?? rates[0]?.id ?? "";
+  const initialValues: ProductForm = product
+    ? (() => {
+        const base = toForm(product, lang);
+        const exactCost = readExactCost(product.id);
+        return exactCost !== null ? { ...base, costPrice: exactCost } : base;
+      })()
+    : emptyForm(units[0]?.id ?? "", defaultRate);
   const { register, control, handleSubmit, formState, setValue } = useForm<ProductForm>({
     resolver: productResolver,
-    defaultValues: product ? toForm(product, lang) : emptyForm(units[0]?.id ?? "", defaultRate),
+    defaultValues: initialValues,
   });
   const [typedPrice, typedCost, taxRateId, typedPlu] = useWatch({
     control,
@@ -161,8 +221,9 @@ function ProductEditor({
   // PRD-074: only a product with a PLU has scale settings
   const scaleItems = useScaleItems(product !== null && product.plu !== null);
   const scaleValue = scale ?? scaleDraft(scaleItems.data?.find((item) => item.productId === product?.id));
-  // The margin helper needs a cost: the typed one, else the stored CMUP.
-  const helperCost = typedCost.trim() === "" ? (product?.costPrice ?? null) : parseAmount(typedCost);
+  // The margin helper needs a cost: the typed one (full precision), else the stored CMUP.
+  const helperCost =
+    typedCost.trim() === "" ? (product?.costPrice ?? null) : parseExactDecimalForHelper(typedCost);
   const err = (name: keyof ProductForm) => {
     const message = formState.errors[name]?.message;
     return typeof message === "string" ? t(message) : undefined;
@@ -172,7 +233,8 @@ function ProductEditor({
     return typeof message === "string" ? t(message) : undefined;
   };
   const submit = handleSubmit((values) => {
-    const input = toInput(values, product);
+    const cleanedCost = normalizeCostInput(values.costPrice ?? "");
+    const input = toInput({ ...values, costPrice: cleanedCost }, product);
     if (product) {
       update.mutate(
         { id: product.id, input },
@@ -180,6 +242,7 @@ function ProductEditor({
           // the scale settings need the PLU this save stored
           onSuccess: () => {
             syncPosAvailabilityLocal(product.id, Boolean(values.availableAtTill));
+            syncExactCostLocal(product.id, cleanedCost);
             if (scale !== null && input.plu !== null) {
               setScale.mutate({ productId: product.id, input: scaleInput(scale) }, { onSuccess: onClose });
             } else onClose();
@@ -195,6 +258,7 @@ function ProductEditor({
               : "";
           if (createdId) {
             syncPosAvailabilityLocal(createdId, Boolean(values.availableAtTill));
+            syncExactCostLocal(createdId, cleanedCost);
           }
           onClose();
         },
@@ -504,7 +568,18 @@ function ProductEditor({
                     name="costPrice"
                     control={control}
                     render={({ field }) => (
-                      <NumericInput id="p-cost" value={field.value} onValueChange={field.onChange} />
+                      <Input
+                        id="p-cost"
+                        type="text"
+                        inputMode="decimal"
+                        dir="ltr"
+                        className="font-mono tabular-nums"
+                        value={field.value}
+                        onChange={(e) => field.onChange(normalizeCostInput(e.target.value))}
+                        onBlur={field.onBlur}
+                        name={field.name}
+                        ref={field.ref}
+                      />
                     )}
                   />
                 </Field>

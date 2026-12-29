@@ -7,7 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useCategories, useTaxRates } from "@/lib/ipc/catalog";
-import { useBulkEdit } from "@/lib/ipc/product-extras";
+import { useBulkEdit, useRestoreProduct } from "@/lib/ipc/product-extras";
 import type { BulkEdit } from "@/lib/ipc/types";
 import { localizedName } from "@/lib/names";
 import { parseQtyOrZero } from "@/lib/numeric";
@@ -53,12 +53,36 @@ export function BulkEditDialog({ productIds, onClose }: { productIds: string[]; 
   const categories = (useCategories().data ?? []).filter((c) => !c.archived);
   const rates = (useTaxRates().data ?? []).filter((r) => r.active);
   const edit = useBulkEdit();
+  const restore = useRestoreProduct();
+  const [restoring, setRestoring] = useState(false);
   const [categoryId, setCategoryId] = useState("");
   const [taxRateId, setTaxRateId] = useState("");
   const [till, setTill] = useState<TillChoice>("");
   const [minStock, setMinStock] = useState("");
   const [invalidMin, setInvalidMin] = useState(false);
   const nothing = categoryId === "" && taxRateId === "" && till === "" && minStock.trim() === "";
+
+  const restoreSelected = async () => {
+    if (productIds.length === 0 || restoring) return;
+    setRestoring(true);
+    try {
+      for (const productId of productIds) {
+        await restore.mutateAsync(productId);
+      }
+      syncBulkPosAvailability(productIds, true);
+      toast.success(
+        t("products:bulkEdit.restored", {
+          defaultValue: "تمت إعادة تفعيل البيع لـ {{count}} صنف",
+          count: productIds.length,
+        }),
+      );
+      onClose();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   const save = () => {
     const min = minStock.trim() === "" ? null : parseQtyOrZero(minStock, 3);
@@ -104,10 +128,19 @@ export function BulkEditDialog({ productIds, onClose }: { productIds: string[]; 
       description={t("products:bulkEdit.hint")}
       footer={
         <>
+          <Button
+            variant="outline"
+            disabled={productIds.length === 0 || restoring || edit.isPending}
+            onClick={() => void restoreSelected()}
+          >
+            {t("products:bulkEdit.restoreSelected", {
+              defaultValue: "إعادة تفعيل البيع للمحدد",
+            })}
+          </Button>
           <Button variant="outline" onClick={onClose}>
             {t("common:actions.cancel")}
           </Button>
-          <Button variant="primary" disabled={nothing || edit.isPending} onClick={save}>
+          <Button variant="primary" disabled={nothing || edit.isPending || restoring} onClick={save}>
             {t("products:bulkEdit.save")}
           </Button>
         </>

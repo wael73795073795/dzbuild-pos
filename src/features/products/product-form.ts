@@ -19,10 +19,46 @@ function isEditableKind(kind: ProductKind): kind is EditableKind {
   return (EDITABLE_KINDS as readonly ProductKind[]).includes(kind);
 }
 
+const EXACT_COST_STORAGE_KEY = "dzpos.products.exact_cost.v1";
+
+function normalizeCostString(raw: string): string {
+  const cleaned = raw.replace(/،/g, ".").replace(/,/g, ".").replace(/[^0-9.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot === -1) return cleaned;
+  return cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "");
+}
+
+function readExactCostForProduct(productId: string | undefined): string | null {
+  if (!productId || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage?.getItem(EXACT_COST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const val = (parsed as Record<string, unknown>)[productId];
+    return typeof val === "string" && val.trim() !== "" ? normalizeCostString(val.trim()) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCostAmount(raw: string): number | null {
+  const cleaned = normalizeCostString(raw).trim();
+  if (!cleaned || cleaned === ".") return null;
+  if (/^\d+(\.\d+)?$/.test(cleaned)) {
+    const n = Number.parseFloat(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return parseAmount(raw);
+}
+
 const amount = z.string().refine((v) => parseAmount(v) !== null, "validation:amountFormat");
 const optionalAmount = z
   .string()
   .refine((v) => v.trim() === "" || parseAmount(v) !== null, "validation:amountFormat");
+const optionalCostAmount = z
+  .string()
+  .refine((v) => v.trim() === "" || parseCostAmount(v) !== null, "validation:amountFormat");
 
 export const productSchema = z.object({
   nameAr: z.string().max(120, "validation:tooLong"),
@@ -34,7 +70,7 @@ export const productSchema = z.object({
   taxRateId: z.string().min(1, "validation:required"),
   kind: z.enum(EDITABLE_KINDS),
   sellPrice: amount,
-  costPrice: optionalAmount,
+  costPrice: optionalCostAmount,
   minStock: z.string().refine((v) => v.trim() === "" || parseQty(v, 3) !== null, "validation:qtyFormat"),
   trackStock: z.boolean(),
   allowNegativeStock: z.boolean(),
@@ -88,6 +124,7 @@ export function emptyForm(unitId: string, taxRateId: string): ProductForm {
 }
 
 export function toForm(p: Product, lang: Lang): ProductForm {
+  const exactCost = readExactCostForProduct(p.id);
   return {
     nameAr: p.nameAr,
     nameFr: p.nameFr,
@@ -98,7 +135,7 @@ export function toForm(p: Product, lang: Lang): ProductForm {
     taxRateId: p.taxRateId,
     kind: isEditableKind(p.kind) ? p.kind : "simple",
     sellPrice: formatAmountInput(p.sellPrice, lang),
-    costPrice: formatAmountInput(p.costPrice, lang),
+    costPrice: exactCost !== null ? exactCost : formatAmountInput(p.costPrice, lang),
     minStock: p.minStock === 0 ? "" : formatQty(p.minStock, lang),
     trackStock: p.trackStock,
     allowNegativeStock: p.allowNegativeStock,
@@ -122,6 +159,7 @@ export function toInput(v: ProductForm, existing: Product | null): ProductInput 
   });
   const others = (existing?.barcodes ?? []).slice(1);
   const kind: ProductKind = existing && !canEditKind(existing) ? existing.kind : v.kind;
+  const parsedCost = v.costPrice.trim() === "" ? null : parseCostAmount(v.costPrice);
   return {
     reference: v.reference.trim() === "" ? null : v.reference.trim(),
     nameAr: v.nameAr.trim(),
@@ -133,7 +171,7 @@ export function toInput(v: ProductForm, existing: Product | null): ProductInput 
     kind,
     parentId: existing?.parentId ?? null,
     sellPrice: parseAmount(v.sellPrice) ?? 0,
-    costPrice: v.costPrice.trim() === "" ? (existing?.costPrice ?? 0) : (parseAmount(v.costPrice) ?? 0),
+    costPrice: parsedCost === null ? (existing?.costPrice ?? 0) : parsedCost,
     minStock: v.minStock.trim() === "" ? 0 : (parseQty(v.minStock, 3) ?? 0),
     trackStock: kind === "service" ? false : v.trackStock,
     allowNegativeStock: v.allowNegativeStock,
