@@ -10,7 +10,8 @@ function clean(text: string, kind: Kind): string {
   const normal = normalizeDigits(text).replace(/\./g, ",");
   if (kind === "integer") return normal.replace(/\D/g, "");
   const [whole = "", ...rest] = normal.replace(/[^\d,]/g, "").split(",");
-  return rest.length === 0 ? whole : `${whole},${rest.join("").slice(0, kind === "amount" ? 2 : 3)}`;
+  if (rest.length === 0) return whole;
+  return `${whole},${rest.join("")}`;
 }
 
 /** HW-022: keys arriving faster than a person types are a scanner's. They are dropped and the
