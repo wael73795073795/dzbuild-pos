@@ -593,14 +593,47 @@ function LoginLogoSettingsComponent({
     let payload: Record<string, unknown> = { ...normalized };
 
     if (normalized.logoDataUrl) {
-      const savedInIdb = await saveLogoToIndexedDb(normalized.logoDataUrl);
-      if (savedInIdb && normalized.logoDataUrl.length > 45_000) {
-        payload = {
-          ...normalized,
-          logoDataUrl: null,
-          logoAssetId: IDB_KEY,
-        };
+      const fileStub = new File([], "logo.png", { type: "image/png" });
+      let fitted = normalized.logoDataUrl;
+      const dims = [960, 720, 540, 384];
+      const qualities = [0.82, 0.72, 0.62];
+      for (const maxDim of dims) {
+        if (fitted.length <= 320_000) break;
+        fitted = await compressImageDataUrl(fileStub, fitted, maxDim);
+        if (fitted.length > 320_000 && typeof document !== "undefined") {
+          for (const q of qualities) {
+            const nextUrl = await new Promise<string>((resolve) => {
+              const img = new Image();
+              img.onload = () => {
+                const w = img.naturalWidth || img.width;
+                const h = img.naturalHeight || img.height;
+                if (!w || !h) return resolve(fitted);
+                const scale = Math.min(1, maxDim / Math.max(w, h));
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
+                const ctx = canvas.getContext("2d");
+                if (!ctx) return resolve(fitted);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                try {
+                  resolve(canvas.toDataURL("image/jpeg", q));
+                } catch {
+                  resolve(fitted);
+                }
+              };
+              img.onerror = () => resolve(fitted);
+              img.src = fitted;
+            });
+            fitted = nextUrl;
+            if (fitted.length <= 320_000) break;
+          }
+        }
       }
+      payload = {
+        ...normalized,
+        logoDataUrl: fitted,
+        logoAssetId: null,
+      };
     }
 
     try {
