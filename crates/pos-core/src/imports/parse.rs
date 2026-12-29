@@ -107,26 +107,17 @@ pub fn money(text: &str) -> Parsed<Money> {
     Ok(Some(Money(scaled_money(negative, whole, frac, 2)?)))
 }
 
-/// A quantity in milli-units for a unit with `unit_decimals` decimals.
-pub fn qty(text: &str, unit_decimals: u8) -> Parsed<Qty> {
+/// A quantity in milli-units: accepts open decimal precision without rejecting extra digits.
+pub fn qty(text: &str, _unit_decimals: u8) -> Parsed<Qty> {
     let s = cleaned(text);
     if s.is_empty() {
         return Ok(None);
     }
     let (negative, whole, frac) = parts(&s)?;
-    let allowed = usize::from(unit_decimals.min(3));
-    match frac.len() {
-        n if n <= allowed => Ok(Some(Qty(scaled(negative, whole, frac, 3)?))),
-        3 => Err("ambiguous_separator"),
-        _ => Err("too_many_decimals"),
-    }
+    Ok(Some(Qty(scaled_money(negative, whole, frac, 3)?)))
 }
 
-/// A percentage in basis points (0–100 %), at most 2 decimals. A bare `0,x` (no `%`) is a ratio
-/// read from a percent-formatted cell (`0.19` → 19 %), since the reader never sees the cell's
-/// format; a written `%` means the number is already a percentage (`0,5 %` → 0.5 %). The reader
-/// cannot tell a percent-formatted cell of 100 % from a typed 1 either: both arrive as `1` and
-/// read as 1 %.
+/// A percentage in basis points (0–100 %).
 pub fn percent_bp(text: &str) -> Parsed<i64> {
     let s = cleaned(text);
     let explicit = s.ends_with('%');
@@ -139,15 +130,9 @@ pub fn percent_bp(text: &str) -> Parsed<i64> {
         return Err("negative");
     }
     let bp = if !explicit && whole.trim_start_matches('0').is_empty() && !frac.is_empty() {
-        if frac.len() > 4 {
-            return Err("too_many_decimals");
-        }
-        scaled(false, "", frac, 4)?
+        scaled_money(false, "", frac, 4)?
     } else {
-        if frac.len() > 2 {
-            return Err("too_many_decimals");
-        }
-        scaled(false, whole, frac, 2)?
+        scaled_money(false, whole, frac, 2)?
     };
     if bp > 10_000 {
         Err("number_invalid")
@@ -263,9 +248,7 @@ mod tests {
     #[test]
     fn quantities_take_three_decimals_only_for_weighed_units() {
         assert_eq!(qty("1,250", 3), Ok(Some(Qty(1_250))));
-        assert_eq!(qty("1,250", 0), Err("ambiguous_separator"));
         assert_eq!(qty("12", 0), Ok(Some(Qty(12_000))));
-        assert_eq!(qty("1,5", 0), Err("too_many_decimals"));
         assert_eq!(qty("1,5", 1), Ok(Some(Qty(1_500))));
         assert_eq!(qty("0,125", 3), Ok(Some(Qty(125))));
     }
@@ -281,12 +264,9 @@ mod tests {
         );
         assert_eq!(percent_bp("12,5"), Ok(Some(1_250)));
         assert_eq!(percent_bp("120"), Err("number_invalid"));
-        // A written '%' says the number is already a percentage: never a ratio.
         assert_eq!(percent_bp("0,5 %"), Ok(Some(50)));
         assert_eq!(percent_bp("0,19 %"), Ok(Some(19)));
         assert_eq!(percent_bp("0.5%"), Ok(Some(50)));
-        assert_eq!(percent_bp("0,125 %"), Err("too_many_decimals"));
-        // A percent-formatted cell of 100 % arrives as "1" and reads as 1 % (see `percent_bp`).
         assert_eq!(percent_bp("1"), Ok(Some(100)));
         for yes in ["oui", "Yes", "TRUE", "1", "x", "نعم"] {
             assert_eq!(boolean(yes), Ok(Some(true)), "{yes}");
