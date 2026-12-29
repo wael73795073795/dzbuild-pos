@@ -324,17 +324,82 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     };
   }, [cfg.logoDataUrl, cfg.logoAssetId]);
 
+  const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
+  const isCustomizeActive =
+    Boolean(host.customizeMode?.active) && host.customizeMode?.pluginId === plugin.definition.id;
+
+  // Global window drag listeners so dragging works smoothly even if the logo sits underneath
+  // login form controls or fullscreen background mode.
+  useEffect(() => {
+    if (!isDragging || !canDrag) return;
+
+    const handleWindowMove = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st) return;
+      const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
+      const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
+      const nextOffset: LoginLogoOffset = {
+        xPercent: Math.max(-95, Math.min(95, Math.round(st.origX + dxPct))),
+        yPercent: Math.max(-95, Math.min(95, Math.round(st.origY + dyPct))),
+      };
+      latestOffsetRef.current = nextOffset;
+      setDragOffset(nextOffset);
+    };
+
+    const finishWindowDrag = () => {
+      if (!dragStateRef.current) return;
+      const finalOffset = { ...latestOffsetRef.current };
+      dragStateRef.current = null;
+      setIsDragging(false);
+      if (
+        finalOffset.xPercent === cfg.offset.xPercent &&
+        finalOffset.yPercent === cfg.offset.yPercent
+      ) {
+        return;
+      }
+      try {
+        host.updatePluginSettings(plugin.definition.id, {
+          offset: finalOffset,
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("pointermove", handleWindowMove);
+    window.addEventListener("pointerup", finishWindowDrag);
+    window.addEventListener("pointercancel", finishWindowDrag);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowMove);
+      window.removeEventListener("pointerup", finishWindowDrag);
+      window.removeEventListener("pointercancel", finishWindowDrag);
+    };
+  }, [isDragging, canDrag, cfg.offset.xPercent, cfg.offset.yPercent, host, plugin.definition.id]);
+
   if (!resolvedSrc) {
     return null;
   }
 
   const opacity = Math.max(0.05, Math.min(1, cfg.opacityPercent / 100));
-  const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
-  const isCustomizeActive =
-    Boolean(host.customizeMode?.active) && host.customizeMode?.pluginId === plugin.definition.id;
 
-  // Fullscreen background mode: spans 100% of the viewport behind all login form controls.
+  const startDragFromPointer = (clientX: number, clientY: number) => {
+    if (!canDrag) return;
+    setIsDragging(true);
+    dragStateRef.current = {
+      startX: clientX,
+      startY: clientY,
+      origX: latestOffsetRef.current.xPercent,
+      origY: latestOffsetRef.current.yPercent,
+    };
+  };
+
+  // Fullscreen background mode: always under login controls (z-index: 0).
   if (cfg.shape === "fullscreen") {
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
+    const viewportH = typeof window !== "undefined" ? window.innerHeight : 700;
+    const translateX = (dragOffset.xPercent / 100) * viewportW;
+    const translateY = (dragOffset.yPercent / 100) * viewportH;
+
     return (
       <div
         aria-hidden="true"
@@ -358,7 +423,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
             width: "100%",
             height: "100%",
             objectFit: cfg.fitMode === "contain" ? "contain" : "cover",
-            transform: cfg.scalePercent !== 100 ? `scale(${cfg.scalePercent / 100})` : undefined,
+            transform: `translate3d(${Math.round(translateX)}px, ${Math.round(translateY)}px, 0) scale(${cfg.scalePercent / 100})`,
           }}
           className="max-w-none"
         />
@@ -395,49 +460,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     if (!canDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDragging(true);
-    dragStateRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: latestOffsetRef.current.xPercent,
-      origY: latestOffsetRef.current.yPercent,
-    };
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!canDrag) return;
-    const st = dragStateRef.current;
-    if (!st) return;
-    const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
-    const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
-    // Allow full-screen dragging across all four quadrants without locking to the right quadrant.
-    const nextOffset: LoginLogoOffset = {
-      xPercent: Math.max(-95, Math.min(95, Math.round(st.origX + dxPct))),
-      yPercent: Math.max(-95, Math.min(95, Math.round(st.origY + dyPct))),
-    };
-    latestOffsetRef.current = nextOffset;
-    setDragOffset(nextOffset);
-  };
-
-  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragStateRef.current) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    const finalOffset = { ...latestOffsetRef.current };
-    dragStateRef.current = null;
-    setIsDragging(false);
-    if (finalOffset.xPercent === cfg.offset.xPercent && finalOffset.yPercent === cfg.offset.yPercent) {
-      return;
-    }
-    try {
-      host.updatePluginSettings(plugin.definition.id, {
-        offset: finalOffset,
-      });
-    } catch {
-      // ignore
-    }
+    startDragFromPointer(e.clientX, e.clientY);
   };
 
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
@@ -445,18 +468,15 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const translateX = (dragOffset.xPercent / 100) * viewportW;
   const translateY = (dragOffset.yPercent / 100) * viewportH;
 
-  // Keep the logo behind login form controls by default (z-index: 0),
-  // and only lift it when explicitly in customize/drag mode.
-  const layerZIndex = isCustomizeActive || isDragging ? 40 : 0;
+  // Always keep the logo under the login controls (z-index: 0), while allowing
+  // pointer events when customize mode is active or on the logo itself.
+  const layerZIndex = 0;
 
   return (
     <div
       data-plugin-id={plugin.definition.id}
       data-login-logo-mode={cfg.shape}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
       title={canDrag ? "اسحب وأفلت اللوجو في أي مكان على الشاشة" : undefined}
       style={{
         position: "fixed",
@@ -488,7 +508,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       {canDrag ? (
         <span
           className={`pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/95 px-2 py-0.5 text-[11px] font-semibold text-ink-2 shadow transition-opacity ${
-            isDragging ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+            isDragging || isCustomizeActive ? "opacity-100" : "opacity-0 group-hover:opacity-100"
           }`}
         >
           <Move className="size-3" />
@@ -896,7 +916,7 @@ function LoginLogoSettingsComponent({
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "لوجو شاشة تسجيل الدخول",
-  version: "1.2.0",
+  version: "1.2.1",
   author: "Internal POS Plugin",
   description:
     "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر على الشاشة ووضع ملء الشاشة في الخلفية.",
