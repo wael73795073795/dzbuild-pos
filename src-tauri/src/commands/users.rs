@@ -174,16 +174,35 @@ pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
             return Err(AppError::auth("owner_only"));
         }
 
-        // Clean optional non-history references if SQLite foreign keys block hard delete.
-        // Never touch sales/shifts/audit history; if FK constraints still reject deletion,
-        // deactivate the account cleanly as a safe fallback.
+        // Isolate hard delete in a savepoint so a FK failure never poisons `tx`.
+        let _ = tx.execute_batch("SAVEPOINT delete_user_sp;");
         let _ = tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&target_id]);
         let _ = tx.execute("DELETE FROM sessions WHERE user_id = ?1", [&target_id]);
+        let _ = tx.execute("DELETE FROM user_roles WHERE user_id = ?1", [&target_id]);
+        let _ = tx.execute("DELETE FROM user_permissions WHERE user_id = ?1", [&target_id]);
 
         match tx.execute("DELETE FROM users WHERE id = ?1", [&target_id]) {
-            Ok(affected) if affected > 0 => Ok(()),
-            Ok(_) => Err(AppError::validation("id", "not_found")),
-            Err(_) => users::deactivate(tx, &actor, &target_id),
+            Ok(affected) if affected > 0 => {
+                let _ = tx.execute_batch("RELEASE SAVEPOINT delete_user_sp;");
+                Ok(())
+            }
+            Ok(_) => {
+                let _ = tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT delete_user_sp; RELEASE SAVEPOINT delete_user_sp;",
+                );
+                Err(AppError::validation("id", "not_found"))
+            }
+            Err(err) => {
+                tracing::warn!(
+                    user_id = %target_id,
+                    error = %err,
+                    "hard delete blocked; falling back to deactivate"
+                );
+                let _ = tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT delete_user_sp; RELEASE SAVEPOINT delete_user_sp;",
+                );
+                users::deactivate(tx, &actor, &target_id)
+            }
         }
     })?;
     refreshed(st, ())
