@@ -899,6 +899,16 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   const lines = useCart((s) => s.lines);
   const priced = usePricedLines(lines, preview);
   const selected = useCart((s) => s.selected);
+  const lastSelectedRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (selected !== null && lines[selected]) {
+      lastSelectedRef.current = selected;
+    } else if (lines.length === 0) {
+      lastSelectedRef.current = null;
+    } else if (lastSelectedRef.current !== null && lastSelectedRef.current >= lines.length) {
+      lastSelectedRef.current = lines.length - 1;
+    }
+  }, [lines, selected]);
   const multiplier = useCart((s) => s.multiplier);
   const lastScan = useCart((s) => s.lastScan);
   const exchange = useCart((s) => s.exchange);
@@ -1752,10 +1762,17 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       const inInput = Boolean(target?.closest("input, textarea, select, [contenteditable='true']"));
 
       if (event.key === "Delete" && !inInput) {
-        const currentSelected = useCart.getState().selected;
-        if (currentSelected === null || !useCart.getState().lines[currentSelected]) return;
+        const st = useCart.getState();
+        const rawSel = st.selected ?? lastSelectedRef.current;
+        const targetIndex =
+          rawSel !== null && st.lines[rawSel]
+            ? rawSel
+            : st.lines.length > 0
+              ? st.lines.length - 1
+              : null;
+        if (targetIndex === null) return;
         event.preventDefault();
-        void voidLine(currentSelected);
+        void voidLine(targetIndex);
         return;
       }
 
@@ -1880,7 +1897,15 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   };
 
   void priced;
-  const selectedLine = selected !== null ? lines[selected] : undefined;
+  const effectiveSelectedIndex =
+    selected !== null && lines[selected]
+      ? selected
+      : lastSelectedRef.current !== null && lines[lastSelectedRef.current]
+        ? lastSelectedRef.current
+        : lines.length > 0
+          ? lines.length - 1
+          : null;
+  const selectedLine = effectiveSelectedIndex !== null ? lines[effectiveSelectedIndex] : undefined;
   const selectedSubtotal =
     selectedLine !== undefined
       ? Math.round((selectedLine.display.price * selectedLine.line.qty) / 1_000)
@@ -2492,7 +2517,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     className={POS_3D_BTN}
                     disabled={approval.pending || quickBusy || isVoiding}
                     onClick={() => {
-                      if (selected !== null) void voidLine(selected);
+                      if (effectiveSelectedIndex !== null) void voidLine(effectiveSelectedIndex);
                     }}
                     shortcut="Delete"
                     shortcutLabel="Delete"
@@ -2742,6 +2767,48 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                   />
                 ) : null}
               </div>
+
+              {posLayout.zones.products.hidden && lines.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedLine ? (
+                    <>
+                      <span className="max-w-44 truncate font-semibold text-ink">
+                        {selectedLine.display.name}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                          needsOwnerApproval ? "bg-warning-soft text-warning" : "bg-info-soft text-info",
+                        )}
+                      >
+                        {needsOwnerApproval ? "موافقة المالك" : "صلاحية مفعلة"}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        className={cn("h-7 px-2.5 text-xs", POS_3D_BTN)}
+                        disabled={approval.pending || quickBusy || isVoiding}
+                        onClick={() => {
+                          if (effectiveSelectedIndex !== null) void voidLine(effectiveSelectedIndex);
+                        }}
+                      >
+                        {isVoiding ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : <Trash2 aria-hidden className="size-3.5" />}
+                        حذف
+                      </Button>
+                    </>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="danger"
+                    className={cn("h-7 px-2.5 text-xs", POS_3D_BTN)}
+                    disabled={approval.pending || quickBusy || isCancelling}
+                    onClick={() => void cancelSale()}
+                  >
+                    {isCancelling ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : <X aria-hidden className="size-3.5" />}
+                    إلغاء عملية البيع
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
