@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
 import { commands } from "./client";
 import { qk } from "./keys";
 import type { NewUser, RoleInput, UserUpdate } from "./types";
@@ -46,32 +45,6 @@ export function useSetUserPin() {
 export function useDeactivateUser() {
   const invalidate = useInvalidatePeople();
   return useMutation({ mutationFn: (id: string) => commands.usersDeactivate(id), onSuccess: invalidate });
-}
-
-export function useDeleteUser() {
-  const invalidate = useInvalidatePeople();
-  return useMutation({
-    mutationFn: async (id: string) => {
-      const cmd = commands as unknown as {
-        usersDelete?: (id: string) => Promise<unknown>;
-        deleteUser?: (id: string) => Promise<unknown>;
-      };
-      if (typeof cmd.usersDelete === "function") {
-        await cmd.usersDelete(id);
-        return;
-      }
-      if (typeof cmd.deleteUser === "function") {
-        await cmd.deleteUser(id);
-        return;
-      }
-      try {
-        await invoke("users_delete", { id });
-      } catch {
-        await invoke("plugin:commands|users_delete", { id }).catch(() => invoke("delete_user", { id }));
-      }
-    },
-    onSuccess: invalidate,
-  });
 }
 
 export function useCreateRole() {
