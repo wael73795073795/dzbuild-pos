@@ -33,6 +33,7 @@ import { usePackState } from "@/lib/ipc/pack-state";
 import type { Permission, Session } from "@/lib/ipc/types";
 import { ariaKey, keyLabel } from "@/lib/key-map";
 import { localizedName } from "@/lib/names";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import {
   getAllRegisteredPlugins,
   hasPluginPermission,
@@ -66,6 +67,8 @@ export interface PosMenuIconsPluginSettings {
   defaultShape: PosCardShape;
   defaultScalePercent: number;
   viewMode: PosMenuViewMode;
+  freeMode?: boolean;
+  spacingPx?: number;
   pinned: boolean;
 }
 
@@ -76,74 +79,21 @@ interface CardPalette {
 }
 
 const CARD_PALETTES: readonly CardPalette[] = [
-  {
-    iconBg: "rgba(56, 189, 248, 0.22)",
-    iconColor: "#38bdf8",
-    cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))",
-  },
-  {
-    iconBg: "rgba(52, 211, 153, 0.22)",
-    iconColor: "#34d399",
-    cardStyle: "linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.04))",
-  },
-  {
-    iconBg: "rgba(251, 191, 36, 0.22)",
-    iconColor: "#fbbf24",
-    cardStyle: "linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(245, 158, 11, 0.04))",
-  },
-  {
-    iconBg: "rgba(167, 139, 250, 0.22)",
-    iconColor: "#a78bfa",
-    cardStyle: "linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(139, 92, 246, 0.04))",
-  },
-  {
-    iconBg: "rgba(251, 113, 133, 0.22)",
-    iconColor: "#fb7185",
-    cardStyle: "linear-gradient(135deg, rgba(244, 63, 94, 0.16), rgba(244, 63, 94, 0.04))",
-  },
-  {
-    iconBg: "rgba(34, 211, 238, 0.22)",
-    iconColor: "#22d3ee",
-    cardStyle: "linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(6, 182, 212, 0.04))",
-  },
-  {
-    iconBg: "rgba(163, 230, 53, 0.22)",
-    iconColor: "#a3e635",
-    cardStyle: "linear-gradient(135deg, rgba(132, 204, 22, 0.16), rgba(132, 204, 22, 0.04))",
-  },
-  {
-    iconBg: "rgba(232, 121, 249, 0.22)",
-    iconColor: "#e879f9",
-    cardStyle: "linear-gradient(135deg, rgba(217, 70, 239, 0.16), rgba(217, 70, 239, 0.04))",
-  },
-  {
-    iconBg: "rgba(251, 146, 60, 0.22)",
-    iconColor: "#fb923c",
-    cardStyle: "linear-gradient(135deg, rgba(249, 115, 22, 0.16), rgba(249, 115, 22, 0.04))",
-  },
-  {
-    iconBg: "rgba(45, 212, 191, 0.22)",
-    iconColor: "#2dd4bf",
-    cardStyle: "linear-gradient(135deg, rgba(20, 184, 166, 0.16), rgba(20, 184, 166, 0.04))",
-  },
-  {
-    iconBg: "rgba(129, 140, 248, 0.22)",
-    iconColor: "#818cf8",
-    cardStyle: "linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.04))",
-  },
-  {
-    iconBg: "rgba(244, 114, 182, 0.22)",
-    iconColor: "#f472b6",
-    cardStyle: "linear-gradient(135deg, rgba(236, 72, 153, 0.16), rgba(236, 72, 153, 0.04))",
-  },
+  { iconBg: "rgba(56, 189, 248, 0.22)", iconColor: "#38bdf8", cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))" },
+  { iconBg: "rgba(52, 211, 153, 0.22)", iconColor: "#34d399", cardStyle: "linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.04))" },
+  { iconBg: "rgba(251, 191, 36, 0.22)", iconColor: "#fbbf24", cardStyle: "linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(245, 158, 11, 0.04))" },
+  { iconBg: "rgba(167, 139, 250, 0.22)", iconColor: "#a78bfa", cardStyle: "linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(139, 92, 246, 0.04))" },
+  { iconBg: "rgba(251, 113, 133, 0.22)", iconColor: "#fb7185", cardStyle: "linear-gradient(135deg, rgba(244, 63, 94, 0.16), rgba(244, 63, 94, 0.04))" },
+  { iconBg: "rgba(34, 211, 238, 0.22)", iconColor: "#22d3ee", cardStyle: "linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(6, 182, 212, 0.04))" },
+  { iconBg: "rgba(163, 230, 53, 0.22)", iconColor: "#a3e635", cardStyle: "linear-gradient(135deg, rgba(132, 204, 22, 0.16), rgba(132, 204, 22, 0.04))" },
+  { iconBg: "rgba(232, 121, 249, 0.22)", iconColor: "#e879f9", cardStyle: "linear-gradient(135deg, rgba(217, 70, 239, 0.16), rgba(217, 70, 239, 0.04))" },
+  { iconBg: "rgba(251, 146, 60, 0.22)", iconColor: "#fb923c", cardStyle: "linear-gradient(135deg, rgba(249, 115, 22, 0.16), rgba(249, 115, 22, 0.04))" },
+  { iconBg: "rgba(45, 212, 191, 0.22)", iconColor: "#2dd4bf", cardStyle: "linear-gradient(135deg, rgba(20, 184, 166, 0.16), rgba(20, 184, 166, 0.04))" },
+  { iconBg: "rgba(129, 140, 248, 0.22)", iconColor: "#818cf8", cardStyle: "linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.04))" },
+  { iconBg: "rgba(244, 114, 182, 0.22)", iconColor: "#f472b6", cardStyle: "linear-gradient(135deg, rgba(236, 72, 153, 0.16), rgba(236, 72, 153, 0.04))" },
 ];
 
-const FALLBACK_PALETTE: CardPalette = CARD_PALETTES[0] ?? {
-  iconBg: "rgba(56, 189, 248, 0.22)",
-  iconColor: "#38bdf8",
-  cardStyle: "linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(14, 165, 233, 0.04))",
-};
-
+const FALLBACK_PALETTE: CardPalette = CARD_PALETTES[0]!;
 const PLUGINS_CARD_PALETTE: CardPalette = {
   iconBg: "rgba(45, 212, 191, 0.22)",
   iconColor: "#2dd4bf",
@@ -195,10 +145,15 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
       ? Math.max(60, Math.min(220, Math.round(s.defaultScalePercent)))
       : 100;
   const viewMode: PosMenuViewMode =
-    s.viewMode === "grid_lg" || s.viewMode === "grid_xl" || s.viewMode === "list"
+    s.viewMode === "grid_lg" ||
+    s.viewMode === "grid_xl" ||
+    s.viewMode === "list" ||
+    s.viewMode === "details" ||
+    s.viewMode === "columns" ||
+    s.viewMode === "photos" ||
+    s.viewMode === "free"
       ? s.viewMode
       : "grid_md";
-  const pinned = Boolean(s.pinned);
 
   return {
     orderKeys,
@@ -206,7 +161,12 @@ function parseMenuPluginSettings(plugin: RegisteredPlugin | undefined): PosMenuI
     defaultShape,
     defaultScalePercent,
     viewMode,
-    pinned,
+    freeMode: Boolean(s.freeMode) || viewMode === "free",
+    spacingPx:
+      typeof s.spacingPx === "number" && Number.isFinite(s.spacingPx)
+        ? Math.max(0, Math.min(64, Math.round(s.spacingPx)))
+        : 16,
+    pinned: Boolean(s.pinned),
   };
 }
 
@@ -333,11 +293,14 @@ export function PosMenu({
   const persistSettings = (next: PosMenuIconsPluginSettings) => {
     if (!menuPlugin) return;
     updatePluginSettings(menuPlugin.definition.id, {
+      ...menuPlugin.state.settings,
       orderKeys: next.orderKeys,
       cardOverrides: next.cardOverrides,
       defaultShape: next.defaultShape,
       defaultScalePercent: next.defaultScalePercent,
       viewMode: next.viewMode,
+      freeMode: next.freeMode,
+      spacingPx: next.spacingPx,
       pinned: next.pinned,
     });
     refreshMenuPlugin();
@@ -366,10 +329,7 @@ export function PosMenu({
         ...pluginCfg,
         cardOverrides: {
           ...pluginCfg.cardOverrides,
-          [targetKey]: {
-            ...prevOverride,
-            customIconDataUrl: resolvedDataUrl,
-          },
+          [targetKey]: { ...prevOverride, customIconDataUrl: resolvedDataUrl },
         },
         pinned: false,
       });
@@ -383,10 +343,7 @@ export function PosMenu({
       ...pluginCfg,
       cardOverrides: {
         ...pluginCfg.cardOverrides,
-        [cardKey]: {
-          ...prevOverride,
-          shape,
-        },
+        [cardKey]: { ...prevOverride, shape },
       },
       pinned: false,
     });
@@ -415,21 +372,18 @@ export function PosMenu({
       ...pluginCfg,
       cardOverrides: {
         ...pluginCfg.cardOverrides,
-        [cardKey]: {
-          ...prevOverride,
-          fillCard: !prevOverride.fillCard,
-        },
+        [cardKey]: { ...prevOverride, fillCard: !prevOverride.fillCard },
       },
       pinned: false,
     });
   };
 
   const handleViewModeChange = (mode: PosMenuViewMode) => {
-    const nextScale =
-      mode === "grid_xl" ? 130 : mode === "grid_lg" ? 115 : 100;
+    const nextScale = mode === "grid_xl" ? 130 : mode === "grid_lg" ? 115 : 100;
     persistSettings({
       ...pluginCfg,
       viewMode: mode,
+      freeMode: mode === "free",
       defaultScalePercent: nextScale,
       pinned: false,
     });
@@ -441,14 +395,8 @@ export function PosMenu({
       pluginCfg.orderKeys.length > 0
         ? [...pluginCfg.orderKeys]
         : orderedShortcuts.map((e) => e.path);
-    if (!currentOrder.includes(routePath)) {
-      currentOrder.push(routePath);
-    }
-    persistSettings({
-      ...pluginCfg,
-      orderKeys: currentOrder,
-      pinned: false,
-    });
+    if (!currentOrder.includes(routePath)) currentOrder.push(routePath);
+    persistSettings({ ...pluginCfg, orderKeys: currentOrder, pinned: false });
     setPickerSlotIndex(null);
     setPlusSlotsCount((prev) => Math.max(prev, slotIdx + 2));
   };
@@ -458,6 +406,7 @@ export function PosMenu({
     persistSettings({
       ...pluginCfg,
       orderKeys: currentOrder,
+      freeMode: false,
       pinned: true,
     });
     setEditingCardKey(null);
@@ -513,24 +462,24 @@ export function PosMenu({
       ...pluginCfg,
       cardOverrides: {
         ...pluginCfg.cardOverrides,
-        [cardKey]: {
-          ...prevOverride,
-          posX: finalPos.x,
-          posY: finalPos.y,
-        },
+        [cardKey]: { ...prevOverride, posX: finalPos.x, posY: finalPos.y },
       },
       pinned: false,
     });
   };
 
   const containerLayoutClass =
-    isPluginActive && pluginCfg.viewMode === "list"
+    isPluginActive && (pluginCfg.viewMode === "list" || pluginCfg.viewMode === "details")
       ? "flex flex-col gap-3"
-      : isPluginActive && pluginCfg.viewMode === "grid_xl"
-        ? "grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-3"
-        : isPluginActive && pluginCfg.viewMode === "grid_lg"
-          ? "grid grid-cols-2 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
-          : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5";
+      : isPluginActive && pluginCfg.viewMode === "columns"
+        ? "grid grid-cols-3 gap-4"
+        : isPluginActive && pluginCfg.viewMode === "photos"
+          ? "grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4"
+          : isPluginActive && pluginCfg.viewMode === "grid_xl"
+            ? "grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-3"
+            : isPluginActive && pluginCfg.viewMode === "grid_lg"
+              ? "grid grid-cols-2 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
+              : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5";
 
   return (
     <div
@@ -556,6 +505,8 @@ export function PosMenu({
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
           <h2 className="text-lg font-bold text-ink">{t("nav:mainMenu")}</h2>
           <div className="relative flex flex-wrap items-center gap-2">
+            <PluginSlot slot="pos.topbar" />
+
             {isPluginActive ? (
               <>
                 <div className="relative">
@@ -624,7 +575,11 @@ export function PosMenu({
           </div>
         </div>
 
-        <div className={containerLayoutClass}>
+        <div
+          data-pos-menu-cards-grid="true"
+          style={isPluginActive ? { gap: `${pluginCfg.spacingPx}px` } : undefined}
+          className={containerLayoutClass}
+        >
           {orderedShortcuts.map((entry, idx) => {
             const label = t(entry.labelKey);
             const palette = CARD_PALETTES[idx % CARD_PALETTES.length] ?? FALLBACK_PALETTE;
@@ -663,6 +618,7 @@ export function PosMenu({
             return (
               <div
                 key={entry.path}
+                data-pos-card-key={entry.path}
                 onPointerDown={(e) => onCardPointerDown(e, entry.path)}
                 onPointerMove={(e) => onCardPointerMove(e, entry.path)}
                 onPointerUp={(e) => onCardPointerUp(e, entry.path)}
@@ -686,7 +642,7 @@ export function PosMenu({
                     minHeight: `${cardMinH}px`,
                   }}
                   className={`group relative flex w-full ${
-                    isPluginActive && pluginCfg.viewMode === "list"
+                    isPluginActive && (pluginCfg.viewMode === "list" || pluginCfg.viewMode === "details")
                       ? "flex-row items-center justify-start gap-4 px-5 py-3 text-start"
                       : "flex-col items-center justify-center gap-3 text-center"
                   } ${fillCard ? "overflow-hidden p-0" : "p-4"} border bg-surface shadow-sm transition-colors hover:bg-surface-2/80 ${cardShapeClass}`}
