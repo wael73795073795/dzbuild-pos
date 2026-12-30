@@ -3,15 +3,11 @@ import { toast } from "sonner";
 import { useSession } from "@/lib/ipc/auth";
 import {
   createPluginHostContext,
-  CUSTOMIZE_MODE_EVENT,
-  CUSTOMIZE_MODE_KEY,
   getAllRegisteredPlugins,
-  getPluginCustomizeMode,
   PLUGINS_CHANGED_EVENT,
 } from "@/lib/plugins/host";
 import type {
   LogoFitMode,
-  PluginCustomizeModeState,
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
@@ -125,13 +121,8 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
   const session = useSession().data ?? null;
   const lang = useLang();
   const [plugins, setPlugins] = useState<RegisteredPlugin[]>(() => getAllRegisteredPlugins());
-  const [customizeMode, setCustomizeMode] = useState<PluginCustomizeModeState>(() =>
-    getPluginCustomizeMode(),
-  );
-
   const reload = useCallback(() => {
     setPlugins(getAllRegisteredPlugins());
-    setCustomizeMode(getPluginCustomizeMode());
   }, []);
 
   useEffect(() => {
@@ -139,36 +130,23 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       if (
         e.key === "dzbuild_plugins_runtime_state_v1" ||
         e.key === "dzbuild_plugins_registry_v1" ||
-        e.key === "dzbuild_plugin_role_permissions_v1" ||
-        e.key === CUSTOMIZE_MODE_KEY
+        e.key === "dzbuild_plugin_role_permissions_v1"
       ) {
         reload();
       }
     };
     const onCustom = () => reload();
-    const onCustomizeEvent = (e: Event) => {
-      const detail = (e as CustomEvent<PluginCustomizeModeState>).detail;
-      if (detail && typeof detail === "object") {
-        setCustomizeMode(detail);
-      } else {
-        setCustomizeMode(getPluginCustomizeMode());
-      }
-      setPlugins(getAllRegisteredPlugins());
-    };
     window.addEventListener("storage", onStorage);
     window.addEventListener(PLUGINS_CHANGED_EVENT, onCustom);
-    window.addEventListener(CUSTOMIZE_MODE_EVENT, onCustomizeEvent);
     return () => {
       window.removeEventListener("storage", onStorage);
       window.removeEventListener(PLUGINS_CHANGED_EVENT, onCustom);
-      window.removeEventListener(CUSTOMIZE_MODE_EVENT, onCustomizeEvent);
     };
   }, [reload]);
 
   const host = createPluginHostContext({
     session,
     lang,
-    customizeMode,
     notify: (message, kind = "info") => {
       if (kind === "error") toast.error(message);
       else if (kind === "success") toast.success(message);
@@ -176,7 +154,6 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     },
     onPluginsUpdated: (nextPlugins) => {
       setPlugins(nextPlugins);
-      setCustomizeMode(getPluginCustomizeMode());
     },
   });
 
@@ -191,13 +168,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
   }
 
   return (
-    <div
-      className={
-        slot === "login.logo"
-          ? "pointer-events-none fixed inset-0 z-0"
-          : "inline-flex flex-wrap items-center gap-1.5"
-      }
-    >
+    <div className="inline-flex flex-wrap items-center gap-1.5">
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
         const Renderer =
