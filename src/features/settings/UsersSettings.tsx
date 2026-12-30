@@ -64,12 +64,19 @@ function readArchivedUserIds(): string[] {
   }
 }
 
+const ARCHIVED_USERS_UPDATED_EVENT = "dzbuild:archived-users-updated";
+
 function writeArchivedUserIds(ids: string[]): string[] {
   const unique = Array.from(new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0)));
   try {
     globalThis.localStorage?.setItem(ARCHIVED_USERS_STORAGE_KEY, JSON.stringify(unique));
   } catch {
     // Ignore storage errors
+  }
+  try {
+    window.dispatchEvent(new Event(ARCHIVED_USERS_UPDATED_EVENT));
+  } catch {
+    // Ignore event dispatch errors
   }
   return unique;
 }
