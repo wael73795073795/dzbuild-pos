@@ -85,10 +85,10 @@ const TOAST_SESSION_KEY = "dzbuild_pos_menu_icons_activated_toast";
 
 const EXPLORER_CSS = `
 @keyframes dzPosHoverBounce {
-  0%, 100% { transform: translateY(0) scaleY(1) scaleX(1); }
-  25% { transform: translateY(-12px) scaleY(1.05) scaleX(0.96); }
-  55% { transform: translateY(2px) scaleY(0.94) scaleX(1.05); }
-  80% { transform: translateY(-5px) scaleY(1.02) scaleX(0.98); }
+  0%, 100% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(-12px) scale(1.03); }
+  55% { transform: translateY(2px) scale(0.98); }
+  80% { transform: translateY(-5px) scale(1.01); }
 }
 @keyframes dzPosHoverSpin {
   0% { transform: rotate(0deg); }
@@ -117,13 +117,39 @@ const EXPLORER_CSS = `
   50% { opacity: 0.35; }
 }
 
-[data-pos-hover="bounceBall"]:hover { animation: dzPosHoverBounce 0.72s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
-[data-pos-hover="spin360"]:hover { animation: dzPosHoverSpin 0.75s cubic-bezier(0.22, 1, 0.36, 1) both; }
-[data-pos-hover="orbitSquare"]:hover { animation: dzPosHoverSquare 0.9s ease-in-out infinite; }
-[data-pos-hover="flipSide"]:hover { animation: dzPosHoverFlip 0.8s ease-in-out both; }
-[data-pos-hover="swingLR"]:hover { animation: dzPosHoverSwing 0.7s ease-in-out infinite; }
-[data-pos-hover="pulseFade"]:hover { animation: dzPosHoverFade 0.85s ease-in-out infinite; }
+[data-pos-hover="bounceBall"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="bounceBall"]:hover > button {
+  animation: dzPosHoverBounce 0.72s cubic-bezier(0.34, 1.56, 0.64, 1) both !important;
+}
+[data-pos-hover="spin360"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="spin360"]:hover > button {
+  animation: dzPosHoverSpin 0.75s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+[data-pos-hover="orbitSquare"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="orbitSquare"]:hover > button {
+  animation: dzPosHoverSquare 0.9s ease-in-out infinite !important;
+}
+[data-pos-hover="flipSide"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="flipSide"]:hover > button {
+  animation: dzPosHoverFlip 0.8s ease-in-out both !important;
+}
+[data-pos-hover="swingLR"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="swingLR"]:hover > button {
+  animation: dzPosHoverSwing 0.7s ease-in-out infinite !important;
+}
+[data-pos-hover="pulseFade"]:hover,
+[data-pos-menu-cards-grid] > div[data-pos-hover="pulseFade"]:hover > button {
+  animation: dzPosHoverFade 0.85s ease-in-out infinite !important;
+}
 
+html[data-pos-menu-layout="grid_md"] [data-pos-menu-cards-grid],
+html[data-pos-menu-layout="grid_lg"] [data-pos-menu-cards-grid],
+html[data-pos-menu-layout="grid_xl"] [data-pos-menu-cards-grid] {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(calc(180px * var(--pos-card-scale, 1)), 1fr)) !important;
+  gap: var(--pos-menu-gap, 16px) !important;
+  align-items: start !important;
+}
 html[data-pos-menu-layout="list"] [data-pos-menu-cards-grid] {
   display: flex !important;
   flex-direction: column !important;
@@ -137,23 +163,31 @@ html[data-pos-menu-layout="details"] [data-pos-menu-cards-grid] {
 html[data-pos-menu-layout="details"] [data-pos-menu-cards-grid] > div > button {
   flex-direction: row !important;
   justify-content: flex-start !important;
-  min-height: 68px !important;
+  min-height: calc(68px * var(--pos-card-scale, 1)) !important;
   padding-inline: 20px !important;
 }
 html[data-pos-menu-layout="columns"] [data-pos-menu-cards-grid] {
   display: grid !important;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  grid-template-columns: repeat(auto-fill, minmax(calc(240px * var(--pos-card-scale, 1)), 1fr)) !important;
   gap: var(--pos-menu-gap, 16px) !important;
+  align-items: start !important;
 }
 html[data-pos-menu-layout="photos"] [data-pos-menu-cards-grid] {
   display: grid !important;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)) !important;
+  grid-template-columns: repeat(auto-fill, minmax(calc(220px * var(--pos-card-scale, 1)), 1fr)) !important;
   gap: var(--pos-menu-gap, 16px) !important;
+  align-items: start !important;
 }
 html[data-pos-menu-free="true"] [data-pos-menu-cards-grid] {
   position: relative !important;
   min-height: 580px !important;
   display: block !important;
+}
+
+[data-pos-menu-cards-grid] > div > button {
+  width: 100% !important;
+  min-height: calc(136px * var(--pos-card-scale, 1)) !important;
+  padding: calc(14px * var(--pos-card-scale, 1)) !important;
 }
 
 .dz-pos-free-check {
@@ -180,18 +214,18 @@ html[data-pos-menu-free="true"] [data-pos-menu-cards-grid] {
 
 .dz-pos-modes-popover {
   position: fixed;
-  top: 64px;
-  inset-inline-end: 28px;
-  z-index: 95;
+  z-index: 120;
   width: 340px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
   border-radius: 14px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border: 1px solid rgba(148, 163, 184, 0.4);
   background: #1b2230;
   color: #f8fafc;
   padding: 14px;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
   direction: rtl;
+  overflow-y: auto;
 }
 `;
 
@@ -270,7 +304,7 @@ export function normalizePosMenuSettings(
     cardMotions,
     spacingPx:
       typeof s.spacingPx === "number" && Number.isFinite(s.spacingPx)
-        ? Math.max(0, Math.min(64, Math.round(s.spacingPx)))
+        ? Math.max(4, Math.min(64, Math.round(s.spacingPx)))
         : 16,
     selectedCardKeys: Array.isArray(s.selectedCardKeys)
       ? s.selectedCardKeys.filter((k): k is string => typeof k === "string")
@@ -300,7 +334,41 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   );
   const [liveCfg, setLiveCfg] = useState<PosMenuIconsPluginSettings>(cfg);
   const [open, setOpen] = useState(false);
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== "undefined" ? Math.max(16, window.innerWidth - 364) : 24,
+    y: 64,
+  }));
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const toastDoneRef = useRef(false);
+
+  const onPanelHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: panelPos.x,
+      origY: panelPos.y,
+    };
+  };
+
+  const onPanelHeaderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (!st) return;
+    const nextX = Math.max(8, Math.min(window.innerWidth - 350, st.origX + (e.clientX - st.startX)));
+    const nextY = Math.max(8, Math.min(window.innerHeight - 120, st.origY + (e.clientY - st.startY)));
+    setPanelPos({ x: Math.round(nextX), y: Math.round(nextY) });
+  };
+
+  const onPanelHeaderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragRef.current = null;
+  };
 
   useEffect(() => {
     setLiveCfg(cfg);
@@ -342,6 +410,7 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     html.setAttribute("data-pos-menu-layout", liveCfg.viewMode);
     html.setAttribute("data-pos-menu-free", liveCfg.freeMode ? "true" : "false");
     html.style.setProperty("--pos-menu-gap", `${liveCfg.spacingPx}px`);
+    html.style.setProperty("--pos-card-scale", String(liveCfg.defaultScalePercent / 100));
 
     const grid = document.querySelector("[data-pos-menu-cards-grid]") as HTMLElement | null;
     if (!grid) return;
@@ -351,11 +420,15 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     );
 
     const cleanups: Array<() => void> = [];
+    const pad = Math.max(2, Math.round(liveCfg.spacingPx / 2));
 
     wrappers.forEach((wrap, idx) => {
       const cardKey = wrap.dataset.posCardKey || `card-${idx}`;
       const isChecked = liveCfg.selectedCardKeys.includes(cardKey);
       const motion = liveCfg.cardMotions[cardKey] ?? liveCfg.hoverMotion;
+
+      wrap.style.padding = `${pad}px`;
+      wrap.style.boxSizing = "border-box";
 
       if (motion === "none") {
         wrap.removeAttribute("data-pos-hover");
@@ -490,9 +563,22 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
       </button>
 
       {open ? (
-        <div className="dz-pos-modes-popover">
-          <div className="mb-2.5 flex items-center justify-between border-b border-slate-600/60 pb-2">
-            <span className="text-xs font-bold">Layout (أوضاع الكروت)</span>
+        <div
+          className="dz-pos-modes-popover"
+          style={{ left: `${panelPos.x}px`, top: `${panelPos.y}px` }}
+        >
+          <div
+            onPointerDown={onPanelHeaderPointerDown}
+            onPointerMove={onPanelHeaderPointerMove}
+            onPointerUp={onPanelHeaderPointerUp}
+            onPointerCancel={onPanelHeaderPointerUp}
+            title="اسحب لنقل النافذة لأي مكان"
+            className="mb-2.5 flex cursor-grab items-center justify-between border-b border-slate-600/60 pb-2 select-none active:cursor-grabbing"
+          >
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+              <Move className="size-3.5 text-sky-300" />
+              Layout (أوضاع الكروت)
+            </span>
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -548,7 +634,7 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
             </div>
             <input
               type="range"
-              min={0}
+              min={4}
               max={64}
               step={2}
               value={liveCfg.spacingPx}
@@ -564,10 +650,15 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
             <select
               value={activeMotion}
               onChange={(e) => handleMotionSelect(e.target.value as PosMenuHoverMotion)}
+              style={{ backgroundColor: "#0f172a", color: "#f8fafc", colorScheme: "dark" }}
               className="w-full rounded-md border border-slate-600 bg-slate-900 px-2 py-1.5 text-xs text-white"
             >
               {motions.map((m) => (
-                <option key={m.id} value={m.id}>
+                <option
+                  key={m.id}
+                  value={m.id}
+                  style={{ backgroundColor: "#0f172a", color: "#f8fafc" }}
+                >
                   {m.label}
                 </option>
               ))}
@@ -625,10 +716,10 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
 export const posMenuIconsPlugin: PluginDefinition = {
   id: POS_MENU_ICONS_PLUGIN_ID,
   name: "تخصيص أيقونات وترتيب البوص منيو",
-  version: "5.0.0",
+  version: "5.2.0",
   author: "Internal POS Plugin",
   description:
-    "إضافة داخلية لأوضاع كروت البوص منيو (Layout)، سلايدر الحجم، سلايدر المسافات، خانة الحركات (Hover)، والوضع الحر مع فصل التشيك وإخفاؤه بعد موافق.",
+    "إضافة داخلية لأوضاع كروت البوص منيو (Layout) مع تحجيم حقيقي للأبعاد، مسافات من الجوانب الأربعة، وحركات Hover.",
   defaultEnabled: false,
   slots: ["pos.topbar"],
   defaultSettings: { ...DEFAULT_POS_MENU_ICONS_SETTINGS },
