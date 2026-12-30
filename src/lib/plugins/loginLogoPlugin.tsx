@@ -322,7 +322,7 @@ async function compressImageDataUrl(
       }
 
       valid.sort((a, b) => a.length - b.length);
-      const smallest = valid[0];
+      const smallest = valid[0] ?? rawDataUrl;
       resolve(smallest.length < rawDataUrl.length ? smallest : rawDataUrl);
     };
     img.onerror = () => resolve(rawDataUrl);

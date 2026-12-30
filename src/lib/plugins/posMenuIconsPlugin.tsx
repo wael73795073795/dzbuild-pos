@@ -440,15 +440,17 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     }
   };
 
+  const firstSelectedKey = liveCfg.selectedCardKeys[0];
+
   const activeScale =
-    liveCfg.freeMode && liveCfg.selectedCardKeys.length > 0
-      ? Number(liveCfg.cardOverrides[liveCfg.selectedCardKeys[0]]?.scalePercent) ||
+    liveCfg.freeMode && firstSelectedKey
+      ? Number(liveCfg.cardOverrides[firstSelectedKey]?.scalePercent) ||
         liveCfg.defaultScalePercent
       : liveCfg.defaultScalePercent;
 
   const activeMotion: PosMenuHoverMotion =
-    liveCfg.freeMode && liveCfg.selectedCardKeys.length > 0
-      ? liveCfg.cardMotions[liveCfg.selectedCardKeys[0]] ?? liveCfg.hoverMotion
+    liveCfg.freeMode && firstSelectedKey
+      ? liveCfg.cardMotions[firstSelectedKey] ?? liveCfg.hoverMotion
       : liveCfg.hoverMotion;
 
   const layouts: Array<{
