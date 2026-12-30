@@ -55,13 +55,6 @@ pub async fn users_deactivate(state: State<'_, SharedState>, id: String) -> Resu
 
 #[tauri::command]
 #[specta::specta]
-pub async fn users_delete(state: State<'_, SharedState>, id: String) -> Result<(), AppError> {
-    let st = state.inner().clone();
-    blocking(move || delete_user(&st, id)).await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn roles_list(state: State<'_, SharedState>) -> Result<Vec<Role>, AppError> {
     let st = state.inner().clone();
     blocking(move || list_roles(&st)).await
@@ -151,60 +144,6 @@ pub(crate) fn deactivate(st: &AppState, id: String) -> Result<(), AppError> {
     let session = st.require(Permission::SettingsUsers)?;
     let actor = session.actor();
     st.db.write(move |tx| users::deactivate(tx, &actor, &id))?;
-    refreshed(st, ())
-}
-
-pub(crate) fn delete_user(st: &AppState, id: String) -> Result<(), AppError> {
-    let session = st.require(Permission::SettingsUsers)?;
-    let trimmed = id.trim().to_string();
-    if trimmed.is_empty() {
-        return Err(AppError::validation("id", "required"));
-    }
-    if session.user_id == trimmed {
-        return Err(AppError::validation("id", "cannot_delete_self"));
-    }
-    let actor = session.actor();
-    let target_id = trimmed.clone();
-    st.db.write(move |tx| {
-        let existing = users::list(tx)?;
-        let Some(target) = existing.into_iter().find(|u| u.id == target_id) else {
-            return Err(AppError::validation("id", "not_found"));
-        };
-        if target.is_owner {
-            return Err(AppError::auth("owner_only"));
-        }
-
-        // Isolate hard delete in a savepoint so a FK failure never poisons `tx`.
-        let _ = tx.execute_batch("SAVEPOINT delete_user_sp;");
-        let _ = tx.execute("DELETE FROM user_sessions WHERE user_id = ?1", [&target_id]);
-        let _ = tx.execute("DELETE FROM sessions WHERE user_id = ?1", [&target_id]);
-        let _ = tx.execute("DELETE FROM user_roles WHERE user_id = ?1", [&target_id]);
-        let _ = tx.execute("DELETE FROM user_permissions WHERE user_id = ?1", [&target_id]);
-
-        match tx.execute("DELETE FROM users WHERE id = ?1", [&target_id]) {
-            Ok(affected) if affected > 0 => {
-                let _ = tx.execute_batch("RELEASE SAVEPOINT delete_user_sp;");
-                Ok(())
-            }
-            Ok(_) => {
-                let _ = tx.execute_batch(
-                    "ROLLBACK TO SAVEPOINT delete_user_sp; RELEASE SAVEPOINT delete_user_sp;",
-                );
-                Err(AppError::validation("id", "not_found"))
-            }
-            Err(err) => {
-                tracing::warn!(
-                    user_id = %target_id,
-                    error = %err,
-                    "hard delete blocked; falling back to deactivate"
-                );
-                let _ = tx.execute_batch(
-                    "ROLLBACK TO SAVEPOINT delete_user_sp; RELEASE SAVEPOINT delete_user_sp;",
-                );
-                users::deactivate(tx, &actor, &target_id)
-            }
-        }
-    })?;
     refreshed(st, ())
 }
 
