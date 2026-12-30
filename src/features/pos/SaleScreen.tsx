@@ -1332,16 +1332,9 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
 
   useEffect(() => {
     if (dialog === null && !anySubModal && !approval.pending) {
-      if (posLayout.zones.products.hidden) {
-        window.setTimeout(() => {
-          quickBarcodeRef.current?.focus();
-          quickBarcodeRef.current?.select();
-        }, 40);
-      } else {
-        scanRef.current?.focus();
-      }
+      scanRef.current?.focus();
     }
-  }, [anySubModal, approval.pending, dialog, posLayout.zones.products.hidden]);
+  }, [anySubModal, approval.pending, dialog]);
 
   useEffect(() => {
     if (returnNumber || pickup || fulfil) void navigate(location.pathname, { replace: true, state: null });
@@ -1625,6 +1618,20 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     [errorText, notify, recordEvent, runApproved],
   );
 
+  const deleteSelectedLine = useCallback(() => {
+    if (approval.pending || quickBusy || isVoiding || isCancelling) return;
+    const st = useCart.getState();
+    const rawSel = st.selected ?? lastSelectedRef.current;
+    const targetIndex =
+      rawSel !== null && st.lines[rawSel]
+        ? rawSel
+        : st.lines.length > 0
+          ? st.lines.length - 1
+          : null;
+    if (targetIndex === null) return;
+    void voidLine(targetIndex);
+  }, [approval.pending, isCancelling, isVoiding, quickBusy, voidLine]);
+
   const reduceQty = useCallback(
     async (index: number, qty: number): Promise<boolean> => {
       const state = useCart.getState();
@@ -1763,19 +1770,36 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
       const target = event.target as HTMLElement | null;
       const inInput = Boolean(target?.closest("input, textarea, select, [contenteditable='true']"));
 
-      if (event.key === "Delete" && !inInput) {
+      if (event.key === "ArrowUp" && !inInput) {
         const st = useCart.getState();
-        const rawSel = st.selected ?? lastSelectedRef.current;
-        const targetIndex =
-          rawSel !== null && st.lines[rawSel]
-            ? rawSel
-            : st.lines.length > 0
-              ? st.lines.length - 1
-              : null;
-        if (targetIndex === null) return;
+        if (st.lines.length === 0) return;
+        const current = st.selected ?? lastSelectedRef.current ?? st.lines.length - 1;
+        const next = current > 0 ? current - 1 : st.lines.length - 1;
         event.preventDefault();
         event.stopPropagation();
-        void voidLine(targetIndex);
+        st.select(next);
+        lastSelectedRef.current = next;
+        return;
+      }
+
+      if (event.key === "ArrowDown" && !inInput) {
+        const st = useCart.getState();
+        if (st.lines.length === 0) return;
+        const current = st.selected ?? lastSelectedRef.current ?? 0;
+        const next = current < st.lines.length - 1 ? current + 1 : 0;
+        event.preventDefault();
+        event.stopPropagation();
+        st.select(next);
+        lastSelectedRef.current = next;
+        return;
+      }
+
+      if (event.key === "Delete" && !inInput) {
+        const st = useCart.getState();
+        if (st.lines.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        deleteSelectedLine();
         return;
       }
 
@@ -1794,7 +1818,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, quickBusy, voidLine]);
+  }, [anySubModal, approval.pending, cancelSale, deleteSelectedLine, dialog, isCancelling, isVoiding, quickBusy]);
 
   const toggleDepartments = () => {
     rememberDepartments(!departments);
@@ -1893,8 +1917,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     if (target.closest("input, textarea, select, [contenteditable='true']")) return;
     window.setTimeout(() => {
       if (!document.querySelector("[role='dialog']")) {
-        if (posLayout.zones.products.hidden) quickBarcodeRef.current?.focus();
-        else scanRef.current?.focus();
+        scanRef.current?.focus();
       }
     }, 0);
   };
@@ -2519,9 +2542,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     variant="danger"
                     className={POS_3D_BTN}
                     disabled={approval.pending || quickBusy || isVoiding}
-                    onClick={() => {
-                      if (effectiveSelectedIndex !== null) void voidLine(effectiveSelectedIndex);
-                    }}
+                    onClick={deleteSelectedLine}
                     shortcut="Delete"
                     shortcutLabel="Delete"
                   >
@@ -2791,9 +2812,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                         variant="danger"
                         className={cn("h-7 px-2.5 text-xs", POS_3D_BTN)}
                         disabled={approval.pending || quickBusy || isVoiding}
-                        onClick={() => {
-                          if (effectiveSelectedIndex !== null) void voidLine(effectiveSelectedIndex);
-                        }}
+                        onClick={deleteSelectedLine}
                       >
                         {isVoiding ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : <Trash2 aria-hidden className="size-3.5" />}
                         حذف
@@ -2807,7 +2826,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
                     disabled={approval.pending || quickBusy || isCancelling}
                     onClick={() => void cancelSale()}
                   >
-                    {isCancelling ? <Loader2 aria-hidden className="size-3.5 animate-spin" /> : <X aria-hidden className="size-3.5" />}
+                    {isCancelling ? <Loader2 aria-hidden className="animate-spin" /> : <X aria-hidden className="size-3.5" />}
                     إلغاء عملية البيع
                   </Button>
                 </div>
