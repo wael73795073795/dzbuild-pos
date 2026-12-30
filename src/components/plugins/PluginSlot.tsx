@@ -194,7 +194,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     <div
       className={
         slot === "login.logo"
-          ? "relative h-full w-full"
+          ? "pointer-events-none fixed inset-0 z-0"
           : "inline-flex flex-wrap items-center gap-1.5"
       }
     >
