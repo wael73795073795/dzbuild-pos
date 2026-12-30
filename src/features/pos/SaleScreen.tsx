@@ -1758,6 +1758,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
   useEffect(() => {
     if (dialog !== null || anySubModal || approval.pending || quickBusy || isVoiding || isCancelling) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      if (document.querySelector("[role='dialog']")) return;
       const target = event.target as HTMLElement | null;
       const inInput = Boolean(target?.closest("input, textarea, select, [contenteditable='true']"));
 
@@ -1772,6 +1774,7 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
               : null;
         if (targetIndex === null) return;
         event.preventDefault();
+        event.stopPropagation();
         void voidLine(targetIndex);
         return;
       }
@@ -1789,8 +1792,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, quickBusy, voidLine]);
 
   const toggleDepartments = () => {
