@@ -1,13 +1,6 @@
-import {
-  type ChangeEvent,
-  type PointerEvent as ReactPointerEvent,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { Move, RotateCcw, Save, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { hasPluginPermission } from "./host";
 import type {
   LogoFitMode,
   PluginDefinition,
@@ -16,18 +9,19 @@ import type {
 } from "./types";
 
 export const LOGIN_LOGO_PLUGIN_ID = "internal.login.logo";
-export const LOGIN_LOGO_PERMISSION = "login.logo.customize";
 
 export type LoginLogoShape = "auto" | "square" | "circle" | "fullscreen";
 
 export interface LoginLogoOffset {
   xPercent: number;
   yPercent: number;
+  /** إحداثيات مطلقة بالبكسل على الشاشة بالكامل (اختياري لمرونة التحريك الحر) */
+  xPx?: number;
+  yPx?: number;
 }
 
 export interface LoginLogoPluginSettings {
   logoDataUrl: string | null;
-  logoAssetId?: string | null;
   shape: LoginLogoShape;
   sizePreset: "sm" | "md" | "lg" | "xl" | "custom";
   fitMode: LogoFitMode;
@@ -42,7 +36,6 @@ export interface LoginLogoPluginSettings {
 
 export const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   logoDataUrl: null,
-  logoAssetId: null,
   shape: "auto",
   sizePreset: "md",
   fitMode: "contain",
@@ -55,75 +48,7 @@ export const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   offset: { xPercent: 0, yPercent: 0 },
 };
 
-const LOGO_ACCEPT_ATTR =
-  "image/*,.png,.jpg,.jpeg,.jpe,.jfif,.webp,.gif,.bmp,.dib,.svg,.ico,.cur,.tif,.tiff,.avif,.heic,.heif";
-
-const IDB_NAME = "dzbuild_login_logo_assets_v1";
-const IDB_STORE = "logos";
-const IDB_KEY = "active_login_logo";
-
-function openLogoDb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
-    if (typeof window === "undefined" || !("indexedDB" in window)) {
-      resolve(null);
-      return;
-    }
-    try {
-      const req = window.indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function saveLogoToIndexedDb(dataUrl: string): Promise<boolean> {
-  const db = await openLogoDb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(dataUrl, IDB_KEY);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function loadLogoFromIndexedDb(): Promise<string | null> {
-  const db = await openLogoDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, "readonly");
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function clearLogoFromIndexedDb(): Promise<void> {
-  const db = await openLogoDb();
-  if (!db) return;
-  try {
-    const tx = db.transaction(IDB_STORE, "readwrite");
-    tx.objectStore(IDB_STORE).delete(IDB_KEY);
-  } catch {
-    // ignore
-  }
-}
+const MAX_OFFSET_PERCENT = 100;
 
 export function normalizeLoginLogoSettings(
   raw: Record<string, unknown> | undefined,
@@ -131,8 +56,6 @@ export function normalizeLoginLogoSettings(
   const s = raw ?? {};
   const logoDataUrl =
     typeof s.logoDataUrl === "string" && s.logoDataUrl.trim() ? s.logoDataUrl.trim() : null;
-  const logoAssetId =
-    typeof s.logoAssetId === "string" && s.logoAssetId.trim() ? s.logoAssetId.trim() : null;
   const shape: LoginLogoShape =
     s.shape === "square" || s.shape === "circle" || s.shape === "fullscreen" || s.shape === "auto"
       ? s.shape
@@ -177,16 +100,23 @@ export function normalizeLoginLogoSettings(
     s.offset && typeof s.offset === "object" ? (s.offset as Record<string, unknown>) : {};
   const xPercent =
     typeof rawOffset.xPercent === "number" && Number.isFinite(rawOffset.xPercent)
-      ? Math.max(-48, Math.min(48, Math.round(rawOffset.xPercent)))
+      ? Math.max(-MAX_OFFSET_PERCENT, Math.min(MAX_OFFSET_PERCENT, Math.round(rawOffset.xPercent)))
       : 0;
   const yPercent =
     typeof rawOffset.yPercent === "number" && Number.isFinite(rawOffset.yPercent)
-      ? Math.max(-6, Math.min(88, Math.round(rawOffset.yPercent)))
+      ? Math.max(-MAX_OFFSET_PERCENT, Math.min(MAX_OFFSET_PERCENT, Math.round(rawOffset.yPercent)))
       : 0;
+  const xPx =
+    typeof rawOffset.xPx === "number" && Number.isFinite(rawOffset.xPx)
+      ? Math.round(rawOffset.xPx)
+      : undefined;
+  const yPx =
+    typeof rawOffset.yPx === "number" && Number.isFinite(rawOffset.yPx)
+      ? Math.round(rawOffset.yPx)
+      : undefined;
 
   return {
     logoDataUrl,
-    logoAssetId,
     shape,
     sizePreset,
     fitMode,
@@ -196,7 +126,7 @@ export function normalizeLoginLogoSettings(
     opacityPercent,
     showTitle,
     customTitle,
-    offset: { xPercent, yPercent },
+    offset: { xPercent, yPercent, xPx, yPx },
   };
 }
 
@@ -215,164 +145,111 @@ function getPresetDimensions(preset: LoginLogoPluginSettings["sizePreset"]): { w
   }
 }
 
-function guessMimeFromName(fileName: string): string {
-  const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
-  const map = new Map<string, string>([
-    ["png", "image/png"],
-    ["jpg", "image/jpeg"],
-    ["jpeg", "image/jpeg"],
-    ["jpe", "image/jpeg"],
-    ["jfif", "image/jpeg"],
-    ["webp", "image/webp"],
-    ["gif", "image/gif"],
-    ["bmp", "image/bmp"],
-    ["dib", "image/bmp"],
-    ["svg", "image/svg+xml"],
-    ["ico", "image/x-icon"],
-    ["cur", "image/x-icon"],
-    ["tif", "image/tiff"],
-    ["tiff", "image/tiff"],
-    ["avif", "image/avif"],
-    ["heic", "image/heic"],
-    ["heif", "image/heif"],
-  ]);
-  return map.get(ext) ?? "application/octet-stream";
-}
-
-function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let bin = "";
-  for (const b of bytes) {
-    bin += String.fromCharCode(b);
-  }
-  return btoa(bin);
-}
-
-function canvasToDataUrl(canvas: HTMLCanvasElement, mime: string, quality: number): string | null {
-  try {
-    return canvas.toDataURL(mime, quality);
-  } catch {
-    return null;
-  }
-}
-
-async function compressImageDataUrl(
-  file: File,
-  rawDataUrl: string,
-  maxDim = 1280,
-): Promise<string> {
-  const mime = file.type || guessMimeFromName(file.name);
-  if (
-    mime === "image/svg+xml" ||
-    mime === "image/gif" ||
-    rawDataUrl.startsWith("data:image/svg+xml") ||
-    rawDataUrl.startsWith("data:image/gif")
-  ) {
-    return rawDataUrl;
-  }
-  if (typeof document === "undefined") return rawDataUrl;
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const w = img.naturalWidth || img.width;
-      const h = img.naturalHeight || img.height;
-      if (!w || !h) {
-        resolve(rawDataUrl);
-        return;
-      }
-
-      const scale = Math.min(1, maxDim / Math.max(w, h));
-      const targetW = Math.max(1, Math.round(w * scale));
-      const targetH = Math.max(1, Math.round(h * scale));
-
-      const canvas = document.createElement("canvas");
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(rawDataUrl);
-        return;
-      }
-
-      ctx.clearRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-
-      const candidates: string[] = [];
-      const webpGood = canvasToDataUrl(canvas, "image/webp", 0.72);
-      const webpLow = canvasToDataUrl(canvas, "image/webp", 0.55);
-      const jpegGood = canvasToDataUrl(canvas, "image/jpeg", 0.76);
-      const jpegLow = canvasToDataUrl(canvas, "image/jpeg", 0.58);
-      const pngUrl = canvasToDataUrl(canvas, "image/png", 0.9);
-
-      if (mime === "image/png" || mime === "image/x-icon") {
-        if (webpGood) candidates.push(webpGood);
-        if (pngUrl) candidates.push(pngUrl);
-      } else {
-        if (webpGood) candidates.push(webpGood);
-        if (jpegGood) candidates.push(jpegGood);
-        if (webpLow) candidates.push(webpLow);
-        if (jpegLow) candidates.push(jpegLow);
-      }
-
-      const valid = candidates.filter((c) => typeof c === "string" && c.startsWith("data:image/"));
-      if (valid.length === 0) {
-        resolve(rawDataUrl);
-        return;
-      }
-
-      valid.sort((a, b) => a.length - b.length);
-      const smallest = valid[0] ?? rawDataUrl;
-      resolve(smallest.length < rawDataUrl.length ? smallest : rawDataUrl);
-    };
-    img.onerror = () => resolve(rawDataUrl);
-    img.src = rawDataUrl;
-  });
+function clampToViewport(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): { left: number; top: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+  const maxLeft = Math.max(0, vw - Math.min(width, vw));
+  const maxTop = Math.max(0, vh - Math.min(height, vh));
+  return {
+    left: Math.max(0, Math.min(maxLeft, Math.round(left))),
+    top: Math.max(0, Math.min(maxTop, Math.round(top))),
+  };
 }
 
 function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const cfg = normalizeLoginLogoSettings(plugin.state.settings);
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(cfg.logoDataUrl);
-  const [dragOffset, setDragOffset] = useState<LoginLogoOffset>(cfg.offset);
   const [isDragging, setIsDragging] = useState(false);
+  const [viewportPos, setViewportPos] = useState<{ left: number; top: number } | null>(() => {
+    if (typeof cfg.offset.xPx === "number" && typeof cfg.offset.yPx === "number") {
+      return { left: cfg.offset.xPx, top: cfg.offset.yPx };
+    }
+    return null;
+  });
 
-  const latestOffsetRef = useRef<LoginLogoOffset>(cfg.offset);
+  const placeholderRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startLeft: number;
+    startTop: number;
+    width: number;
+    height: number;
+    latestLeft: number;
+    latestTop: number;
   } | null>(null);
 
   useEffect(() => {
-    latestOffsetRef.current = cfg.offset;
-    setDragOffset(cfg.offset);
-  }, [cfg.offset.xPercent, cfg.offset.yPercent]);
+    if (typeof cfg.offset.xPx === "number" && typeof cfg.offset.yPx === "number") {
+      setViewportPos({ left: cfg.offset.xPx, top: cfg.offset.yPx });
+    } else if (cfg.offset.xPercent === 0 && cfg.offset.yPercent === 0) {
+      setViewportPos(null);
+    }
+  }, [cfg.offset.xPx, cfg.offset.yPx, cfg.offset.xPercent, cfg.offset.yPercent]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (cfg.logoDataUrl) {
-      setResolvedSrc(cfg.logoDataUrl);
-      return;
-    }
-    if (cfg.logoAssetId) {
-      loadLogoFromIndexedDb().then((src) => {
-        if (!cancelled) setResolvedSrc(src);
-      });
-    } else {
-      setResolvedSrc(null);
-    }
-    return () => {
-      cancelled = true;
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st || e.pointerId !== st.pointerId) return;
+      const dx = e.clientX - st.startClientX;
+      const dy = e.clientY - st.startClientY;
+      const clamped = clampToViewport(st.startLeft + dx, st.startTop + dy, st.width, st.height);
+      st.latestLeft = clamped.left;
+      st.latestTop = clamped.top;
+      setViewportPos(clamped);
     };
-  }, [cfg.logoDataUrl, cfg.logoAssetId]);
 
-  if (!resolvedSrc) {
+    const finishWindowDrag = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (!st || e.pointerId !== st.pointerId) return;
+      dragStateRef.current = null;
+      setIsDragging(false);
+
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      const nextXPercent = Math.max(
+        -MAX_OFFSET_PERCENT,
+        Math.min(MAX_OFFSET_PERCENT, Math.round(((st.latestLeft - vw / 2) / vw) * 100)),
+      );
+      const nextYPercent = Math.max(
+        -MAX_OFFSET_PERCENT,
+        Math.min(MAX_OFFSET_PERCENT, Math.round(((st.latestTop - vh / 2) / vh) * 100)),
+      );
+
+      const nextOffset: LoginLogoOffset = {
+        xPercent: nextXPercent,
+        yPercent: nextYPercent,
+        xPx: st.latestLeft,
+        yPx: st.latestTop,
+      };
+
+      host.updatePluginSettings(plugin.definition.id, {
+        ...cfg,
+        offset: nextOffset,
+      });
+    };
+
+    window.addEventListener("pointermove", handleWindowPointerMove);
+    window.addEventListener("pointerup", finishWindowDrag);
+    window.addEventListener("pointercancel", finishWindowDrag);
+
+    return () => {
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      window.removeEventListener("pointerup", finishWindowDrag);
+      window.removeEventListener("pointercancel", finishWindowDrag);
+    };
+  }, [cfg, host, plugin.definition.id]);
+
+  if (!cfg.logoDataUrl) {
     return null;
   }
 
   const opacity = Math.max(0.05, Math.min(1, cfg.opacityPercent / 100));
-  const canDrag = hasPluginPermission(host.session, LOGIN_LOGO_PERMISSION);
 
   if (cfg.shape === "fullscreen") {
     return (
@@ -384,7 +261,7 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
         className="pointer-events-none fixed inset-0 z-0 h-screen w-screen overflow-hidden"
       >
         <img
-          src={resolvedSrc}
+          src={cfg.logoDataUrl}
           alt={cfg.customTitle || plugin.definition.name}
           style={{
             objectFit: cfg.fitMode === "contain" ? "contain" : "cover",
@@ -422,105 +299,90 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
           : "scale-down";
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!canDrag) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.preventDefault();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDragging(true);
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const startLeft = viewportPos ? viewportPos.left : rect.left;
+    const startTop = viewportPos ? viewportPos.top : rect.top;
+
     dragStateRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: latestOffsetRef.current.xPercent,
-      origY: latestOffsetRef.current.yPercent,
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startLeft,
+      startTop,
+      width: rect.width || finalW,
+      height: rect.height || finalH,
+      latestLeft: startLeft,
+      latestTop: startTop,
     };
+
+    setViewportPos({ left: startLeft, top: startTop });
+    setIsDragging(true);
   };
 
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!canDrag) return;
-    const st = dragStateRef.current;
-    if (!st) return;
-    e.preventDefault();
-    const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
-    const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
-    const nextOffset: LoginLogoOffset = {
-      xPercent: Math.max(-48, Math.min(48, Math.round(st.origX + dxPct))),
-      yPercent: Math.max(-6, Math.min(88, Math.round(st.origY + dyPct))),
-    };
-    latestOffsetRef.current = nextOffset;
-    setDragOffset(nextOffset);
-  };
-
-  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragStateRef.current) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    const finalOffset = { ...latestOffsetRef.current };
-    dragStateRef.current = null;
-    setIsDragging(false);
-    if (finalOffset.xPercent === cfg.offset.xPercent && finalOffset.yPercent === cfg.offset.yPercent) {
-      return;
-    }
-    try {
-      host.updatePluginSettings(plugin.definition.id, {
-        offset: finalOffset,
-      });
-    } catch {
-      // ignore
-    }
-  };
-
-  const viewportW = typeof window !== "undefined" ? window.innerWidth : 1000;
-  const viewportH = typeof window !== "undefined" ? window.innerHeight : 700;
-  const translateX = (dragOffset.xPercent / 100) * viewportW;
-  const translateY = (dragOffset.yPercent / 100) * viewportH;
+  const hasFreePosition = viewportPos !== null;
 
   return (
-    <div
-      data-plugin-id={plugin.definition.id}
-      data-login-logo-mode={cfg.shape}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
-      title={canDrag ? "اسحب وأفلت اللوجو في أي مكان على الشاشة" : undefined}
-      style={{
-        transform: `translate3d(calc(-50% + ${Math.round(translateX)}px), ${Math.round(translateY)}px, 0)`,
-        touchAction: canDrag ? "none" : undefined,
-      }}
-      className={
-        canDrag
-          ? "group fixed top-2 left-1/2 z-30 flex cursor-grab flex-col items-center justify-center gap-1.5 select-none active:cursor-grabbing"
-          : "pointer-events-none fixed top-2 left-1/2 z-30 flex flex-col items-center justify-center gap-1.5 select-none"
-      }
-    >
-      <img
-        src={resolvedSrc}
-        alt={cfg.customTitle || plugin.definition.name}
-        draggable={false}
-        style={{
-          width: `${finalW}px`,
-          height: `${finalH}px`,
-          objectFit: objectFitStyle,
-          opacity,
-        }}
-        className={shapeClass}
-      />
-      {canDrag ? (
-        <span
-          className={`pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/95 px-2 py-0.5 text-[11px] font-semibold text-ink-2 shadow transition-opacity ${
-            isDragging ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-          }`}
-        >
+    <>
+      {hasFreePosition ? (
+        <div
+          aria-hidden="true"
+          ref={placeholderRef}
+          style={{ width: `${finalW}px`, height: `${finalH}px` }}
+          className="mb-2 opacity-0 pointer-events-none"
+        />
+      ) : null}
+
+      <div
+        ref={placeholderRef}
+        data-plugin-id={plugin.definition.id}
+        data-login-logo-mode={cfg.shape}
+        onPointerDown={handlePointerDown}
+        title="اسحب وأفلت اللوجو في أي مكان على الشاشة بالكامل"
+        style={
+          hasFreePosition
+            ? {
+                position: "fixed",
+                left: `${viewportPos.left}px`,
+                top: `${viewportPos.top}px`,
+                zIndex: 60,
+                touchAction: "none",
+              }
+            : {
+                transform:
+                  cfg.offset.xPercent !== 0 || cfg.offset.yPercent !== 0
+                    ? `translate3d(${Math.round((cfg.offset.xPercent / 100) * window.innerWidth)}px, ${Math.round((cfg.offset.yPercent / 100) * window.innerHeight)}px, 0)`
+                    : undefined,
+                touchAction: "none",
+              }
+        }
+        className={`group relative z-20 mb-2 flex flex-col items-center justify-center gap-2 select-none ${
+          isDragging ? "cursor-grabbing" : "cursor-grab"
+        }`}
+      >
+        <img
+          src={cfg.logoDataUrl}
+          alt={cfg.customTitle || plugin.definition.name}
+          draggable={false}
+          style={{
+            width: `${finalW}px`,
+            height: `${finalH}px`,
+            objectFit: objectFitStyle,
+            opacity,
+          }}
+          className={shapeClass}
+        />
+        <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink-2 opacity-0 shadow transition-opacity group-hover:opacity-100">
           <Move className="size-3" />
-          سحب وإفلات
+          سحب وإفلات (كامل الشاشة)
         </span>
-      ) : null}
-      {cfg.showTitle && cfg.customTitle.trim() ? (
-        <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
-      ) : null}
-    </div>
+        {cfg.showTitle && cfg.customTitle.trim() ? (
+          <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
+        ) : null}
+      </div>
+    </>
   );
 }
 
@@ -534,19 +396,9 @@ function LoginLogoSettingsComponent({
     normalizeLoginLogoSettings(plugin.state.settings),
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    if (dirtyRef.current) return;
-    const normalized = normalizeLoginLogoSettings(plugin.state.settings);
-    setForm(normalized);
-    if (!normalized.logoDataUrl && normalized.logoAssetId) {
-      loadLogoFromIndexedDb().then((src) => {
-        if (src && !dirtyRef.current) {
-          setForm((prev) => ({ ...prev, logoDataUrl: src }));
-        }
-      });
-    }
+    setForm(normalizeLoginLogoSettings(plugin.state.settings));
   }, [plugin.state.settings]);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -554,39 +406,26 @@ function LoginLogoSettingsComponent({
     e.target.value = "";
     if (!file) return;
 
-    const mime = file.type || guessMimeFromName(file.name);
     const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result !== "string") {
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        const dataUrl =
+          file.type === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
+            ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(reader.result)))}`
+            : reader.result;
+        setForm((prev) => ({ ...prev, logoDataUrl: dataUrl }));
+        host.notify("تم اختيار صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
+      } else {
         host.notify("تعذر قراءة ملف الصورة المختار.", "error");
-        return;
       }
-      const rawUrl =
-        mime === "image/svg+xml" && !reader.result.startsWith("data:image/svg+xml")
-          ? `data:image/svg+xml;base64,${encodeUtf8Base64(reader.result)}`
-          : reader.result;
-      const compressed = await compressImageDataUrl(file, rawUrl);
-      dirtyRef.current = true;
-      setForm((prev) => ({
-        ...prev,
-        logoDataUrl: compressed,
-        logoAssetId: IDB_KEY,
-        offset: prev.shape === "fullscreen" ? prev.offset : { xPercent: 0, yPercent: 0 },
-      }));
-      host.notify("تم اختيار وضغط صورة اللوجو — اضغط «حفظ الإعدادات» لتطبيقها.", "info");
     };
     reader.onerror = () => {
       host.notify("حدث خطأ أثناء قراءة الصورة.", "error");
     };
-    if (mime === "image/svg+xml") {
-      reader.readAsText(file);
-    } else {
-      reader.readAsDataURL(file);
-    }
+    reader.readAsDataURL(file);
   };
 
   const handlePresetChange = (preset: LoginLogoPluginSettings["sizePreset"]) => {
-    dirtyRef.current = true;
     if (preset === "custom") {
       setForm((prev) => ({ ...prev, sizePreset: "custom" }));
       return;
@@ -600,53 +439,32 @@ function LoginLogoSettingsComponent({
     }));
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     const normalized = normalizeLoginLogoSettings(form as unknown as Record<string, unknown>);
-    let payload: Record<string, unknown> = { ...normalized };
-
-    if (normalized.logoDataUrl) {
-      const savedInIdb = await saveLogoToIndexedDb(normalized.logoDataUrl);
-      if (savedInIdb && normalized.logoDataUrl.length > 45_000) {
-        payload = {
-          ...normalized,
-          logoDataUrl: null,
-          logoAssetId: IDB_KEY,
-        };
-      }
-    }
-
-    try {
-      host.updatePluginSettings(plugin.definition.id, payload, { replace: true });
-      dirtyRef.current = false;
-      setForm(normalized);
-      onSaved();
-      host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
-    } catch {
-      host.notify("تعذر حفظ الصورة — قد يكون حجمها كبيراً على مساحة التخزين.", "error");
-    }
+    host.updatePluginSettings(plugin.definition.id, {
+      ...normalized,
+    });
+    setForm(normalized);
+    onSaved();
+    host.notify("تم حفظ إعدادات لوجو شاشة تسجيل الدخول.", "success");
   };
 
-  const handleClearImage = async () => {
-    await clearLogoFromIndexedDb();
+  const handleClearImage = () => {
     const next: LoginLogoPluginSettings = normalizeLoginLogoSettings({
       ...form,
       logoDataUrl: null,
-      logoAssetId: null,
       offset: { xPercent: 0, yPercent: 0 },
     } as unknown as Record<string, unknown>);
-    dirtyRef.current = false;
     setForm(next);
-    host.updatePluginSettings(plugin.definition.id, { ...next }, { replace: true });
+    host.updatePluginSettings(plugin.definition.id, { ...next });
     onSaved();
     host.notify("تمت إزالة الصورة وأصبحت شاشة الدخول بدون لوجو.", "info");
   };
 
-  const handleResetDefault = async () => {
-    await clearLogoFromIndexedDb();
+  const handleResetDefault = () => {
     const defaults = normalizeLoginLogoSettings(
       DEFAULT_LOGIN_LOGO_SETTINGS as unknown as Record<string, unknown>,
     );
-    dirtyRef.current = false;
     setForm(defaults);
     host.resetPluginSettings(plugin.definition.id);
     onSaved();
@@ -658,7 +476,7 @@ function LoginLogoSettingsComponent({
       <input
         ref={fileInputRef}
         type="file"
-        accept={LOGO_ACCEPT_ATTR}
+        accept="image/*"
         className="hidden"
         onChange={handleFileChange}
       />
@@ -667,7 +485,7 @@ function LoginLogoSettingsComponent({
         <div>
           <h4 className="font-bold text-ink">إعدادات شعار شاشة تسجيل الدخول</h4>
           <p className="text-xs text-ink-2">
-            تحكم في شكل وحجم ومكان اللوجو (يبدأ في أعلى منتصف الشاشة مع سحب وإفلات حر، أو خلفية كاملة).
+            تحكم في شكل وحجم ومكان اللوجو (سحب وإفلات حر على كامل الشاشة بالماوس أو اللمس) أو جعله خلفية كاملة.
           </p>
         </div>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -684,7 +502,7 @@ function LoginLogoSettingsComponent({
         <Button
           type="button"
           variant="outline"
-          disabled={!form.logoDataUrl && !form.logoAssetId}
+          disabled={!form.logoDataUrl}
           onClick={handleClearImage}
         >
           <Trash2 aria-hidden className="size-4 text-danger" />
@@ -716,6 +534,9 @@ function LoginLogoSettingsComponent({
           />
           <span className="text-xs text-ink-2">
             الموضع الحالي: أفقي ({form.offset.xPercent}%) / رأسي ({form.offset.yPercent}%)
+            {typeof form.offset.xPx === "number" && typeof form.offset.yPx === "number"
+              ? ` — (${form.offset.xPx}px, ${form.offset.yPx}px)`
+              : ""}
           </span>
         </div>
       ) : (
@@ -727,10 +548,7 @@ function LoginLogoSettingsComponent({
           <span>الشكل / وضع العرض</span>
           <select
             value={form.shape}
-            onChange={(e) => {
-              dirtyRef.current = true;
-              setForm((prev) => ({ ...prev, shape: e.target.value as LoginLogoShape }));
-            }}
+            onChange={(e) => setForm((prev) => ({ ...prev, shape: e.target.value as LoginLogoShape }))}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="auto">تلقائي</option>
@@ -762,10 +580,7 @@ function LoginLogoSettingsComponent({
           <span>طريقة احتواء الصورة</span>
           <select
             value={form.fitMode}
-            onChange={(e) => {
-              dirtyRef.current = true;
-              setForm((prev) => ({ ...prev, fitMode: e.target.value as LogoFitMode }));
-            }}
+            onChange={(e) => setForm((prev) => ({ ...prev, fitMode: e.target.value as LogoFitMode }))}
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           >
             <option value="contain">احتواء كامل (بدون قص)</option>
@@ -782,14 +597,13 @@ function LoginLogoSettingsComponent({
             max={2400}
             value={form.widthPx}
             disabled={form.shape === "fullscreen"}
-            onChange={(e) => {
-              dirtyRef.current = true;
+            onChange={(e) =>
               setForm((prev) => ({
                 ...prev,
                 sizePreset: "custom",
                 widthPx: Number(e.target.value) || 140,
-              }));
-            }}
+              }))
+            }
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink disabled:opacity-50"
           />
         </label>
@@ -802,14 +616,13 @@ function LoginLogoSettingsComponent({
             max={1600}
             value={form.heightPx}
             disabled={form.shape === "fullscreen"}
-            onChange={(e) => {
-              dirtyRef.current = true;
+            onChange={(e) =>
               setForm((prev) => ({
                 ...prev,
                 sizePreset: "custom",
                 heightPx: Number(e.target.value) || 140,
-              }));
-            }}
+              }))
+            }
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink disabled:opacity-50"
           />
         </label>
@@ -821,13 +634,12 @@ function LoginLogoSettingsComponent({
             min={20}
             max={300}
             value={form.scalePercent}
-            onChange={(e) => {
-              dirtyRef.current = true;
+            onChange={(e) =>
               setForm((prev) => ({
                 ...prev,
                 scalePercent: Number(e.target.value) || 100,
-              }));
-            }}
+              }))
+            }
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
         </label>
@@ -839,13 +651,12 @@ function LoginLogoSettingsComponent({
             min={5}
             max={100}
             value={form.opacityPercent}
-            onChange={(e) => {
-              dirtyRef.current = true;
+            onChange={(e) =>
               setForm((prev) => ({
                 ...prev,
                 opacityPercent: Number(e.target.value) || 100,
-              }));
-            }}
+              }))
+            }
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
         </label>
@@ -855,10 +666,7 @@ function LoginLogoSettingsComponent({
           <input
             type="text"
             value={form.customTitle}
-            onChange={(e) => {
-              dirtyRef.current = true;
-              setForm((prev) => ({ ...prev, customTitle: e.target.value }));
-            }}
+            onChange={(e) => setForm((prev) => ({ ...prev, customTitle: e.target.value }))}
             placeholder="اختياري"
             className="rounded-control border border-line bg-surface px-2.5 py-2 text-xs font-normal text-ink"
           />
@@ -868,10 +676,7 @@ function LoginLogoSettingsComponent({
           <input
             type="checkbox"
             checked={form.showTitle}
-            onChange={(e) => {
-              dirtyRef.current = true;
-              setForm((prev) => ({ ...prev, showTitle: e.target.checked }));
-            }}
+            onChange={(e) => setForm((prev) => ({ ...prev, showTitle: e.target.checked }))}
           />
           <span>إظهار النص أسفل اللوجو</span>
         </label>
@@ -890,10 +695,10 @@ function LoginLogoSettingsComponent({
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "لوجو شاشة تسجيل الدخول",
-  version: "1.3.0",
+  version: "1.2.0",
   author: "Internal POS Plugin",
   description:
-    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع بداية في أعلى منتصف الشاشة، سحب وإفلات حر، ووضع ملء الشاشة في الخلفية.",
+    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر على كامل الشاشة بالماوس أو اللمس.",
   defaultEnabled: false,
   slots: ["login.logo"],
   defaultSettings: { ...DEFAULT_LOGIN_LOGO_SETTINGS },
