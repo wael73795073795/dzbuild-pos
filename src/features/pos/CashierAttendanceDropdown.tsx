@@ -25,6 +25,21 @@ import {
 } from "@/lib/attendance";
 import { cn } from "@/lib/utils";
 
+const ARCHIVED_USERS_STORAGE_KEY = "dzbuild_archived_users_v1";
+const ARCHIVED_USERS_UPDATED_EVENT = "dzbuild:archived-users-updated";
+
+function readArchivedUserIds(): Set<string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(ARCHIVED_USERS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
 function parseExactNumber(raw: string): number | null {
   const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
   const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
@@ -64,8 +79,23 @@ export function CashierAttendanceDropdown({
   const staff = useStaff();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const [archiveTick, setArchiveTick] = useState(0);
 
-  const employees = useMemo(() => staff.data ?? [], [staff.data]);
+  useEffect(() => {
+    const onArchiveChange = () => setArchiveTick((prev) => prev + 1);
+    window.addEventListener(ARCHIVED_USERS_UPDATED_EVENT, onArchiveChange);
+    window.addEventListener("storage", onArchiveChange);
+    return () => {
+      window.removeEventListener(ARCHIVED_USERS_UPDATED_EVENT, onArchiveChange);
+      window.removeEventListener("storage", onArchiveChange);
+    };
+  }, []);
+
+  const employees = useMemo(() => {
+    void archiveTick;
+    const archivedIds = readArchivedUserIds();
+    return (staff.data ?? []).filter((emp) => !archivedIds.has(emp.userId));
+  }, [staff.data, archiveTick]);
   const [selectedUserId, setSelectedUserId] = useState<string>("");
 
   const [entryDate, setEntryDate] = useState<string>(() => todayDateString());
@@ -128,7 +158,11 @@ export function CashierAttendanceDropdown({
   };
 
   useEffect(() => {
-    if (!selectedUserId && employees.length > 0) {
+    if (employees.length === 0) {
+      if (selectedUserId) setSelectedUserId("");
+      return;
+    }
+    if (!selectedUserId || !employees.some((e) => e.userId === selectedUserId)) {
       setSelectedUserId(employees[0]!.userId);
     }
   }, [employees, selectedUserId]);
