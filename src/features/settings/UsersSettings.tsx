@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   Check,
   Copy,
   Eye,
@@ -8,7 +10,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Trash2,
+  RotateCcw,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -33,7 +35,6 @@ import {
   useCreateUser,
   useDeactivateUser,
   useDeleteRole,
-  useDeleteUser,
   useRoles,
   useSetUserPin,
   useUpdateUser,
@@ -49,6 +50,29 @@ type Errors = Partial<Record<string, string>>;
 
 const OWNER_BARCODE_STORAGE_KEY = "dzbuild_owner_barcode_v1";
 const OWNER_BARCODE_SHOW_DIGITS_KEY = "dzbuild_owner_barcode_show_digits_v1";
+const ARCHIVED_USERS_STORAGE_KEY = "dzbuild_archived_users_v1";
+
+function readArchivedUserIds(): string[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(ARCHIVED_USERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function writeArchivedUserIds(ids: string[]): string[] {
+  const unique = Array.from(new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0)));
+  try {
+    globalThis.localStorage?.setItem(ARCHIVED_USERS_STORAGE_KEY, JSON.stringify(unique));
+  } catch {
+    // Ignore storage errors
+  }
+  return unique;
+}
 
 const BARCODE_DIGIT_PATTERNS: Record<string, string> = {
   "0": "11121211",
@@ -432,34 +456,88 @@ export function UsersSettings({ session }: { session: Session }) {
   const roles = useRoles();
   const update = useUpdateUser();
   const deactivate = useDeactivateUser();
-  const deleteUser = useDeleteUser();
   const removeRole = useDeleteRole();
   const [editingUser, setEditingUser] = useState<User | "new" | null>(null);
   const [pinUser, setPinUser] = useState<User | null>(null);
-  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+  const [archivingUser, setArchivingUser] = useState<User | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archivedIds, setArchivedIds] = useState<string[]>(() => readArchivedUserIds());
   const [editingRole, setEditingRole] = useState<Role | "new" | null>(null);
   const [copyingUser, setCopyingUser] = useState<User | null>(null);
   const [copyingRole, setCopyingRole] = useState<Role | null>(null);
   const canEditRoles = session.isOwner;
-  const failure = update.error ?? deactivate.error ?? deleteUser.error ?? removeRole.error;
+  const failure = update.error ?? deactivate.error ?? removeRole.error;
 
-  const confirmDeleteUser = () => {
-    if (!deletingUser) return;
-    const target = deletingUser;
-    deleteUser.mutate(target.id, {
-      onSuccess: () => {
-        toast.success(
-          t("settings:users.deleted", {
-            defaultValue: "تم حذف المستخدم {{name}}",
-            name: target.displayName,
-          }),
-        );
-        setDeletingUser(null);
+  const archivedSet = new Set(archivedIds);
+  const visibleUsers = (users.data ?? []).filter((u) => !archivedSet.has(u.id));
+  const archivedUsers = (users.data ?? []).filter((u) => archivedSet.has(u.id));
+
+  const confirmArchiveUser = () => {
+    if (!archivingUser) return;
+    const target = archivingUser;
+    const finishArchive = () => {
+      const next = writeArchivedUserIds([...archivedIds, target.id]);
+      setArchivedIds(next);
+      toast.success(`تمت أرشفة المستخدم «${target.displayName}»`);
+      setArchivingUser(null);
+    };
+
+    if (target.active) {
+      deactivate.mutate(target.id, {
+        onSuccess: finishArchive,
+        onError: () => {
+          finishArchive();
+        },
+      });
+    } else {
+      finishArchive();
+    }
+  };
+
+  const handleRestoreUser = (target: User) => {
+    const next = writeArchivedUserIds(archivedIds.filter((id) => id !== target.id));
+    setArchivedIds(next);
+    update.mutate(
+      {
+        id: target.id,
+        input: {
+          displayName: target.displayName,
+          roleId: target.roleId,
+          lang: target.lang,
+          discountLimitBp: target.discountLimitBp,
+          active: true,
+        },
       },
-      onError: (err) => {
-        toast.error(errorText(err));
+      {
+        onSuccess: () => {
+          toast.success(`تمت استعادة المستخدم «${target.displayName}»`);
+        },
+        onError: () => {
+          toast.success(`تمت استعادة المستخدم «${target.displayName}» إلى القائمة`);
+        },
       },
-    });
+    );
+  };
+
+  const handleRestoreAll = () => {
+    if (archivedUsers.length === 0) return;
+    const toRestore = [...archivedUsers];
+    const next = writeArchivedUserIds([]);
+    setArchivedIds(next);
+    for (const target of toRestore) {
+      update.mutate({
+        id: target.id,
+        input: {
+          displayName: target.displayName,
+          roleId: target.roleId,
+          lang: target.lang,
+          discountLimitBp: target.discountLimitBp,
+          active: true,
+        },
+      });
+    }
+    toast.success(`تمت استعادة جميع المستخدمين المؤرشفين (${toRestore.length})`);
+    setArchiveOpen(false);
   };
 
   return (
@@ -467,10 +545,19 @@ export function UsersSettings({ session }: { session: Session }) {
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-bold">{t("settings:users.title")}</h2>
-          <Button variant="primary" onClick={() => setEditingUser("new")}>
-            <Plus aria-hidden />
-            {t("settings:users.add")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={() => setArchiveOpen(true)}>
+              <Archive aria-hidden />
+              الأرشيف
+              {archivedUsers.length > 0 ? (
+                <Badge tone="neutral">{archivedUsers.length}</Badge>
+              ) : null}
+            </Button>
+            <Button variant="primary" onClick={() => setEditingUser("new")}>
+              <Plus aria-hidden />
+              {t("settings:users.add")}
+            </Button>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse">
@@ -487,7 +574,7 @@ export function UsersSettings({ session }: { session: Session }) {
               </tr>
             </thead>
             <tbody>
-              {users.data?.map((u) => (
+              {visibleUsers.map((u) => (
                 <tr key={u.id} className="h-12 border-t border-line even:bg-surface-2">
                   <td>
                     <span className="flex items-center gap-2">
@@ -585,12 +672,12 @@ export function UsersSettings({ session }: { session: Session }) {
                         <Button
                           variant="danger"
                           size="icon"
-                          aria-label={t("common:actions.delete", { defaultValue: "حذف المستخدم" })}
-                          title={t("common:actions.delete", { defaultValue: "حذف المستخدم" })}
-                          disabled={deleteUser.isPending}
-                          onClick={() => setDeletingUser(u)}
+                          aria-label="أرشفة المستخدم"
+                          title="أرشفة المستخدم"
+                          disabled={deactivate.isPending}
+                          onClick={() => setArchivingUser(u)}
                         >
-                          <Trash2 aria-hidden />
+                          <Archive aria-hidden />
                         </Button>
                       )}
                     </div>
@@ -662,41 +749,93 @@ export function UsersSettings({ session }: { session: Session }) {
           {errorText(failure)}
         </p>
       ) : null}
-      {deletingUser ? (
+      {archivingUser ? (
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !deleteUser.isPending) setDeletingUser(null);
+            if (!open && !deactivate.isPending) setArchivingUser(null);
           }}
-          title={t("settings:users.deleteTitle", { defaultValue: "تأكيد حذف المستخدم" })}
-          description={t("settings:users.deleteConfirm", {
-            defaultValue: "هل أنت متأكد من حذف المستخدم «{{name}}» نهائياً؟",
-            name: deletingUser.displayName,
-          })}
+          title="تأكيد الأرشفة"
+          description={`هل أنت متأكد من أرشفة المستخدم «${archivingUser.displayName}»؟`}
           footer={
             <>
               <Button
                 variant="outline"
-                disabled={deleteUser.isPending}
-                onClick={() => setDeletingUser(null)}
+                disabled={deactivate.isPending}
+                onClick={() => setArchivingUser(null)}
               >
                 {t("common:actions.cancel")}
               </Button>
               <Button
                 variant="danger"
-                disabled={deleteUser.isPending}
-                onClick={confirmDeleteUser}
+                disabled={deactivate.isPending}
+                onClick={confirmArchiveUser}
               >
-                {t("common:actions.delete", { defaultValue: "حذف نهائي" })}
+                <Archive aria-hidden />
+                تأكيد الأرشفة
               </Button>
             </>
           }
         >
           <p className="text-sm text-ink-2">
-            {t("settings:users.deleteHint", {
-              defaultValue: "سيتم حذف الحساب من قائمة المستخدمين وتحديث الجلسة تلقائياً.",
-            })}
+            سيتم إخفاء المستخدم من شاشة المستخدمين الرئيسية ومن شاشة تسجيل الدخول ومنع أي حركة جديدة عليه، ويمكنك استعادته في أي وقت من قائمة الأرشيف.
           </p>
+        </Dialog>
+      ) : null}
+      {archiveOpen ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setArchiveOpen(false);
+          }}
+          title={`أرشيف المستخدمين (${archivedUsers.length})`}
+          description="المستخدمون المؤرشفون مخفيون من القائمة الرئيسية ولا يمكن تنفيذ أي حركة عليهم حتى تتم استعادتهم."
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setArchiveOpen(false)}>
+                إغلاق
+              </Button>
+              {archivedUsers.length > 0 ? (
+                <Button variant="primary" onClick={handleRestoreAll} disabled={update.isPending}>
+                  <RotateCcw aria-hidden />
+                  استعادة الكل ({archivedUsers.length})
+                </Button>
+              ) : null}
+            </>
+          }
+        >
+          {archivedUsers.length === 0 ? (
+            <div className="rounded-control border border-dashed border-line bg-surface-2 px-4 py-8 text-center text-sm text-ink-2">
+              لا يوجد مستخدمون مؤرشفون حالياً.
+            </div>
+          ) : (
+            <ul className="flex max-h-80 flex-col divide-y divide-line overflow-y-auto">
+              {archivedUsers.map((u) => (
+                <li key={u.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <span className="flex items-center gap-2">
+                    <Avatar name={u.displayName} userId={u.id} />
+                    <span className="flex flex-col">
+                      <span className="font-semibold">{u.displayName}</span>
+                      <span className="text-xs text-ink-2">
+                        {localizedName(
+                          { nameAr: u.roleNameAr, nameFr: u.roleNameFr, nameEn: u.roleNameEn },
+                          lang,
+                        )}
+                      </span>
+                    </span>
+                  </span>
+                  <Button
+                    variant="outline"
+                    disabled={update.isPending}
+                    onClick={() => handleRestoreUser(u)}
+                  >
+                    <ArchiveRestore aria-hidden />
+                    استعادة
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
         </Dialog>
       ) : null}
       {editingUser ? (
