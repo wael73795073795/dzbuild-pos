@@ -810,7 +810,6 @@ pub const NEVER_OPEN: &[&str] = &[
     "settings_set",
     "users_create",
     "users_update",
-    "users_delete",
     "roles_create",
     "roles_update",
     "roles_delete",
