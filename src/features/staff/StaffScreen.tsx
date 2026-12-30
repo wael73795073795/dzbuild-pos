@@ -15,6 +15,21 @@ import { useLang } from "@/lib/use-language";
 import { ATTENDANCE_UPDATED_EVENT, computeLiveAdvancesForEmployee } from "@/lib/attendance";
 import { StaffPage } from "./StaffPage";
 
+const ARCHIVED_USERS_STORAGE_KEY = "dzbuild_archived_users_v1";
+const ARCHIVED_USERS_UPDATED_EVENT = "dzbuild:archived-users-updated";
+
+function readArchivedUserIds(): Set<string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(ARCHIVED_USERS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
 function normalizeAdvanceAmount(rawValue: unknown, backendOwed: number): number {
   const numeric = typeof rawValue === "number" ? rawValue : Number(rawValue);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
@@ -91,12 +106,14 @@ function Employees() {
   const [, setSyncTick] = useState(0);
 
   useEffect(() => {
-    const onAttendanceChange = () => setSyncTick((prev) => prev + 1);
-    window.addEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
-    window.addEventListener("storage", onAttendanceChange);
+    const onSyncChange = () => setSyncTick((prev) => prev + 1);
+    window.addEventListener(ATTENDANCE_UPDATED_EVENT, onSyncChange);
+    window.addEventListener(ARCHIVED_USERS_UPDATED_EVENT, onSyncChange);
+    window.addEventListener("storage", onSyncChange);
     return () => {
-      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onAttendanceChange);
-      window.removeEventListener("storage", onAttendanceChange);
+      window.removeEventListener(ATTENDANCE_UPDATED_EVENT, onSyncChange);
+      window.removeEventListener(ARCHIVED_USERS_UPDATED_EVENT, onSyncChange);
+      window.removeEventListener("storage", onSyncChange);
     };
   }, []);
 
@@ -107,7 +124,8 @@ function Employees() {
       </p>
     );
   }
-  const rows = staff.data ?? [];
+  const archivedIds = readArchivedUserIds();
+  const rows = (staff.data ?? []).filter((p) => !archivedIds.has(p.userId));
   if (rows.length === 0) {
     return (
       <p className="rounded-card border border-dashed border-line p-6 text-center text-ink-2">
