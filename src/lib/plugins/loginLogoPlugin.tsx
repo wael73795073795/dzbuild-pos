@@ -15,9 +15,6 @@ export type LoginLogoShape = "auto" | "square" | "circle" | "fullscreen";
 export interface LoginLogoOffset {
   xPercent: number;
   yPercent: number;
-  /** إحداثيات مطلقة بالبكسل على الشاشة بالكامل (اختياري لمرونة التحريك الحر) */
-  xPx?: number;
-  yPx?: number;
 }
 
 export interface LoginLogoPluginSettings {
@@ -47,8 +44,6 @@ export const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   customTitle: "",
   offset: { xPercent: 0, yPercent: 0 },
 };
-
-const MAX_OFFSET_PERCENT = 100;
 
 export function normalizeLoginLogoSettings(
   raw: Record<string, unknown> | undefined,
@@ -100,20 +95,12 @@ export function normalizeLoginLogoSettings(
     s.offset && typeof s.offset === "object" ? (s.offset as Record<string, unknown>) : {};
   const xPercent =
     typeof rawOffset.xPercent === "number" && Number.isFinite(rawOffset.xPercent)
-      ? Math.max(-MAX_OFFSET_PERCENT, Math.min(MAX_OFFSET_PERCENT, Math.round(rawOffset.xPercent)))
+      ? Math.max(-45, Math.min(45, Math.round(rawOffset.xPercent)))
       : 0;
   const yPercent =
     typeof rawOffset.yPercent === "number" && Number.isFinite(rawOffset.yPercent)
-      ? Math.max(-MAX_OFFSET_PERCENT, Math.min(MAX_OFFSET_PERCENT, Math.round(rawOffset.yPercent)))
+      ? Math.max(-45, Math.min(45, Math.round(rawOffset.yPercent)))
       : 0;
-  const xPx =
-    typeof rawOffset.xPx === "number" && Number.isFinite(rawOffset.xPx)
-      ? Math.round(rawOffset.xPx)
-      : undefined;
-  const yPx =
-    typeof rawOffset.yPx === "number" && Number.isFinite(rawOffset.yPx)
-      ? Math.round(rawOffset.yPx)
-      : undefined;
 
   return {
     logoDataUrl,
@@ -126,7 +113,7 @@ export function normalizeLoginLogoSettings(
     opacityPercent,
     showTitle,
     customTitle,
-    offset: { xPercent, yPercent, xPx, yPx },
+    offset: { xPercent, yPercent },
   };
 }
 
@@ -145,105 +132,19 @@ function getPresetDimensions(preset: LoginLogoPluginSettings["sizePreset"]): { w
   }
 }
 
-function clampToViewport(
-  left: number,
-  top: number,
-  width: number,
-  height: number,
-): { left: number; top: number } {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-  const maxLeft = Math.max(0, vw - Math.min(width, vw));
-  const maxTop = Math.max(0, vh - Math.min(height, vh));
-  return {
-    left: Math.max(0, Math.min(maxLeft, Math.round(left))),
-    top: Math.max(0, Math.min(maxTop, Math.round(top))),
-  };
-}
-
 function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const cfg = normalizeLoginLogoSettings(plugin.state.settings);
-  const [isDragging, setIsDragging] = useState(false);
-  const [viewportPos, setViewportPos] = useState<{ left: number; top: number } | null>(() => {
-    if (typeof cfg.offset.xPx === "number" && typeof cfg.offset.yPx === "number") {
-      return { left: cfg.offset.xPx, top: cfg.offset.yPx };
-    }
-    return null;
-  });
-
-  const placeholderRef = useRef<HTMLDivElement | null>(null);
+  const [dragOffset, setDragOffset] = useState<LoginLogoOffset>(cfg.offset);
   const dragStateRef = useRef<{
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    startLeft: number;
-    startTop: number;
-    width: number;
-    height: number;
-    latestLeft: number;
-    latestTop: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
   } | null>(null);
 
   useEffect(() => {
-    if (typeof cfg.offset.xPx === "number" && typeof cfg.offset.yPx === "number") {
-      setViewportPos({ left: cfg.offset.xPx, top: cfg.offset.yPx });
-    } else if (cfg.offset.xPercent === 0 && cfg.offset.yPercent === 0) {
-      setViewportPos(null);
-    }
-  }, [cfg.offset.xPx, cfg.offset.yPx, cfg.offset.xPercent, cfg.offset.yPercent]);
-
-  useEffect(() => {
-    const handleWindowPointerMove = (e: PointerEvent) => {
-      const st = dragStateRef.current;
-      if (!st || e.pointerId !== st.pointerId) return;
-      const dx = e.clientX - st.startClientX;
-      const dy = e.clientY - st.startClientY;
-      const clamped = clampToViewport(st.startLeft + dx, st.startTop + dy, st.width, st.height);
-      st.latestLeft = clamped.left;
-      st.latestTop = clamped.top;
-      setViewportPos(clamped);
-    };
-
-    const finishWindowDrag = (e: PointerEvent) => {
-      const st = dragStateRef.current;
-      if (!st || e.pointerId !== st.pointerId) return;
-      dragStateRef.current = null;
-      setIsDragging(false);
-
-      const vw = Math.max(1, window.innerWidth);
-      const vh = Math.max(1, window.innerHeight);
-      const nextXPercent = Math.max(
-        -MAX_OFFSET_PERCENT,
-        Math.min(MAX_OFFSET_PERCENT, Math.round(((st.latestLeft - vw / 2) / vw) * 100)),
-      );
-      const nextYPercent = Math.max(
-        -MAX_OFFSET_PERCENT,
-        Math.min(MAX_OFFSET_PERCENT, Math.round(((st.latestTop - vh / 2) / vh) * 100)),
-      );
-
-      const nextOffset: LoginLogoOffset = {
-        xPercent: nextXPercent,
-        yPercent: nextYPercent,
-        xPx: st.latestLeft,
-        yPx: st.latestTop,
-      };
-
-      host.updatePluginSettings(plugin.definition.id, {
-        ...cfg,
-        offset: nextOffset,
-      });
-    };
-
-    window.addEventListener("pointermove", handleWindowPointerMove);
-    window.addEventListener("pointerup", finishWindowDrag);
-    window.addEventListener("pointercancel", finishWindowDrag);
-
-    return () => {
-      window.removeEventListener("pointermove", handleWindowPointerMove);
-      window.removeEventListener("pointerup", finishWindowDrag);
-      window.removeEventListener("pointercancel", finishWindowDrag);
-    };
-  }, [cfg, host, plugin.definition.id]);
+    setDragOffset(cfg.offset);
+  }, [cfg.offset.xPercent, cfg.offset.yPercent]);
 
   if (!cfg.logoDataUrl) {
     return null;
@@ -300,89 +201,76 @@ function LoginLogoSlotRenderer({ plugin, host }: PluginSlotViewProps) {
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    e.preventDefault();
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const startLeft = viewportPos ? viewportPos.left : rect.left;
-    const startTop = viewportPos ? viewportPos.top : rect.top;
-
+    e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      startLeft,
-      startTop,
-      width: rect.width || finalW,
-      height: rect.height || finalH,
-      latestLeft: startLeft,
-      latestTop: startTop,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: dragOffset.xPercent,
+      origY: dragOffset.yPercent,
     };
-
-    setViewportPos({ left: startLeft, top: startTop });
-    setIsDragging(true);
   };
 
-  const hasFreePosition = viewportPos !== null;
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st) return;
+    const dxPct = ((e.clientX - st.startX) / Math.max(1, window.innerWidth)) * 100;
+    const dyPct = ((e.clientY - st.startY) / Math.max(1, window.innerHeight)) * 100;
+    const nextX = Math.max(-45, Math.min(45, Math.round(st.origX + dxPct)));
+    const nextY = Math.max(-45, Math.min(45, Math.round(st.origY + dyPct)));
+    setDragOffset({ xPercent: nextX, yPercent: nextY });
+  };
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const finalOffset = { ...dragOffset };
+    dragStateRef.current = null;
+    host.updatePluginSettings(plugin.definition.id, {
+      ...cfg,
+      offset: finalOffset,
+    });
+  };
+
+  const translateX = (dragOffset.xPercent / 100) * (typeof window !== "undefined" ? window.innerWidth : 1000);
+  const translateY = (dragOffset.yPercent / 100) * (typeof window !== "undefined" ? window.innerHeight : 700);
 
   return (
-    <>
-      {hasFreePosition ? (
-        <div
-          aria-hidden="true"
-          ref={placeholderRef}
-          style={{ width: `${finalW}px`, height: `${finalH}px` }}
-          className="mb-2 opacity-0 pointer-events-none"
-        />
+    <div
+      data-plugin-id={plugin.definition.id}
+      data-login-logo-mode={cfg.shape}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      title="اسحب وأفلت اللوجو في أي مكان بالماوس أو اللمس"
+      style={{
+        transform: `translate3d(${Math.round(translateX)}px, ${Math.round(translateY)}px, 0)`,
+        touchAction: "none",
+      }}
+      className="group relative z-20 mb-2 flex cursor-grab flex-col items-center justify-center gap-2 select-none active:cursor-grabbing"
+    >
+      <img
+        src={cfg.logoDataUrl}
+        alt={cfg.customTitle || plugin.definition.name}
+        draggable={false}
+        style={{
+          width: `${finalW}px`,
+          height: `${finalH}px`,
+          objectFit: objectFitStyle,
+          opacity,
+        }}
+        className={shapeClass}
+      />
+      <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink-2 opacity-0 shadow transition-opacity group-hover:opacity-100">
+        <Move className="size-3" />
+        سحب وإفلات
+      </span>
+      {cfg.showTitle && cfg.customTitle.trim() ? (
+        <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
       ) : null}
-
-      <div
-        ref={placeholderRef}
-        data-plugin-id={plugin.definition.id}
-        data-login-logo-mode={cfg.shape}
-        onPointerDown={handlePointerDown}
-        title="اسحب وأفلت اللوجو في أي مكان على الشاشة بالكامل"
-        style={
-          hasFreePosition
-            ? {
-                position: "fixed",
-                left: `${viewportPos.left}px`,
-                top: `${viewportPos.top}px`,
-                zIndex: 60,
-                touchAction: "none",
-              }
-            : {
-                transform:
-                  cfg.offset.xPercent !== 0 || cfg.offset.yPercent !== 0
-                    ? `translate3d(${Math.round((cfg.offset.xPercent / 100) * window.innerWidth)}px, ${Math.round((cfg.offset.yPercent / 100) * window.innerHeight)}px, 0)`
-                    : undefined,
-                touchAction: "none",
-              }
-        }
-        className={`group relative z-20 mb-2 flex flex-col items-center justify-center gap-2 select-none ${
-          isDragging ? "cursor-grabbing" : "cursor-grab"
-        }`}
-      >
-        <img
-          src={cfg.logoDataUrl}
-          alt={cfg.customTitle || plugin.definition.name}
-          draggable={false}
-          style={{
-            width: `${finalW}px`,
-            height: `${finalH}px`,
-            objectFit: objectFitStyle,
-            opacity,
-          }}
-          className={shapeClass}
-        />
-        <span className="pointer-events-none inline-flex items-center gap-1 rounded-full bg-surface/90 px-2 py-0.5 text-[11px] font-semibold text-ink-2 opacity-0 shadow transition-opacity group-hover:opacity-100">
-          <Move className="size-3" />
-          سحب وإفلات (كامل الشاشة)
-        </span>
-        {cfg.showTitle && cfg.customTitle.trim() ? (
-          <span className="text-sm font-bold text-ink">{cfg.customTitle.trim()}</span>
-        ) : null}
-      </div>
-    </>
+    </div>
   );
 }
 
@@ -485,7 +373,7 @@ function LoginLogoSettingsComponent({
         <div>
           <h4 className="font-bold text-ink">إعدادات شعار شاشة تسجيل الدخول</h4>
           <p className="text-xs text-ink-2">
-            تحكم في شكل وحجم ومكان اللوجو (سحب وإفلات حر على كامل الشاشة بالماوس أو اللمس) أو جعله خلفية كاملة.
+            تحكم في شكل وحجم ومكان اللوجو (سحب وإفلات بالماوس أو اللمس) أو جعله خلفية كاملة خلف عناصر الدخول.
           </p>
         </div>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -534,9 +422,6 @@ function LoginLogoSettingsComponent({
           />
           <span className="text-xs text-ink-2">
             الموضع الحالي: أفقي ({form.offset.xPercent}%) / رأسي ({form.offset.yPercent}%)
-            {typeof form.offset.xPx === "number" && typeof form.offset.yPx === "number"
-              ? ` — (${form.offset.xPx}px, ${form.offset.yPx}px)`
-              : ""}
           </span>
         </div>
       ) : (
@@ -695,10 +580,10 @@ function LoginLogoSettingsComponent({
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "لوجو شاشة تسجيل الدخول",
-  version: "1.2.0",
+  version: "1.1.0",
   author: "Internal POS Plugin",
   description:
-    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر على كامل الشاشة بالماوس أو اللمس.",
+    "إضافة داخلية لإظهار وتخصيص شعار/لوجو شاشة تسجيل الدخول مع سحب وإفلات حر بالماوس أو اللمس ووضع ملء الشاشة في الخلفية.",
   defaultEnabled: false,
   slots: ["login.logo"],
   defaultSettings: { ...DEFAULT_LOGIN_LOGO_SETTINGS },
