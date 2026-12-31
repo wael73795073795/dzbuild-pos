@@ -1750,11 +1750,16 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const inInput = Boolean(target?.closest("input, textarea, select, [contenteditable='true']"));
+      const isQuickBarcode = target === quickBarcodeRef.current;
+      const hasTypedBarcode =
+        isQuickBarcode && (quickBarcodeRef.current?.value.trim().length ?? 0) > 0;
 
-      if (event.key === "Delete" && !inInput) {
-        const currentSelected = useCart.getState().selected;
-        if (currentSelected === null || !useCart.getState().lines[currentSelected]) return;
+      if (event.key === "Delete" && (!inInput || (isQuickBarcode && !hasTypedBarcode))) {
+        const st = useCart.getState();
+        const currentSelected = st.selected;
+        if (currentSelected === null || !st.lines[currentSelected]) return;
         event.preventDefault();
+        event.stopPropagation();
         void voidLine(currentSelected);
         return;
       }
@@ -1772,8 +1777,8 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [anySubModal, approval.pending, cancelSale, dialog, isCancelling, isVoiding, quickBusy, voidLine]);
 
   const toggleDepartments = () => {
@@ -2027,18 +2032,6 @@ export function SaleScreen({ session, withTables = false }: { session: Session; 
         >
           <Wallet aria-hidden />
           <span>{t("pos:actions.drawer")}</span>
-        </Button>
-
-        <Button
-          className={posBtnClass}
-          title="حفظ / تحصيل (F12)"
-          onClick={pay}
-          disabled={lines.length === 0 || Boolean(preview.error) || quickBusy}
-          shortcut="F12"
-          shortcutLabel="F12"
-        >
-          <Equal aria-hidden />
-          <span>حفظ F12</span>
         </Button>
 
         <Button
