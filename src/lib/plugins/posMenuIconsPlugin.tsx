@@ -334,12 +334,29 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   );
   const [liveCfg, setLiveCfg] = useState<PosMenuIconsPluginSettings>(cfg);
   const [open, setOpen] = useState(false);
+  const [inPosMenu, setInPosMenu] = useState<boolean>(false);
   const [panelPos, setPanelPos] = useState<{ x: number; y: number }>(() => ({
     x: typeof window !== "undefined" ? Math.max(16, window.innerWidth - 364) : 24,
     y: 64,
   }));
+  const rootRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const toastDoneRef = useRef(false);
+
+  // إظهار أوضاع الكروت فقط داخل نافذة PosMenu وليس في SaleScreen
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const check = () => {
+      const el = rootRef.current;
+      const insideMenuDialog = Boolean(el?.closest('[role="dialog"]'));
+      const hasMenuGrid = Boolean(document.querySelector('[data-pos-menu-cards-grid="true"]'));
+      setInPosMenu(insideMenuDialog && hasMenuGrid);
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
 
   const onPanelHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
@@ -375,7 +392,13 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   }, [cfg]);
 
   useEffect(() => {
-    if (toastDoneRef.current) return;
+    if (!inPosMenu) {
+      setOpen(false);
+    }
+  }, [inPosMenu]);
+
+  useEffect(() => {
+    if (toastDoneRef.current || !inPosMenu) return;
     toastDoneRef.current = true;
     try {
       if (sessionStorage.getItem(TOAST_SESSION_KEY) !== plugin.definition.id) {
@@ -385,7 +408,7 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     } catch {
       host.notify("تم التعديل على البوص منيو", "success");
     }
-  }, [host, plugin.definition.id]);
+  }, [host, inPosMenu, plugin.definition.id]);
 
   const persist = (next: PosMenuIconsPluginSettings) => {
     setLiveCfg(next);
@@ -479,7 +502,7 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     });
 
     return () => cleanups.forEach((fn) => fn());
-  }, [liveCfg]);
+  }, [liveCfg, inPosMenu]);
 
   const canCustomize = hasPluginPermission(host.session, POS_MENU_ICONS_PERMISSION);
   if (!canCustomize) return null;
@@ -551,163 +574,171 @@ function PosMenuIconsSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const rootStyle: CSSProperties = { direction: "rtl" };
 
   return (
-    <div style={rootStyle} className="relative inline-flex items-center">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-xs font-bold text-ink hover:bg-surface"
-      >
-        <LayoutGrid className="size-3.5" />
-        <span>أوضاع الكروت</span>
-        <ChevronDown className="size-3.5" />
-      </button>
-
-      {open ? (
-        <div
-          className="dz-pos-modes-popover"
-          style={{ left: `${panelPos.x}px`, top: `${panelPos.y}px` }}
-        >
-          <div
-            onPointerDown={onPanelHeaderPointerDown}
-            onPointerMove={onPanelHeaderPointerMove}
-            onPointerUp={onPanelHeaderPointerUp}
-            onPointerCancel={onPanelHeaderPointerUp}
-            title="اسحب لنقل النافذة لأي مكان"
-            className="mb-2.5 flex cursor-grab items-center justify-between border-b border-slate-600/60 pb-2 select-none active:cursor-grabbing"
+    <div
+      ref={rootRef}
+      style={inPosMenu ? rootStyle : { display: "none" }}
+      className="relative inline-flex items-center"
+    >
+      {inPosMenu ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-control border border-line bg-surface-2 px-3 py-1.5 text-xs font-bold text-ink hover:bg-surface"
           >
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold">
-              <Move className="size-3.5 text-sky-300" />
-              Layout (أوضاع الكروت)
-            </span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="rounded p-1 text-slate-300 hover:bg-slate-700 hover:text-white"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
+            <LayoutGrid className="size-3.5" />
+            <span>أوضاع الكروت</span>
+            <ChevronDown className="size-3.5" />
+          </button>
 
-          <div className="mb-3 grid grid-cols-5 gap-1 rounded-lg bg-slate-900/70 p-1">
-            {layouts.map(({ id, label, Icon }) => {
-              const active = !liveCfg.freeMode && liveCfg.viewMode === id;
-              return (
+          {open ? (
+            <div
+              className="dz-pos-modes-popover"
+              style={{ left: `${panelPos.x}px`, top: `${panelPos.y}px` }}
+            >
+              <div
+                onPointerDown={onPanelHeaderPointerDown}
+                onPointerMove={onPanelHeaderPointerMove}
+                onPointerUp={onPanelHeaderPointerUp}
+                onPointerCancel={onPanelHeaderPointerUp}
+                title="اسحب لنقل النافذة لأي مكان"
+                className="mb-2.5 flex cursor-grab items-center justify-between border-b border-slate-600/60 pb-2 select-none active:cursor-grabbing"
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <Move className="size-3.5 text-sky-300" />
+                  Layout (أوضاع الكروت)
+                </span>
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => patch({ viewMode: id, freeMode: false, pinned: false })}
-                  className={`flex flex-col items-center gap-1 rounded-md py-1.5 text-[10px] font-semibold ${
-                    active
-                      ? "bg-slate-700 text-sky-300 ring-1 ring-sky-400/50"
-                      : "text-slate-300 hover:bg-slate-800"
+                  onClick={() => setOpen(false)}
+                  className="rounded p-1 text-slate-300 hover:bg-slate-700 hover:text-white"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+
+              <div className="mb-3 grid grid-cols-5 gap-1 rounded-lg bg-slate-900/70 p-1">
+                {layouts.map(({ id, label, Icon }) => {
+                  const active = !liveCfg.freeMode && liveCfg.viewMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => patch({ viewMode: id, freeMode: false, pinned: false })}
+                      className={`flex flex-col items-center gap-1 rounded-md py-1.5 text-[10px] font-semibold ${
+                        active
+                          ? "bg-slate-700 text-sky-300 ring-1 ring-sky-400/50"
+                          : "text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      <Icon className="size-4" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mb-2.5">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span>
+                    حجم الأيقونات ({liveCfg.freeMode && liveCfg.selectedCardKeys.length > 0 ? "المحدد" : "الكل"})
+                  </span>
+                  <span className="font-bold text-sky-300">{activeScale}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={180}
+                  step={2}
+                  value={activeScale}
+                  onChange={(e) => handleSizeSlider(Number(e.target.value))}
+                  className="w-full cursor-pointer accent-sky-400"
+                />
+              </div>
+
+              <div className="mb-3">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span>المسافات بين الكروت</span>
+                  <span className="font-bold text-sky-300">{liveCfg.spacingPx}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={64}
+                  step={2}
+                  value={liveCfg.spacingPx}
+                  onChange={(e) => patch({ spacingPx: Number(e.target.value) })}
+                  className="w-full cursor-pointer accent-sky-400"
+                />
+              </div>
+
+              <div className="mb-3">
+                <label className="mb-1 block text-[11px] text-slate-300">
+                  خانة الحركات (Hover)
+                </label>
+                <select
+                  value={activeMotion}
+                  onChange={(e) => handleMotionSelect(e.target.value as PosMenuHoverMotion)}
+                  style={{ backgroundColor: "#0f172a", color: "#f8fafc", colorScheme: "dark" }}
+                  className="w-full rounded-md border border-slate-600 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                >
+                  {motions.map((m) => (
+                    <option
+                      key={m.id}
+                      value={m.id}
+                      style={{ backgroundColor: "#0f172a", color: "#f8fafc" }}
+                    >
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-slate-600/60 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      freeMode: !liveCfg.freeMode,
+                      viewMode: !liveCfg.freeMode ? "free" : "grid_md",
+                      selectedCardKeys: liveCfg.freeMode ? [] : liveCfg.selectedCardKeys,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${
+                    liveCfg.freeMode
+                      ? "bg-sky-500 text-slate-950"
+                      : "bg-slate-700 text-white hover:bg-slate-600"
                   }`}
                 >
-                  <Icon className="size-4" />
-                  <span>{label}</span>
+                  <Move className="size-3.5" />
+                  <span>الوضع الحر</span>
                 </button>
-              );
-            })}
-          </div>
 
-          <div className="mb-2.5">
-            <div className="mb-1 flex items-center justify-between text-[11px]">
-              <span>
-                حجم الأيقونات ({liveCfg.freeMode && liveCfg.selectedCardKeys.length > 0 ? "المحدد" : "الكل"})
-              </span>
-              <span className="font-bold text-sky-300">{activeScale}%</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => persist({ ...DEFAULT_POS_MENU_ICONS_SETTINGS })}
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                    title="إعادة ضبط"
+                  >
+                    <RotateCcw className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      patch({ freeMode: false, selectedCardKeys: [], pinned: true });
+                      setOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    <Check className="size-3.5" />
+                    <span>موافق</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <input
-              type="range"
-              min={60}
-              max={180}
-              step={2}
-              value={activeScale}
-              onChange={(e) => handleSizeSlider(Number(e.target.value))}
-              className="w-full cursor-pointer accent-sky-400"
-            />
-          </div>
-
-          <div className="mb-3">
-            <div className="mb-1 flex items-center justify-between text-[11px]">
-              <span>المسافات بين الكروت</span>
-              <span className="font-bold text-sky-300">{liveCfg.spacingPx}px</span>
-            </div>
-            <input
-              type="range"
-              min={4}
-              max={64}
-              step={2}
-              value={liveCfg.spacingPx}
-              onChange={(e) => patch({ spacingPx: Number(e.target.value) })}
-              className="w-full cursor-pointer accent-sky-400"
-            />
-          </div>
-
-          <div className="mb-3">
-            <label className="mb-1 block text-[11px] text-slate-300">
-              خانة الحركات (Hover)
-            </label>
-            <select
-              value={activeMotion}
-              onChange={(e) => handleMotionSelect(e.target.value as PosMenuHoverMotion)}
-              style={{ backgroundColor: "#0f172a", color: "#f8fafc", colorScheme: "dark" }}
-              className="w-full rounded-md border border-slate-600 bg-slate-900 px-2 py-1.5 text-xs text-white"
-            >
-              {motions.map((m) => (
-                <option
-                  key={m.id}
-                  value={m.id}
-                  style={{ backgroundColor: "#0f172a", color: "#f8fafc" }}
-                >
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 border-t border-slate-600/60 pt-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                patch({
-                  freeMode: !liveCfg.freeMode,
-                  viewMode: !liveCfg.freeMode ? "free" : "grid_md",
-                  selectedCardKeys: liveCfg.freeMode ? [] : liveCfg.selectedCardKeys,
-                })
-              }
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${
-                liveCfg.freeMode
-                  ? "bg-sky-500 text-slate-950"
-                  : "bg-slate-700 text-white hover:bg-slate-600"
-              }`}
-            >
-              <Move className="size-3.5" />
-              <span>الوضع الحر</span>
-            </button>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => persist({ ...DEFAULT_POS_MENU_ICONS_SETTINGS })}
-                className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-                title="إعادة ضبط"
-              >
-                <RotateCcw className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  patch({ freeMode: false, selectedCardKeys: [], pinned: true });
-                  setOpen(false);
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-              >
-                <Check className="size-3.5" />
-                <span>موافق</span>
-              </button>
-            </div>
-          </div>
-        </div>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
