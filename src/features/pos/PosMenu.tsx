@@ -18,6 +18,7 @@ import { usePackState } from "@/lib/ipc/pack-state";
 import type { Permission, Session } from "@/lib/ipc/types";
 import { ariaKey, keyLabel } from "@/lib/key-map";
 import { localizedName } from "@/lib/names";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { useLang } from "@/lib/use-language";
 import { useCart } from "./cart-store";
 import type { PosContext } from "./PosDialogs";
@@ -126,6 +127,7 @@ export function PosMenu({
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
           <h2 className="text-lg font-bold text-ink">{t("nav:mainMenu")}</h2>
           <div className="relative flex flex-wrap items-center gap-2">
+            <PluginSlot slot="pos.topbar" />
             <Button variant="ghost" onClick={onClose} aria-label={t("common:close")}>
               ✕
             </Button>
