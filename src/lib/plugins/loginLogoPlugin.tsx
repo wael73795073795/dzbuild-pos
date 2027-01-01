@@ -17,12 +17,13 @@ import {
 import { hasPluginPermission } from "./host";
 import type {
   LogoFitMode,
+  Permission,
   PluginDefinition,
   PluginSlotViewProps,
 } from "./types";
 
 export const LOGIN_LOGO_PLUGIN_ID = "internal.login.logo";
-export const LOGIN_LOGO_PERMISSION = "login.logo.customize" as const;
+export const LOGIN_LOGO_PERMISSION = "login.logo.customize" as Permission;
 
 export type LoginSceneId =
   | "tnt_box"
@@ -112,6 +113,21 @@ export const DEFAULT_LOGIN_LOGO_SETTINGS: LoginLogoPluginSettings = {
   scalePercent: 100,
   showTitleBesideLogo: false,
 };
+
+function getSceneAt(index: number): LoginSceneMeta {
+  const normalized = ((index % LOGIN_SCENES.length) + LOGIN_SCENES.length) % LOGIN_SCENES.length;
+  return (
+    LOGIN_SCENES[normalized] ?? {
+      id: "tnt_box",
+      number: 1,
+      titleAr: "TNT والصندوق",
+      accent: "#ef4444",
+      secondary: "#f59e0b",
+      durationMs: 2600,
+      usesStaffCount: true,
+    }
+  );
+}
 
 const STYLE_ID = "dzbuild-login-scenes-style-v2";
 const SESSION_COUNTER_KEY = "dzbuild_login_scene_session_counter_v1";
@@ -511,7 +527,7 @@ function LoginLogoBannerSlotRenderer({ plugin, host }: PluginSlotViewProps) {
   const timersRef = useRef<number[]>([]);
   const disconnectObserverRef = useRef<(() => void) | null>(null);
 
-  const scene = LOGIN_SCENES[activeSceneIndex % LOGIN_SCENES.length] ?? LOGIN_SCENES[0];
+  const scene: LoginSceneMeta = getSceneAt(activeSceneIndex);
 
   const clearTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -653,7 +669,7 @@ function LoginLogoBannerSlotRenderer({ plugin, host }: PluginSlotViewProps) {
     } catch {
       // ignore
     }
-    runSceneSequence(LOGIN_SCENES[normalized]);
+    runSceneSequence(getSceneAt(normalized));
   };
 
   const rootStyle: CSSProperties = { direction: "rtl" };
@@ -761,7 +777,7 @@ function LoginLogoBannerSlotRenderer({ plugin, host }: PluginSlotViewProps) {
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "مشاهد شاشة تسجيل الدخول التفاعلية (20 مشهد)",
-  version: "6.2.0",
+  version: "6.2.1",
   author: "Internal POS Plugin",
   description:
     "إضافة متكاملة لـ login.banner و login.logo تضم 20 مشهداً ملوّناً تتبدّل تلقائياً مع كل دخول/خروج، مع تكيّف عدد العناصر في اللوحة والتصوير حسب عدد كروت الموظفين وتخطي فوري.",
