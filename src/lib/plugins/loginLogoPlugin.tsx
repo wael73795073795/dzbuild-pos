@@ -15,9 +15,9 @@ import {
   VolumeX,
 } from "lucide-react";
 import { hasPluginPermission } from "./host";
+import type { Permission } from "@/lib/ipc/types";
 import type {
   LogoFitMode,
-  Permission,
   PluginDefinition,
   PluginSlotViewProps,
 } from "./types";
@@ -777,7 +777,7 @@ function LoginLogoBannerSlotRenderer({ plugin, host }: PluginSlotViewProps) {
 export const loginLogoPlugin: PluginDefinition = {
   id: LOGIN_LOGO_PLUGIN_ID,
   name: "مشاهد شاشة تسجيل الدخول التفاعلية (20 مشهد)",
-  version: "6.2.1",
+  version: "6.2.2",
   author: "Internal POS Plugin",
   description:
     "إضافة متكاملة لـ login.banner و login.logo تضم 20 مشهداً ملوّناً تتبدّل تلقائياً مع كل دخول/خروج، مع تكيّف عدد العناصر في اللوحة والتصوير حسب عدد كروت الموظفين وتخطي فوري.",
