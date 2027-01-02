@@ -256,16 +256,19 @@ export function RoleDialog({ role, onClose }: { role: Role | null; onClose: () =
 
         <fieldset className="flex flex-col gap-1 rounded-card border border-line p-3">
           <legend className="px-1 font-semibold">{sectionLabel}</legend>
-          {BUILTIN_PLUGIN_PERMISSIONS.filter((perm) => perm.key !== "login.logo.customize").map((perm) => (
+          {BUILTIN_PLUGIN_PERMISSIONS.map((perm) => {
+            const permLocked = locked || perm.pluginId === "internal.theme.studio";
+            return (
             <label key={perm.key} className="flex min-h-11 items-center gap-3">
               <Checkbox
-                checked={locked || pluginGranted.has(perm.key)}
-                disabled={locked}
+                checked={permLocked || pluginGranted.has(perm.key)}
+                disabled={permLocked}
                 onCheckedChange={(value) => togglePluginPerm(perm.key, value === true)}
               />
               <span>{lang === "en" ? perm.labelEn : perm.labelAr}</span>
             </label>
-          ))}
+            );
+          })}
         </fieldset>
       </div>
       {mutation.error ? (
