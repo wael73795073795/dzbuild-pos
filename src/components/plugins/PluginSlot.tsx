@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/ipc/auth";
 import {
@@ -96,7 +96,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
         if (!CustomRenderer) return null;
-        const Renderer = CustomRenderer as (props: PluginSlotViewProps) => JSX.Element | null;
+        const Renderer = CustomRenderer as (props: PluginSlotViewProps) => ReactNode | null;
 
         return (
           <PluginErrorBoundary
