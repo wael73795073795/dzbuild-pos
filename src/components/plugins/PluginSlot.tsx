@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useSession } from "@/lib/ipc/auth";
 import {
@@ -6,7 +6,7 @@ import {
   getAllRegisteredPlugins,
   PLUGINS_CHANGED_EVENT,
 } from "@/lib/plugins/host";
-import type { ReactNode,
+import type {
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
