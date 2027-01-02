@@ -6,7 +6,7 @@ import {
   getAllRegisteredPlugins,
   PLUGINS_CHANGED_EVENT,
 } from "@/lib/plugins/host";
-import type { ReactNode,
+import type {
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
@@ -96,7 +96,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
         if (!CustomRenderer) return null;
-        const Renderer = CustomRenderer as (props: PluginSlotViewProps) => ReactNode | null;
+        const Renderer = CustomRenderer as (props: PluginSlotViewProps) => JSX.Element | null;
 
         return (
           <PluginErrorBoundary
