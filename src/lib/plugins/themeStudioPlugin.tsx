@@ -135,7 +135,7 @@ function ThemePickerBody({
       </div>
 
       <div className="flex justify-end">
-        <Button type="button" variant="outline" size="default" onClick={() => onSelect("default")}>
+        <Button type="button" variant="outline" size="md" onClick={() => onSelect("default")}>
           استعادة الثيم الافتراضي
         </Button>
       </div>
@@ -158,7 +158,7 @@ function ThemeStudioTopbarRenderer({ plugin }: PluginSlotViewProps) {
       <Button
         type="button"
         variant="outline"
-        size="default"
+        size="md"
         onClick={() => setOpen((prev) => !prev)}
         className="gap-1.5"
         title="تغيير الثيم والوضع"
