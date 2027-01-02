@@ -7,7 +7,6 @@ import {
   PLUGINS_CHANGED_EVENT,
 } from "@/lib/plugins/host";
 import type {
-  LogoFitMode,
   PluginSlotId,
   PluginSlotViewProps,
   RegisteredPlugin,
@@ -40,81 +39,6 @@ function hasPluginPermission(
     // Ignore storage errors
   }
   return false;
-}
-
-function InternalDynamicSlotRenderer({
-  plugin,
-  slot,
-}: {
-  plugin: RegisteredPlugin;
-  slot: PluginSlotId;
-}) {
-  const s = plugin.state.settings ?? {};
-  const logoDataUrl =
-    typeof s.logoDataUrl === "string" && s.logoDataUrl.trim() ? s.logoDataUrl.trim() : null;
-  const customTitle =
-    typeof s.customTitle === "string" && s.customTitle.trim() ? s.customTitle.trim() : "";
-  const bannerText =
-    typeof s.bannerText === "string" && s.bannerText.trim() ? s.bannerText.trim() : "";
-  const bannerSubtext =
-    typeof s.bannerSubtext === "string" && s.bannerSubtext.trim() ? s.bannerSubtext.trim() : "";
-  const showTitleBesideLogo =
-    typeof s.showTitleBesideLogo === "boolean" ? s.showTitleBesideLogo : true;
-
-  const fitMode: LogoFitMode =
-    s.fitMode === "contain" || s.fitMode === "cover" || s.fitMode === "custom" || s.fitMode === "auto"
-      ? s.fitMode
-      : "auto";
-  const widthPx =
-    typeof s.widthPx === "number" && Number.isFinite(s.widthPx) && s.widthPx >= 24 && s.widthPx <= 1200
-      ? Math.round(s.widthPx)
-      : 160;
-  const heightPx =
-    typeof s.heightPx === "number" && Number.isFinite(s.heightPx) && s.heightPx >= 24 && s.heightPx <= 800
-      ? Math.round(s.heightPx)
-      : 56;
-  const scalePercent =
-    typeof s.scalePercent === "number" &&
-    Number.isFinite(s.scalePercent) &&
-    s.scalePercent >= 25 &&
-    s.scalePercent <= 250
-      ? Math.round(s.scalePercent)
-      : 100;
-
-  const computedW = Math.round((widthPx * scalePercent) / 100);
-  const computedH = Math.round((heightPx * scalePercent) / 100);
-
-  const headline = bannerText || (showTitleBesideLogo ? customTitle : "") || plugin.definition.name;
-
-  if (!logoDataUrl && !headline && !bannerSubtext) {
-    return null;
-  }
-
-  return (
-    <div
-      data-plugin-id={plugin.definition.id}
-      data-plugin-slot={slot}
-      className="inline-flex flex-wrap items-center gap-2 rounded bg-surface px-2 py-0.5"
-    >
-      {logoDataUrl ? (
-        <img
-          src={logoDataUrl}
-          alt={headline}
-          style={{
-            width: fitMode === "custom" ? `${computedW}px` : undefined,
-            height: fitMode === "custom" ? `${computedH}px` : undefined,
-            maxWidth: fitMode !== "custom" ? `${computedW}px` : undefined,
-            maxHeight: fitMode !== "custom" ? `${computedH}px` : undefined,
-            objectFit:
-              fitMode === "cover" ? "cover" : fitMode === "contain" ? "contain" : "scale-down",
-          }}
-          className="shrink-0 rounded"
-        />
-      ) : null}
-      <span className="text-xs font-bold text-ink">{headline}</span>
-      {bannerSubtext ? <span className="text-[11px] text-ink-2">{bannerSubtext}</span> : null}
-    </div>
-  );
 }
 
 export function PluginSlot({ slot }: { slot: PluginSlotId }) {
@@ -171,11 +95,8 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
     <div className="inline-flex flex-wrap items-center gap-1.5">
       {matching.map((plugin) => {
         const CustomRenderer = plugin.definition.slotRenderers?.[slot];
-        const Renderer =
-          CustomRenderer ??
-          ((props: PluginSlotViewProps) => (
-            <InternalDynamicSlotRenderer plugin={props.plugin} slot={slot} />
-          ));
+        if (!CustomRenderer) return null;
+        const Renderer = CustomRenderer as (props: PluginSlotViewProps) => JSX.Element | null;
 
         return (
           <PluginErrorBoundary
@@ -183,7 +104,7 @@ export function PluginSlot({ slot }: { slot: PluginSlotId }) {
             pluginId={plugin.definition.id}
             pluginName={plugin.definition.name}
           >
-            <Renderer plugin={plugin} host={host} />
+            <Renderer plugin={plugin} host={host} slot={slot} />
           </PluginErrorBoundary>
         );
       })}
