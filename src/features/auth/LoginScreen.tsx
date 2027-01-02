@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Avatar } from "@/components/avatar";
 import { LanguageToggle } from "@/components/language-toggle";
 import { PinPad } from "@/components/pin-pad";
-import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { Button } from "@/components/ui/button";
 import { DemoRibbon } from "@/app/DemoRibbon";
 import { LicenseBanner } from "@/features/license/LicenseBanner";
@@ -46,11 +45,6 @@ export function LoginScreen() {
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-bg text-ink">
       <DemoRibbon />
       <LicenseBanner withLink={false} />
-      {/* Login logo layer stays under login controls (z-0), while allowing pointer events
-          inside the plugin so drag-and-drop works without blocking buttons. */}
-      <div className="fixed inset-0 z-0">
-        <PluginSlot slot="login.logo" />
-      </div>
       <header className="relative z-20 flex items-center gap-3 px-6 py-4">
         <img src={markUrl} alt="" className="size-10" />
         <p className="text-xl font-bold">{shopName || t("common:appName")}</p>
@@ -86,9 +80,6 @@ export function LoginScreen() {
           </section>
         ) : (
           <section className="flex w-full max-w-4xl flex-col items-center gap-6">
-            <div className="w-full">
-              <PluginSlot slot="login.banner" />
-            </div>
             <h1 className="text-3xl font-bold">{t("auth:login.title")}</h1>
             <p className="text-ink-2">{t("auth:login.subtitle")}</p>
             {tiles.data && tiles.data.length === 0 ? <p role="alert">{t("auth:login.noUsers")}</p> : null}
