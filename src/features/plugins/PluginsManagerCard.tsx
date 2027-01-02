@@ -34,12 +34,13 @@ import {
   updatePluginSettings,
 } from "@/lib/plugins/host";
 import type {
-  LogoFitMode,
   PluginCustomizeModeState,
   PluginRefreshResult,
   RegisteredPlugin,
 } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
+
+type FitMode = "auto" | "contain" | "cover" | "custom";
 
 function readImageFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -79,7 +80,7 @@ function BuiltinInternalPluginSettingsEditor({
       ? settings.logoDataUrl.trim()
       : null,
   );
-  const [fitMode, setFitMode] = useState<LogoFitMode>(
+  const [fitMode, setFitMode] = useState<FitMode>(
     settings.fitMode === "contain" ||
       settings.fitMode === "cover" ||
       settings.fitMode === "custom" ||
@@ -303,7 +304,7 @@ function BuiltinInternalPluginSettingsEditor({
               <span>طريقة الاحتواء</span>
               <select
                 value={fitMode}
-                onChange={(e) => setFitMode(e.target.value as LogoFitMode)}
+                onChange={(e) => setFitMode(e.target.value as FitMode)}
                 className="rounded-control border border-line bg-surface px-2.5 py-1.5 text-xs font-normal text-ink"
               >
                 <option value="auto">تلقائي (Auto)</option>
@@ -588,9 +589,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
                     {isEnabled ? "تعطيل" : "تشغيل"}
                   </Button>
 
-                  {plugin.definition.id !== "internal.pos.menu.icons" &&
-                  plugin.definition.id !== "internal.login.screen_animation" &&
-                  plugin.definition.id !== "internal.theme.studio" ? (
+                  {![plugin.definition.id].some((id) => id === "internal.pos.menu.icons" || id === "internal.login.screen_animation" || id === "internal.theme.studio") ? (
                     <>
                       <Button
                         type="button"
@@ -647,10 +646,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
                 </div>
               </div>
 
-              {isSettingsOpen &&
-              plugin.definition.id !== "internal.pos.menu.icons" &&
-              plugin.definition.id !== "internal.login.screen_animation" &&
-              plugin.definition.id !== "internal.theme.studio" ? (
+              {isSettingsOpen && ![plugin.definition.id].some((id) => id === "internal.pos.menu.icons" || id === "internal.login.screen_animation" || id === "internal.theme.studio") ? (
                 <PluginErrorBoundary
                   pluginId={plugin.definition.id}
                   pluginName={plugin.definition.name}
@@ -678,4 +674,4 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
       </div>
     </div>
   );
-                    }
+}
