@@ -34,12 +34,13 @@ import {
   updatePluginSettings,
 } from "@/lib/plugins/host";
 import type {
-  LogoFitMode,
   PluginCustomizeModeState,
   PluginRefreshResult,
   RegisteredPlugin,
 } from "@/lib/plugins/types";
 import { useLang } from "@/lib/use-language";
+
+type FitMode = "auto" | "contain" | "cover" | "custom";
 
 function readImageFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -79,7 +80,7 @@ function BuiltinInternalPluginSettingsEditor({
       ? settings.logoDataUrl.trim()
       : null,
   );
-  const [fitMode, setFitMode] = useState<LogoFitMode>(
+  const [fitMode, setFitMode] = useState<FitMode>(
     settings.fitMode === "contain" ||
       settings.fitMode === "cover" ||
       settings.fitMode === "custom" ||
@@ -303,7 +304,7 @@ function BuiltinInternalPluginSettingsEditor({
               <span>طريقة الاحتواء</span>
               <select
                 value={fitMode}
-                onChange={(e) => setFitMode(e.target.value as LogoFitMode)}
+                onChange={(e) => setFitMode(e.target.value as FitMode)}
                 className="rounded-control border border-line bg-surface px-2.5 py-1.5 text-xs font-normal text-ink"
               >
                 <option value="auto">تلقائي (Auto)</option>
@@ -588,60 +589,64 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
                     {isEnabled ? "تعطيل" : "تشغيل"}
                   </Button>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      setOpenSettingsId((prev) =>
-                        prev === plugin.definition.id ? null : plugin.definition.id,
-                      )
-                    }
-                  >
-                    <SettingsIcon aria-hidden className="size-4" />
-                    إعدادات الإضافة
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => handleRefreshSinglePlugin(plugin)}
-                  >
-                    <RefreshCw aria-hidden className="size-4" />
-                    تحديث الإضافة
-                  </Button>
-
-                  {isConfirmingDelete ? (
+                  {plugin.definition.id !== "internal.pos.menu.icons" ? (
                     <>
                       <Button
                         type="button"
-                        variant="danger"
-                        onClick={() => handleDeletePlugin(plugin)}
+                        variant="outline"
+                        onClick={() =>
+                          setOpenSettingsId((prev) =>
+                            prev === plugin.definition.id ? null : plugin.definition.id,
+                          )
+                        }
                       >
-                        <Trash2 aria-hidden className="size-4" />
-                        تأكيد الحذف
+                        <SettingsIcon aria-hidden className="size-4" />
+                        إعدادات الإضافة
                       </Button>
+
                       <Button
                         type="button"
                         variant="ghost"
-                        onClick={() => setPendingDeleteId(null)}
+                        onClick={() => handleRefreshSinglePlugin(plugin)}
                       >
-                        إلغاء
+                        <RefreshCw aria-hidden className="size-4" />
+                        تحديث الإضافة
                       </Button>
+
+                      {isConfirmingDelete ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            onClick={() => handleDeletePlugin(plugin)}
+                          >
+                            <Trash2 aria-hidden className="size-4" />
+                            تأكيد الحذف
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => setPendingDeleteId(null)}
+                          >
+                            إلغاء
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => setPendingDeleteId(plugin.definition.id)}
+                        >
+                          <Trash2 aria-hidden className="size-4 text-danger" />
+                          حذف الإضافة
+                        </Button>
+                      )}
                     </>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => setPendingDeleteId(plugin.definition.id)}
-                    >
-                      <Trash2 aria-hidden className="size-4 text-danger" />
-                      حذف الإضافة
-                    </Button>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
-              {isSettingsOpen ? (
+              {isSettingsOpen && plugin.definition.id !== "internal.pos.menu.icons" ? (
                 <PluginErrorBoundary
                   pluginId={plugin.definition.id}
                   pluginName={plugin.definition.name}
@@ -669,4 +674,4 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
       </div>
     </div>
   );
-                    }
+}
