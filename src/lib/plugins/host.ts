@@ -1,4 +1,3 @@
-import { loginLogoPlugin } from "./loginLogoPlugin";
 import { posMenuIconsPlugin } from "./posMenuIconsPlugin";
 import { quickProductEditPlugin } from "./quickProductEditPlugin";
 import type {
@@ -46,12 +45,6 @@ export const BUILTIN_PLUGIN_PERMISSIONS: ReadonlyArray<PluginRolePermissionDef> 
     labelAr: "تغيير منتج سريع (Quick Product Edit)",
     labelEn: "Quick product edit in POS",
     pluginId: "internal.pos.quick_product_edit",
-  },
-  {
-    key: "login.logo.customize",
-    labelAr: "تخصيص لوجو شاشة تسجيل الدخول (Login Logo)",
-    labelEn: "Customize login screen logo",
-    pluginId: "internal.login.logo",
   },
   {
     key: "pos.menu.icons.customize",
@@ -109,7 +102,6 @@ const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
 }> = [
-  { fileName: "loginLogoPlugin.tsx", definition: loginLogoPlugin },
   { fileName: "posMenuIconsPlugin.tsx", definition: posMenuIconsPlugin },
   { fileName: "quickProductEditPlugin.tsx", definition: quickProductEditPlugin },
 ];
@@ -146,14 +138,12 @@ function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
     "pos.entry.top",
     "pos.topbar",
     "settings.sections",
-    "login.banner",
-    "login.logo",
   ];
-  if (!Array.isArray(rawSlots)) return ["login.banner", "pos.entry.top"];
+  if (!Array.isArray(rawSlots)) return ["pos.entry.top"];
   const filtered = rawSlots.filter((s): s is PluginSlotId =>
     typeof s === "string" && (valid as string[]).includes(s),
   );
-  return filtered.length > 0 ? filtered : ["login.banner", "pos.entry.top"];
+  return filtered.length > 0 ? filtered : ["pos.entry.top"];
 }
 
 function isPluginDefinitionLike(val: unknown): val is PluginDefinition {
