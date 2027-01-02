@@ -74,7 +74,7 @@ function ThemePickerBody({
           <Palette className="size-4 text-brand" />
           <span className="text-sm font-bold text-ink">الوضع والثيمات</span>
         </div>
-        <Badge variant="secondary">{activePreset.nameAr}</Badge>
+        <Badge>{activePreset.nameAr}</Badge>
       </div>
 
       <div className="flex items-center gap-1.5 rounded-control border border-line bg-surface-2/60 p-1">
@@ -135,7 +135,7 @@ function ThemePickerBody({
       </div>
 
       <div className="flex justify-end">
-        <Button type="button" variant="outline" size="sm" onClick={() => onSelect("default")}>
+        <Button type="button" variant="outline" size="default" onClick={() => onSelect("default")}>
           استعادة الثيم الافتراضي
         </Button>
       </div>
@@ -158,7 +158,7 @@ function ThemeStudioTopbarRenderer({ plugin }: PluginSlotViewProps) {
       <Button
         type="button"
         variant="outline"
-        size="sm"
+        size="default"
         onClick={() => setOpen((prev) => !prev)}
         className="gap-1.5"
         title="تغيير الثيم والوضع"
