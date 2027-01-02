@@ -676,10 +676,10 @@ export const loginScreenAnimationPlugin: PluginDefinition = {
     "إضافة أنيميشن فقط لشاشة تسجيل الدخول تضم 20 مشهداً مع إخفاء وإظهار كروت الموظفين حسب المشهد وتخطي فوري.",
   defaultEnabled: true,
   requiredPermission: LOGIN_SCREEN_ANIMATION_PERMISSION,
-  slots: ["login.scene"],
+  slots: ["login.screen_animation"],
   defaultSettings: { ...DEFAULT_LOGIN_SCREEN_ANIMATION_SETTINGS },
   slotRenderers: {
-    "login.scene": LoginScreenAnimationRenderer,
+    "login.screen_animation": LoginScreenAnimationRenderer,
   },
 };
 
