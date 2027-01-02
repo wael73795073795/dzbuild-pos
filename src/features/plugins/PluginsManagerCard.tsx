@@ -589,7 +589,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
                     {isEnabled ? "تعطيل" : "تشغيل"}
                   </Button>
 
-                  {plugin.definition.id !== "internal.pos.menu.icons" ? (
+                  {!("internal.pos.menu.icons", "internal.login.screen_animation").includes(plugin.definition.id) ? (
                     <>
                       <Button
                         type="button"
@@ -646,7 +646,7 @@ export function PluginsManagerCard({ compactTitle = false }: { compactTitle?: bo
                 </div>
               </div>
 
-              {isSettingsOpen && plugin.definition.id !== "internal.pos.menu.icons" ? (
+              {isSettingsOpen && !("internal.pos.menu.icons", "internal.login.screen_animation").includes(plugin.definition.id) ? (
                 <PluginErrorBoundary
                   pluginId={plugin.definition.id}
                   pluginName={plugin.definition.name}
