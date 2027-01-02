@@ -1,4 +1,4 @@
-import { loginLogoPlugin } from "./loginLogoPlugin";
+import { loginScreenAnimationPlugin } from "./loginScreenAnimationPlugin";
 import { posMenuIconsPlugin } from "./posMenuIconsPlugin";
 import { quickProductEditPlugin } from "./quickProductEditPlugin";
 import { themeStudioPlugin } from "./themeStudioPlugin";
@@ -49,22 +49,16 @@ export const BUILTIN_PLUGIN_PERMISSIONS: ReadonlyArray<PluginRolePermissionDef> 
     pluginId: "internal.pos.quick_product_edit",
   },
   {
-    key: "login.logo.customize",
-    labelAr: "تخصيص لوجو شاشة تسجيل الدخول (Login Logo)",
-    labelEn: "Customize login screen logo",
-    pluginId: "internal.login.logo",
-  },
-  {
     key: "pos.menu.icons.customize",
     labelAr: "تخصيص أيقونات وترتيب البوص منيو (POS Menu Icons)",
     labelEn: "Customize POS menu icons & layout",
     pluginId: "internal.pos.menu.icons",
   },
   {
-    key: "theme.studio.customize",
-    labelAr: "تخصيص ثيمات وألوان البرنامج (Theme Studio)",
-    labelEn: "Customize extra app themes",
-    pluginId: "internal.theme.studio",
+    key: "login.screen_animation.customize",
+    labelAr: "أنيميشن شاشة تسجيل الدخول (Login Screen Animation)",
+    labelEn: "Login screen animation",
+    pluginId: "internal.login.screen_animation",
   },
 ];
 
@@ -116,7 +110,7 @@ const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
 }> = [
-  { fileName: "loginLogoPlugin.tsx", definition: loginLogoPlugin },
+  { fileName: "loginScreenAnimationPlugin.tsx", definition: loginScreenAnimationPlugin },
   { fileName: "posMenuIconsPlugin.tsx", definition: posMenuIconsPlugin },
   { fileName: "quickProductEditPlugin.tsx", definition: quickProductEditPlugin },
   { fileName: "themeStudioPlugin.tsx", definition: themeStudioPlugin },
@@ -154,14 +148,13 @@ function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
     "pos.entry.top",
     "pos.topbar",
     "settings.sections",
-    "login.banner",
-    "login.logo",
+    "login.screen_animation",
   ];
-  if (!Array.isArray(rawSlots)) return ["login.banner", "pos.entry.top"];
+  if (!Array.isArray(rawSlots)) return ["pos.entry.top"];
   const filtered = rawSlots.filter((s): s is PluginSlotId =>
     typeof s === "string" && (valid as string[]).includes(s),
   );
-  return filtered.length > 0 ? filtered : ["login.banner", "pos.entry.top"];
+  return filtered.length > 0 ? filtered : ["pos.entry.top"];
 }
 
 function isPluginDefinitionLike(val: unknown): val is PluginDefinition {

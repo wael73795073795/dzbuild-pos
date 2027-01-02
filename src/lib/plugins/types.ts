@@ -6,21 +6,8 @@ export type PluginSlotId =
   | "pos.entry.top"
   | "pos.topbar"
   | "settings.sections"
-  | "login.banner"
-  | "login.logo"
+  | "login.screen_animation"
   | "theme.studio";
-
-export type LogoFitMode = "auto" | "contain" | "cover" | "custom";
-
-export interface StoreLogoPluginSettings {
-  logoDataUrl: string | null;
-  fitMode: LogoFitMode;
-  widthPx: number;
-  heightPx: number;
-  scalePercent: number;
-  showTitleBesideLogo: boolean;
-  customTitle: string;
-}
 
 export interface PluginCustomizeModeState {
   active: boolean;
@@ -66,6 +53,7 @@ export interface PluginSettingsProps {
 export interface PluginSlotViewProps {
   plugin: RegisteredPlugin;
   host: PluginHostContextValue;
+  slot?: PluginSlotId;
 }
 
 export interface ExternalPluginManifest {
@@ -78,16 +66,6 @@ export interface ExternalPluginManifest {
   requiredPermission?: Permission;
   slots?: PluginSlotId[];
   defaultSettings?: Record<string, unknown>;
-  logoFile?: string;
-  bannerText?: string;
-  bannerSubtext?: string;
-  customTitle?: string;
-  logoDataUrl?: string | null;
-  fitMode?: LogoFitMode;
-  widthPx?: number;
-  heightPx?: number;
-  scalePercent?: number;
-  showTitleBesideLogo?: boolean;
 }
 
 export type InternalPluginManifest = ExternalPluginManifest;

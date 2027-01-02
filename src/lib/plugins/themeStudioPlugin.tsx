@@ -1,4 +1,4 @@
-import { Check, Moon, Palette, Sun, Monitor, X } from "lucide-react";
+import { Check, Monitor, Moon, Palette, Sun, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -115,13 +115,13 @@ function ThemePickerBody({
                   : "border-line bg-surface-2/50 text-ink hover:bg-surface-2"
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   className="size-5 shrink-0 rounded-full border border-line"
                   style={{ backgroundColor: preset.swatch }}
                   aria-hidden="true"
                 />
-                <div className="flex flex-col min-w-0">
+                <div className="flex min-w-0 flex-col">
                   <span className="truncate text-xs font-semibold">{preset.nameAr}</span>
                   <span className="text-[11px] text-ink-2">
                     {preset.mode === "dark" ? "داكن" : "فاتح"}
