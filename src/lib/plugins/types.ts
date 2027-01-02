@@ -5,7 +5,8 @@ export type PluginSlotId =
   | "pos.menu.cards"
   | "pos.entry.top"
   | "pos.topbar"
-  | "settings.sections";
+  | "settings.sections"
+  | "login.screen_animation";
 
 export interface PluginCustomizeModeState {
   active: boolean;

@@ -1,3 +1,4 @@
+import { loginScreenAnimationPlugin } from "./loginScreenAnimationPlugin";
 import { posMenuIconsPlugin } from "./posMenuIconsPlugin";
 import { quickProductEditPlugin } from "./quickProductEditPlugin";
 import type {
@@ -52,6 +53,12 @@ export const BUILTIN_PLUGIN_PERMISSIONS: ReadonlyArray<PluginRolePermissionDef> 
     labelEn: "Customize POS menu icons & layout",
     pluginId: "internal.pos.menu.icons",
   },
+  {
+    key: "login.screen_animation.customize",
+    labelAr: "أنيميشن شاشة تسجيل الدخول (Login Screen Animation)",
+    labelEn: "Login screen animation",
+    pluginId: "internal.login.screen_animation",
+  },
 ];
 
 export function readPluginPermissionsMap(): Record<string, string[]> {
@@ -102,6 +109,7 @@ const BUILTIN_INTERNAL_PLUGINS: ReadonlyArray<{
   fileName: string;
   definition: PluginDefinition;
 }> = [
+  { fileName: "loginScreenAnimationPlugin.tsx", definition: loginScreenAnimationPlugin },
   { fileName: "posMenuIconsPlugin.tsx", definition: posMenuIconsPlugin },
   { fileName: "quickProductEditPlugin.tsx", definition: quickProductEditPlugin },
 ];
@@ -138,6 +146,7 @@ function normalizeSlots(rawSlots: unknown): PluginSlotId[] {
     "pos.entry.top",
     "pos.topbar",
     "settings.sections",
+    "login.screen_animation",
   ];
   if (!Array.isArray(rawSlots)) return ["pos.entry.top"];
   const filtered = rawSlots.filter((s): s is PluginSlotId =>
