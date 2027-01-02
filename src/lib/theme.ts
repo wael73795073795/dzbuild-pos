@@ -143,8 +143,16 @@ export function isCustomThemeId(value: unknown): value is CustomThemeId {
 }
 
 export function getCustomThemePreset(id: unknown): ThemePalettePreset {
-  if (!isCustomThemeId(id)) return THEME_PRESETS[0];
-  return THEME_PRESETS.find((p) => p.id === id) ?? THEME_PRESETS[0];
+  const fallback: ThemePalettePreset = THEME_PRESETS[0] ?? {
+    id: "default",
+    nameAr: "الافتراضي (DZBuild)",
+    nameEn: "Default (DZBuild)",
+    mode: "light",
+    swatch: "#ffc300",
+    vars: {},
+  };
+  if (!isCustomThemeId(id)) return fallback;
+  return THEME_PRESETS.find((p) => p.id === id) ?? fallback;
 }
 
 export function readStoredCustomThemeId(): CustomThemeId {
@@ -158,11 +166,11 @@ export function readStoredCustomThemeId(): CustomThemeId {
 
 export function applyCustomThemePreset(presetId: CustomThemeId, enabled = true): void {
   const root = document.documentElement;
-  const preset = enabled ? getCustomThemePreset(presetId) : THEME_PRESETS[0];
+  const preset = enabled ? getCustomThemePreset(presetId) : getCustomThemePreset("default");
 
   const prevKeys = (root.dataset.dzCustomThemeVars ?? "").split(",").filter(Boolean);
   for (const key of prevKeys) {
-    root.style.removeProperty(key);
+    if (key) root.style.removeProperty(key);
   }
 
   if (!enabled || preset.id === "default") {
@@ -174,8 +182,10 @@ export function applyCustomThemePreset(presetId: CustomThemeId, enabled = true):
   root.setAttribute("data-custom-theme", preset.id);
   const appliedKeys: string[] = [];
   for (const [varName, value] of Object.entries(preset.vars)) {
-    root.style.setProperty(varName, value);
-    appliedKeys.push(varName);
+    if (typeof value === "string") {
+      root.style.setProperty(varName, value);
+      appliedKeys.push(varName);
+    }
   }
   root.dataset.dzCustomThemeVars = appliedKeys.join(",");
 }
