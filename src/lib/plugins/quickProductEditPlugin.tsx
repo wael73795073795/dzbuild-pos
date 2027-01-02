@@ -18,6 +18,15 @@ export const QUICK_PRODUCT_EDIT_PERMISSION = "pos.quick_product_edit";
 const EXACT_COST_STORAGE_KEY = "dzpos.products.exact_cost.v1";
 const WESTERN_DIGITS = "0123456789";
 
+function isSaleScreenRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  const hash = (window.location.hash || "").toLowerCase();
+  const pathname = (window.location.pathname || "").toLowerCase();
+  const route = hash.startsWith("#") ? hash.slice(1) : pathname;
+  const clean = route.split("?")[0] || "/";
+  return clean === "/pos" || clean.startsWith("/pos/");
+}
+
 function normalizeDigitsAndDecimal(raw: string): string {
   return String(raw ?? "")
     .replace(/[٠-٩]/g, (ch) => WESTERN_DIGITS[ch.charCodeAt(0) - 0x0660] ?? ch)
@@ -144,7 +153,6 @@ function getCostPriceValue(p: Product): string {
   if (val === null || val === undefined || String(val).trim() === "") return "";
   const num = parseWholeOrDecimalPrice(val);
   if (num === null) return normalizeCostInput(String(val));
-  // Display exact value without forcing .toFixed(2) rounding
   return String(num / 100);
 }
 
@@ -155,12 +163,13 @@ function isPhysicalCtrlE(e: KeyboardEvent): boolean {
   return k === "e" || k === "E" || k === "ث";
 }
 
-function QuickEditRenderer({ host }: PluginSlotViewProps) {
+function QuickEditRenderer({ host, slot }: PluginSlotViewProps) {
   const queryClient = useQueryClient();
   const lines = useCart((s) => s.lines);
   const selected = useCart((s) => s.selected);
   const findByCode = useFindByCode();
 
+  const [inSaleScreen, setInSaleScreen] = useState<boolean>(() => isSaleScreenRoute());
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -183,6 +192,28 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
   const yesRef = useRef<HTMLButtonElement>(null);
   const openRef = useRef(open);
   openRef.current = open;
+
+  const isAllowedSlot = slot === "pos.topbar" && inSaleScreen;
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const next = isSaleScreenRoute();
+      setInSaleScreen(next);
+      if (!next) {
+        setOpen(false);
+        setConfirmOpen(false);
+        setPickerOpen(false);
+      }
+    };
+
+    syncRoute();
+    window.addEventListener("hashchange", syncRoute);
+    window.addEventListener("popstate", syncRoute);
+    return () => {
+      window.removeEventListener("hashchange", syncRoute);
+      window.removeEventListener("popstate", syncRoute);
+    };
+  }, []);
 
   const hasSelectedCartProduct =
     selected !== null &&
@@ -247,6 +278,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
   );
 
   const openDialog = useCallback(() => {
+    if (!isAllowedSlot) return;
     setConfirmOpen(false);
     setPickerOpen(false);
     setBarcode("");
@@ -268,14 +300,17 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
           : undefined;
       void loadProductById(line.line.productId, idx, "barcode", unitPrice);
     }
-  }, [focusBarcodeSoon, loadProductById]);
+  }, [focusBarcodeSoon, isAllowedSlot, loadProductById]);
 
   const openDialogRef = useRef(openDialog);
   openDialogRef.current = openDialog;
 
-  // Global physical shortcut: Ctrl+E (physical key E / keyCode 69 / Arabic ث) opens the dialog
+  // Global physical shortcut: Ctrl+E only works inside SaleScreen
   useEffect(() => {
+    if (!isAllowedSlot) return;
+
     const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (!isSaleScreenRoute()) return;
       if (!isPhysicalCtrlE(e)) return;
       if (e.repeat) return;
 
@@ -297,7 +332,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
       window.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
       document.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
     };
-  }, [focusBarcodeSoon]);
+  }, [focusBarcodeSoon, isAllowedSlot]);
 
   const loadByBarcode = useCallback(
     async (overrideCode?: string) => {
@@ -375,10 +410,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 
     setSaving(true);
     try {
-      // Save exact decimal cost immediately so ProductDialog and all views stay in sync with zero delay
       syncExactCostLocal(product.id, cleanedCost);
 
-      // Update cart immediately for instant UI response
       const currentLines = useCart.getState().lines;
       if (cartIndex !== null && currentLines[cartIndex]?.line.productId === product.id) {
         useCart.getState().setUnitPrice(cartIndex, sellMinor);
@@ -439,37 +472,34 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     [commitSave, confirmOpen, cost, host, product, saving, sell],
   );
 
-  const handleCycleTab = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key !== "Tab") return;
-      e.preventDefault();
-      e.stopPropagation();
+  const handleCycleTab = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Tab") return;
+    e.preventDefault();
+    e.stopPropagation();
 
-      const ring: HTMLInputElement[] = [];
-      if (barcodeRef.current && !barcodeRef.current.disabled) ring.push(barcodeRef.current);
-      if (sellRef.current && !sellRef.current.disabled) ring.push(sellRef.current);
-      if (costRef.current && !costRef.current.disabled) ring.push(costRef.current);
+    const ring: HTMLInputElement[] = [];
+    if (barcodeRef.current && !barcodeRef.current.disabled) ring.push(barcodeRef.current);
+    if (sellRef.current && !sellRef.current.disabled) ring.push(sellRef.current);
+    if (costRef.current && !costRef.current.disabled) ring.push(costRef.current);
 
-      if (ring.length === 0) return;
+    if (ring.length === 0) return;
 
-      const currentIdx = ring.indexOf(e.currentTarget);
-      if (currentIdx === -1) {
-        const first = ring[0];
-        if (!first) return;
-        first.focus();
-        first.select();
-        return;
-      }
+    const currentIdx = ring.indexOf(e.currentTarget);
+    if (currentIdx === -1) {
+      const first = ring[0];
+      if (!first) return;
+      first.focus();
+      first.select();
+      return;
+    }
 
-      const step = e.shiftKey ? -1 : 1;
-      const nextIdx = (currentIdx + step + ring.length) % ring.length;
-      const target = ring[nextIdx];
-      if (!target) return;
-      target.focus();
-      target.select();
-    },
-    [],
-  );
+    const step = e.shiftKey ? -1 : 1;
+    const nextIdx = (currentIdx + step + ring.length) % ring.length;
+    const target = ring[nextIdx];
+    if (!target) return;
+    target.focus();
+    target.select();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -491,6 +521,8 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [confirmOpen, focusBarcodeSoon, open, pickerOpen]);
+
+  if (!isAllowedSlot) return null;
 
   return (
     <>
@@ -789,7 +821,7 @@ function QuickEditRenderer({ host }: PluginSlotViewProps) {
 export const quickProductEditPlugin: PluginDefinition = {
   id: QUICK_PRODUCT_EDIT_PLUGIN_ID,
   name: "تغيير منتج سريع",
-  version: "1.6.3",
+  version: "1.6.4",
   author: "إضافة داخلية",
   description: "تعديل سريع لسعر البيع والتكلفة والمنتج في شاشة البيع",
   defaultEnabled: false,
