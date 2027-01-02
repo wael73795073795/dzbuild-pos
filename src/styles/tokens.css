@@ -73,3 +73,5 @@
     --chart-1: #3987e5;
   }
 }
+
+/* Custom theme presets applied via CSS custom properties on :root[data-custom-theme]. */
