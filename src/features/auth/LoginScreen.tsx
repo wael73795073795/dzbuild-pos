@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Avatar } from "@/components/avatar";
 import { LanguageToggle } from "@/components/language-toggle";
 import { PinPad } from "@/components/pin-pad";
+import { PluginSlot } from "@/components/plugins/PluginSlot";
 import { Button } from "@/components/ui/button";
 import { DemoRibbon } from "@/app/DemoRibbon";
 import { LicenseBanner } from "@/features/license/LicenseBanner";
@@ -80,6 +81,9 @@ export function LoginScreen() {
           </section>
         ) : (
           <section className="flex w-full max-w-4xl flex-col items-center gap-6">
+            <div className="w-full">
+              <PluginSlot slot="login.screen_animation" />
+            </div>
             <h1 className="text-3xl font-bold">{t("auth:login.title")}</h1>
             <p className="text-ink-2">{t("auth:login.subtitle")}</p>
             {tiles.data && tiles.data.length === 0 ? <p role="alert">{t("auth:login.noUsers")}</p> : null}
