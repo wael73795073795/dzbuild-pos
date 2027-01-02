@@ -15,7 +15,7 @@ import { useLicenseStatus } from "@/lib/ipc/license";
 import { useThemePreference } from "@/lib/ipc/settings";
 import { useSetupStatus } from "@/lib/ipc/setup";
 import { createQueryClient } from "@/lib/query";
-import { applyTheme } from "@/lib/theme";
+import { applyCustomThemePreset, applyTheme, readStoredCustomThemeId } from "@/lib/theme";
 import { useLang } from "@/lib/use-language";
 import { ClosingOverlay } from "./ClosingOverlay";
 import { HostCloseGuard } from "./HostCloseGuard";
@@ -80,7 +80,10 @@ function Root() {
   const license = useLicenseStatus(ready);
   const session = useSession(setup.data?.completed === true);
   const theme = useThemePreference(ready);
-  useEffect(() => applyTheme(theme), [theme]);
+  useEffect(() => {
+    applyTheme(theme);
+    applyCustomThemePreset(readStoredCustomThemeId(), true);
+  }, [theme]);
   // This PC's light mode and text size, from the first paint on (the login and the wizard too).
   useApplyDisplay();
   // NFR-003: the cold start ends when the activation, setup, login or sale screen is up.
